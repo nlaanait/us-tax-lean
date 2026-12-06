@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install elan and pinned Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" show
+
+      - name: Cache .lake/build
+        uses: actions/cache@v4
+        with:
+          path: .lake/build
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'LegalProofs.lean', 'TaxCode.lean', 'LegalProofs/**/*.lean', 'TaxCode/**/*.lean') }}
+          restore-keys: |
+            lake-${{ runner.os }}-
+
+      - name: Build Lean targets
+        run: lake build +LegalProofs.USTax corp351 CorporateTaxTests
+
+      - name: Run ProofAudit axiom check
+        run: lake env lean LegalProofs/USTax/Corporate/ProofAudit.lean
+
+      - name: Run statutory inventory check
+        run: python3 LegalProofs/USTax/Corporate/check_inventory.py docs/351-lean-complete-implementation-plan.md
+
+      - name: Run corp351 CLI regression suite
+        run: python3 LegalProofs/USTax/Corporate/check_cli.py .lake/build/bin/corp351

@@ -1,0 +1,1765 @@
+"""Connected-transfer V1 acceptance cases exercised through the public CLI."""
+
+from fractions import Fraction
+from itertools import product
+import json
+from pathlib import Path
+import sys
+
+def holding(owner, shares, *, stock_class=0, votes=1):
+    return dict(owner=owner, stockClass=stock_class, shares=shares, votesPerShare=votes)
+
+
+def party(owner, lots, **consideration):
+    return dict(id=owner, lots=lots, stockValue=0, cash=0) | consideration
+
+
+def gain(result, owner):
+    assert result["status"] in ("taxable", "qualified"), result
+    line = next(row for row in result["postings"] if row["owner"] == owner)
+    return sum(row["recognized"] for row in line.get("lots", line.get("assetResults", [])))
+
+
+def check_v1_transfers(executable: Path):
+    from check_cli import cli_json, observed_input_pairs
+
+    example = cli_json([executable, "--example"])
+    original, = example["parties"][0]["lots"]
+
+    def lot(lot_id, value, basis):
+        return dict(original, id=lot_id, value=value, basis=basis)
+
+    def run(people, cap, *, audit=False, **facts):
+        template = example["parties"][0]
+        record = dict(example, parties=[dict(template) | p for p in people], holdings=cap) | facts
+        command = [executable, "--v1"] if audit else [executable]
+        return cli_json(command, input=json.dumps(record), text=True)
+
+    def check_filing(expected, people, cap, **facts):
+        filing = dict(acquirer=dict(name="Issuer", ownReturn=9), transferors=[],
+                      classes=[], rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+        result = run(people, cap, reporting=filing, **facts)
+        assert "reporting" in result
+        assert {key: value for key, value in result.items() if key != "reporting"} == expected
+
+    machine = lot(0, 100, 40)
+    founder = party(0, [machine], stockValue=100)
+    for nonvoting in (79, 80):
+        cap = [holding(0, 90), holding(2, 10),
+               holding(0, nonvoting, stock_class=1, votes=0),
+               holding(2, 100-nonvoting, stock_class=1, votes=0)]
+        shares = [dict(stockClass=0, shares=20, value=80)]
+        payer = party(0, [machine], stockValue=80, cash=20, issuedClasses=shares)
+        audited = run([payer], cap, audit=True)
+        expected = nonvoting == 80
+        assert gain(audited, 0) == (20 if expected else 60)
+        posting, = audited["postings"]
+        trace = posting.pop("section351Trace")
+        assert trace["route"] == ("qualified" if expected else "controlFailed")
+        assert trace["control"] == dict(countedOwners=[0], holdings=cap, passes=expected, section351c2=False)
+        assert trace["propertyLots"] == [0] and trace["issuedPropertyClasses"] == shares
+        assert (trace["propertyStockValue"], trace["cash"], trace["otherBoot"]) == (80, 20, 0)
+        assert audited == run([payer], cap)
+
+    ordinary = [holding(0, 59), holding(1, 20), holding(2, 21)]
+    special = [holding(0, 60), holding(1, 20), holding(2, 20)]
+    second_founder = party(1, [lot(1, 100, 40)], stockValue=100)
+    audited = run([second_founder, founder], ordinary, audit=True, distributor355=0,
+                  ordinary355ControlTable=ordinary, qualified355ControlTable=special)
+    assert audited["status"] == "mixed", audited
+    first, = audited["qualifiedPostings"]
+    second, = audited["taxablePostings"]
+    assert first["owner"] == 0 and second["owner"] == 1
+    assert first["section351Trace"]["control"] == dict(
+        countedOwners=[1, 0], holdings=special, passes=True, section351c2=True)
+    assert second["section351Trace"]["control"] == dict(
+        countedOwners=[1, 0], holdings=ordinary, passes=False, section351c2=False)
+
+    # A missing corporate boot basis leaves the qualified person's statutory
+    # gain and the evidence for the control determination available.
+    payer = party(0, [machine], stockValue=80, otherBoot=20)
+    audited = run([payer], [holding(0, 80), holding(2, 20)], audit=True)
+    assert audited["status"] == "qualifiedGainPending", audited
+    pending, = audited["pendingPostings"]
+    assert pending["exchangeGain"]["section351b"] == 20
+    assert pending["settlementReview"]["code"] == "corporateBootBasis"
+    assert pending["section351Trace"]["control"]["passes"] is True
+    assert pending["section351Trace"]["otherBoot"] == 20
+
+    sole_owner = dict(owner=0, stockClass=0, solventBefore=True,
+                      commonIssueEconomicallyUnchanged=True)
+    for participating in (False, True):
+        cap = [holding(0, 99), holding(0, 5, stock_class=1, votes=0)]
+        if participating:
+            cap.append(holding(0, 10, stock_class=2, votes=0))
+        contribution = run([party(0, [machine])], cap, soleOwnerContribution=sole_owner)
+        assert contribution["status"] == "soleOwnerContribution", contribution
+        assert sum(row["recognized"] for row in contribution["corporateLots"]) == 0
+        assert contribution["stockBasisAllocationReview"]["code"] == "soleOwnerClassBasis"
+        check_filing(contribution, [party(0, [machine])], cap, soleOwnerContribution=sole_owner)
+        sold = run([party(0, [machine], cash=100)], cap)
+        assert gain(sold, 0) == 60
+
+    founder_b = party(1, [lot(1, 395, 115)], stockValue=395)
+    cap = [holding(0, 1), holding(1, 79), holding(2, 20)]
+    barter = party(0, [machine], otherBoot=90, debt=10, debtAllocation=[[0, 10]],
+                   distributedAssets=[dict(lot=8, value=90, basis=60)],
+                   propertyBarters=[dict(surrenderedLot=0, receivedLot=8, surrenderedKind="equipment",
+                                         receivedKind="equipment")])
+    subscription = party(0, [machine], stockValue=90, debt=10, debtAllocation=[[0, 10]],
+                         issuedClasses=[dict(stockClass=0, shares=1, value=90)])
+    for reverse in (False, True):
+        people = [barter, founder_b]
+        bartered = run(people[::-1] if reverse else people, cap)
+        assert bartered["status"] == "propertyBarters", bartered
+        assert gain(bartered["companion"], 1) == 280
+        row, = bartered["barters"]
+        assert (row["owner"], row["liabilityAssumed"]) == (0, 10)
+        assert (row["transferor"]["realized"], row["corporation"]["realized"]) == (60, 30)
+        if not reverse:
+            check_filing(bartered, people, cap)
+        people = [subscription, founder_b]
+        subscribed = run(people[::-1] if reverse else people, cap)
+        assert gain(subscribed, 1) == 0
+        assert next(row for row in subscribed["postings"] if row["owner"] == 0)["aggregateStockBasis"] == 30
+
+    # Independently priced equipment for equipment and debt relief. The
+    # same owner's separate, documented zero-FMV right buys only issuer stock.
+    worthless = lot(3,0,50)
+    allotment = dict(lot=3,title={"exchangedForStock":dict(stockClass=1,shares=1)})
+    mixed_barter = dict(barter,lots=[machine,worthless],zeroValueFacts=[allotment],allowableLossLots=[3])
+    new_b = dict(founder_b,issuedClasses=[dict(stockClass=0,shares=5,value=395)])
+    filing_facts = dict(acquirer=dict(name="Issuer",ownReturn=11),
+        transferors=[dict(owner=i,taxpayer=dict(name=name,ownReturn=i+5))
+                     for i,name in ((0,"Barter owner"),(1,"Other founder"))],
+        classes=[dict(stockClass=c,valuePerShare=v,venue="neither") for c,v in ((0,79),(1,0))],
+        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    for votes, owner_votes, reverse, elect in product((79,80),(1,2),(False,True),(False,True)):
+        register = [holding(0,owner_votes,stock_class=1),holding(1,2*votes-owner_votes),holding(2,200-2*votes)]
+        people = [dict(mixed_barter,reduceStock=elect),new_b]
+        if reverse:
+            people.reverse()
+            register.reverse()
+        result = run(people,register,audit=True,reporting=filing_facts)
+        assert result["status"] == "propertyBarters", result
+        units = result["amountDenominator"]
+        trade, = result["barters"]
+        assert (trade["owner"],trade["liabilityAssumed"]) == (0,10*units), trade
+        assert Fraction(trade["transferor"]["realized"],units) == 60, trade
+        assert Fraction(trade["corporation"]["realized"],units) == 30, trade
+        assert not trade["transferor"]["qualifies1031"] and not trade["corporation"]["qualifies1031"], trade
+        assert (Fraction(trade["transferor"]["recognized"],units),
+                Fraction(trade["corporation"]["recognized"],units)) == (60,30), trade
+        formation = result["companion"]
+        assert formation["status"] == ("qualified" if votes == 80 else "taxable"), formation
+        assert Fraction(gain(formation,1),units) == (0 if votes == 80 else 280), formation
+        if owner_votes == 1 and not elect and not reverse:
+            observed_input_pairs.setdefault("barterOwnerStockVote", []).append(
+                int(Fraction(gain(formation, 1), units)))
+        a = next(p for p in formation["postings"] if p["owner"] == 0)
+        trace = a["section351Trace"]
+        assert set(trace["control"]["countedOwners"]) == {0,1} and trace["control"]["holdings"] == register
+        assert (trace["cash"],trace["debt"],trace["otherBoot"],trace["propertyLots"]) == (0,0,0,[3]), trace
+        assert Fraction(gain(formation,0),units) == (0 if votes == 80 else -50), a
+        if votes == 80:
+            assert a["lots"][0]["corporateBasis"] == (50 if elect else 0)*units, a
+            assert a["aggregateStockBasis"] == (0 if elect else 50)*units, a
+            filing = result["reporting"]
+            report_units = filing["amountDenominator"]
+            props = filing["corporationStatement"]["property"]
+            assert props["lossDuplication"] == dict(marketValue=0,adjustedBasis=50*report_units), props
+            assert sum(row["marketValue"] for row in props.values()) == 395*report_units, props
+            assert {row["subject"]["name"] for row in filing["transferorStatements"]} == (
+                {"Barter owner","Other founder"} if owner_votes == 2 else {"Other founder"}), filing
+            if owner_votes == 2 and not reverse and not elect:
+                missing = dict(filing_facts,transferors=filing_facts["transferors"][1:])
+                filed = run(people,register,audit=True,reporting=missing)
+                assert filed.pop("reporting")["code"] == "reportIdentity", filed
+                assert filed == {k:v for k,v in result.items() if k != "reporting"}, filed
+        else:
+            assert result["reporting"]["corporationStatement"] is None, result
+    ambiguous = dict(mixed_barter,zeroValueFacts=[dict(lot=3,title="conveyed")])
+    assert run([ambiguous,new_b],register)["code"] == "barterInteraction"
+    malformed = dict(mixed_barter,propertyBarters=[dict(barter["propertyBarters"][0],surrenderedLot=3)])
+    assert run([malformed,new_b],register)["code"] == "barterTrace"
+    held = dict(relinquished=True,replacement=True)
+    land_terms = dict(surrenderedLot=0,receivedLot=8,surrenderedKind="usLand",receivedKind="usLand",
+                      transferor=held,corporation=held,unrelated=True)
+    land = dict(mixed_barter,otherBoot=100,debt=0,debtAllocation=[],
+                distributedAssets=[dict(lot=8,value=100,basis=60)],propertyBarters=[land_terms])
+    for votes, established in product((79,80),(False,True)):
+        owners = [holding(0,1,stock_class=1),holding(1,votes-1),holding(2,100-votes)]
+        terms = land_terms if established else dict(land_terms,unrelated=None)
+        result = run([dict(land,propertyBarters=[terms]),new_b],owners)
+        assert result["status"] == "propertyBarters", result
+        units = result["amountDenominator"]
+        trade, = result["barters"]
+        assert Fraction(gain(result["companion"],1),units) == (0 if votes == 80 else 280), result
+        if established:
+            for actor,basis in (("transferor",40),("corporation",60)):
+                assert trade[actor]["qualifies1031"] is True and trade[actor]["recognized"] == 0, trade
+                assert Fraction(trade[actor]["replacementBasis"],units) == basis, trade
+        else:
+            for actor,recognized in (("transferor",60),("corporation",40)):
+                assert trade[actor]["qualifies1031"] is None and trade[actor]["recognized"] is None, trade
+                assert Fraction(trade[actor]["ifTaxable"]["recognized"],units) == recognized, trade
+                assert trade[actor]["ifQualifying"]["recognized"] == 0, trade
+
+
+    # The surviving right is independently found to have been exchanged for
+    # a voting share without an economic interest. That finding does not
+    # follow merely from the right's continued existence or its zero FMV.
+    right = lot(1, 0, 0)
+    abandoned = dict(lot=1, title={"abandoned": dict(
+        date=20250601, use={"business": {"lossSustained": 20250601}})})
+    surviving = dict(lot=1, title={"exchangedForStock": dict(stockClass=1, shares=1)})
+    uncertain = dict(lot=1, title="conveyed")
+    for votes, reverse in product((79, 80), (False, True)):
+        cap = [holding(0, votes), holding(1, 1, stock_class=1), holding(2, 99-votes)]
+        for finding in (abandoned, surviving, uncertain):
+            participant = party(1, [right], zeroValueFacts=[finding],
+                                services=1 if finding is abandoned else 0)
+            people = [founder, participant]
+            result = run(people[::-1] if reverse else people, cap)
+            if finding is uncertain:
+                assert result["status"] == "pendingZeroOwners", result
+                if votes == 79:
+                    assert gain(result["ifNoneQualify"], 0) == 60
+                    assert gain(result["ifAllEligibleQualify"], 0) == 0
+                    if not reverse:
+                        check_filing(result, people, cap)
+                else:
+                    assert gain(result["companions"], 0) == 0
+                    assert "ifAllEligibleQualify" not in result
+            else:
+                companion = result["companion"] if finding is abandoned else result
+                assert gain(companion, 0) == (60 if votes == 79 and finding is abandoned else 0)
+    invalid = dict(lot=1, title={"exchangedForStock": dict(stockClass=1, shares=2)})
+    assert run([founder, party(1, [right], zeroValueFacts=[invalid])], cap)["code"] == "zeroValueStockTrace"
+    # Independently established property-only allotments for each zero-FMV
+    # parcel make the owner a known member of the transfer group.
+    parcels = [lot(1, 0, 50), lot(3, 0, 20)]
+    def allotments(second_class):
+        return [surviving, dict(lot=3, title={"exchangedForStock":dict(stockClass=second_class,shares=1)})]
+    for second_class, votes, elect, reverse in product((1,2), (77,78), (False,True), (False,True)):
+        cap = [holding(0,votes),holding(2,98-votes)]
+        new = [holding(1,2,stock_class=1)] if second_class == 1 else [
+            holding(1,1,stock_class=1),holding(1,1,stock_class=2)]
+        facts = allotments(second_class)
+        holder = party(1, parcels[::-1] if reverse else parcels, reduceStock=elect,
+                       zeroValueFacts=facts[::-1] if reverse else facts, allowableLossLots=[1,3])
+        people = [holder,founder] if reverse else [founder,holder]
+        result = run(people, cap + new, audit=True)
+        assert gain(result, 0) == (0 if votes==78 else 60), result
+        b = next(r for r in result["postings"] if r["owner"] == 1)
+        trace = b["section351Trace"]
+        assert trace["propertyStockValue"] == 0 and trace["control"]["passes"] == (votes==78)
+        assert set(trace["control"]["countedOwners"]) == {0,1}
+        assert trace["issuedPropertyClasses"] == [
+            dict(stockClass=h["stockClass"], shares=h["shares"], value=0) for h in new]
+        if votes==77:
+            assert sorted((row["lot"],row["recognized"],row["corporateBasis"]) for row in b["assetResults"]) == [
+                (1,-50,0),(3,-20,0)]
+        else:
+            standalone = run([holder],new)
+            assert standalone["status"] == "qualified", standalone
+            for posting in (b,standalone["postings"][0]):
+                aggregate = 0 if elect else 70
+                assert posting["aggregateStockBasis"] == aggregate, posting
+                assert sorted((r["lot"],r["recognized"],r["corporateBasis"]) for r in posting["lots"]) == (
+                    [(1,0,50),(3,0,20)] if elect else [(1,0,0),(3,0,0)])
+                if second_class != 1 and not elect:
+                    assert posting["stockClasses"] == []
+                    assert posting["zeroValueClassBasisReview"]["code"] == "zeroValueClassBasis"
+                    assert posting["zeroValueClassBasisReview"]["kind"] == "gap"
+                else:
+                    assert posting["stockClasses"] == [
+                        dict(stockClass=h["stockClass"],shares=h["shares"],basis=aggregate) for h in new]
+            if not reverse and not elect:
+                check_filing(run(people,cap+new),people,cap+new)
+
+    cap = [holding(0,78),holding(1,2,stock_class=1),holding(2,20)]
+    partial = party(1,parcels,zeroValueFacts=[surviving,dict(lot=3,title="conveyed")])
+    unresolved_lot = run([founder,partial],cap)
+    assert (unresolved_lot["review"]["code"],unresolved_lot["review"]["kind"]) == ("zeroExchangeEvidence","missing"), unresolved_lot
+    assert gain(unresolved_lot["companions"],0) == 0
+    assert run([partial],cap)["code"] == "zeroExchangeEvidence"
+    untraced = dict(partial,zeroValueFacts=[dict(lot=n,title="conveyed") for n in (1,3)])
+    unresolved_owner = run([founder,untraced],cap)
+    assert gain(unresolved_owner["ifNoneQualify"],0) == 60
+    assert gain(unresolved_owner["ifAllEligibleQualify"],0) == 0
+    fully_traced = dict(partial,zeroValueFacts=allotments(1))
+    assert run([founder,fully_traced],[holding(0,79),holding(1,1,stock_class=1),holding(2,20)])[
+        "code"] == "zeroValueStockTrace"
+    for bad in (dict(fully_traced,services=1),dict(fully_traced,nominalForQualification=True),
+                dict(fully_traced,cash=1), dict(fully_traced,stockValue=1),
+                dict(fully_traced,lots=parcels+[lot(4,1,1)])):
+        assert run([founder,bad],cap)["code"] == "zeroValueStockTrace"
+    assert run([founder,dict(partial,zeroValueFacts=[invalid,dict(lot=3,title="conveyed")])],
+               [holding(0,79),holding(1,1,stock_class=1),holding(2,20)])["code"] == "zeroValueStockTrace"
+    # The positive parcel can join the stock exchange, or be independently
+    # sold for cash before it. Only the former joins the per-owner loss pool.
+    valued = lot(4,100,40)
+    for votes, elect, paid_in_stock, reverse in product((77,78),(False,True),(False,True),(False,True)):
+        reg = [holding(0,votes),holding(1,2,stock_class=1),holding(2,98-votes)]
+        exchange = dict(fully_traced,lots=parcels+[valued],reduceStock=elect,allowableLossLots=[1,3])
+        if paid_in_stock:
+            exchange.update(stockValue=100,issuedClasses=[dict(stockClass=3,shares=1,value=100)])
+            reg += [holding(1,1,stock_class=3,votes=0)]
+        else:
+            exchange["cash"] = 100
+            assert run([founder,exchange],reg)["code"] == "zeroIssueCashTerms"
+            exchange["operatingPurchaseDebt"] = dict(recourseAssumed=0,nonrecourseSubjectTo=0,purchasedLots=[4])
+        people = [exchange,founder] if reverse else [founder,exchange]
+        identities = [dict(owner=i,taxpayer=dict(name=f"Transferor {i}",ownReturn=i+1)) for i in (0,1)]
+        classes = [dict(stockClass=c,valuePerShare=v,venue="neither") for c,v in
+                   ([(0,1),(1,0),(3,100)] if paid_in_stock else [(0,1),(1,0)])]
+        filing = dict(acquirer=dict(name="Issuer",ownReturn=9),transferors=identities,classes=classes,
+                      rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+        raw = run(people,reg,reporting=filing)
+        result = raw if paid_in_stock else raw["companion"]
+        denom = raw["amountDenominator"]
+        assert Fraction(gain(result,0),denom) == (60 if votes==77 else 0), raw
+        b = next(row for row in result["postings"] if row["owner"] == 1)
+        if not paid_in_stock:
+            assert raw["status"] == "operatingAssetPurchase"
+            sale, = raw["purchases"]
+            row, = sale["assetResults"]
+            assert sale["owner"] == 1 and row == dict(lot=4,recognized=60*denom,corporateBasis=100*denom)
+        if votes == 77:
+            assert result["status"] == "taxable" and raw["reporting"]["corporationStatement"] is None, raw
+        else:
+            assert result["status"] == "qualified", result
+            expected_stock = (100 if elect else 110) if paid_in_stock else (0 if elect else 70)
+            assert Fraction(b["aggregateStockBasis"],denom) == expected_stock
+            bases = {l["lot"]:Fraction(l["corporateBasis"],denom) for l in b["lots"]}
+            if paid_in_stock:
+                assert bases == ({1:50,3:20,4:40} if elect else {1:Fraction(300,7),3:Fraction(120,7),4:40})
+                assert {c["stockClass"]:Fraction(c["basis"],denom) for c in b["stockClasses"]} == {
+                    1:0,3:expected_stock}
+                assert b.get("zeroValueClassBasisReview") is None
+                solo = run([exchange],[h for h in reg if h["owner"]==1])
+                assert solo["status"] == "qualified"
+            else:
+                assert bases == ({1:50,3:20} if elect else {1:0,3:0})
+                assert [c["stockClass"] for c in b["stockClasses"]] == [1]
+            filing_totals = raw["reporting"]["corporationStatement"]["property"]
+            filing_units = raw["reporting"]["amountDenominator"]
+            assert Fraction(sum(r["marketValue"] for r in filing_totals.values()),filing_units) == (
+                200 if paid_in_stock else 100)
+            assert Fraction(sum(r["adjustedBasis"] for r in filing_totals.values()),filing_units) == (
+                150 if paid_in_stock else 110)
+        if paid_in_stock:
+            contradiction = dict(exchange,issuedClasses=[dict(stockClass=1,shares=1,value=100)])
+            assert run([founder,contradiction],reg)["code"] == "zeroValueStockTrace"
+    # Rev. Rul. 68-55: only the positive parcel has FMV to absorb the
+    # $20 noncash boot. Reg. §1.362-4 then nets the buyer's $30 built-in loss.
+    mixed_noncash = dict(fully_traced,lots=parcels+[valued],stockValue=80,otherBoot=20,
+                         bootBasisToCorporation=15,issuedClasses=[dict(stockClass=3,shares=1,value=80)])
+    for votes, elect, reverse in product((77,78),(False,True),(False,True)):
+        reg = [holding(0,votes),holding(1,2,stock_class=1),holding(2,98-votes),
+               holding(1,1,stock_class=3,votes=0)]
+        holder = dict(mixed_noncash,reduceStock=elect,allowableLossLots=[1,3])
+        if reverse:
+            holder = dict(holder,lots=holder["lots"][::-1],
+                          distributedAssets=[dict(lot=201,value=20,basis=15)])
+        participants = [holder,founder] if reverse else [founder,holder]
+        filing = dict(acquirer=dict(name="Issuer",ownReturn=9),
+            transferors=[dict(owner=i,taxpayer=dict(name=f"Transferor {i}",ownReturn=i+1)) for i in (0,1)],
+            classes=[dict(stockClass=c,valuePerShare=v,venue="neither") for c,v in ((0,1),(1,0),(3,80))],
+            rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+        result = run(participants,reg,audit=True,reporting=filing)
+        denom = result["amountDenominator"]
+        a, b = sorted(result["postings"],key=lambda p: p["owner"])
+        control = b["section351Trace"]["control"]
+        assert set(control["countedOwners"]) == {0,1} and control["holdings"] == reg, control
+        assert control["passes"] == (votes == 78), control
+        assert Fraction(gain(result,0),denom) == (0 if votes == 78 else 60), result
+        assert Fraction(b["bootPropertyBasis"],denom) == 20, b
+        statement = result["reporting"]["corporationStatement"]
+        if votes == 77:
+            assert result["status"] == "taxable" and statement is None, result
+            assert a["stockCost"] == 100*denom and b["stockCost"] == 80*denom, result
+            assert a["assetResults"] == [dict(lot=0,recognized=60*denom,corporateBasis=100*denom)], a
+            assert Fraction(b["corporateBootRealized"],denom) == 5, b
+            assert {l["lot"]:(Fraction(l["recognized"],denom),Fraction(l["corporateBasis"],denom))
+                    for l in b["assetResults"]} == {1:(-50,0),3:(-20,0),4:(60,100)}, b
+            if not elect and not reverse:
+                unclear = run([founder,dict(holder,allowableLossLots=[])],reg)
+                assert unclear["status"] == "taxable" and Fraction(gain(unclear,0),unclear["amountDenominator"]) == 60, unclear
+                uncertain = next(p for p in unclear["postings"] if p["owner"] == 1)
+                assert uncertain["assetResults"] == [dict(lot=4,recognized=60,corporateBasis=100)], uncertain
+                assert {r["lot"]:(r["realized"],r["review"]["code"]) for r in uncertain["assetLossReviews"]} == {
+                    1:(-50,"allowableLoss"),3:(-20,"allowableLoss")}, uncertain
+            continue
+        assert result["status"] == "qualified", result
+        assert Fraction(a["aggregateStockBasis"],denom) == 40 and Fraction(gain(result,1),denom) == 20, result
+        assert [(l["lot"],Fraction(l["corporateBasis"],denom)) for l in a["lots"]] == [(0,40)], a
+        assert Fraction(b["corporateBootGain"],denom) == 5, b
+        assert {l["lot"]:Fraction(l["corporateBasis"],denom) for l in b["lots"]} == (
+            {1:50,3:20,4:60} if elect else {1:Fraction(200,7),3:Fraction(80,7),4:60}), b
+        assert Fraction(b["aggregateStockBasis"],denom) == (80 if elect else 110), b
+        assert {c["stockClass"]:Fraction(c["basis"],denom) for c in b["stockClasses"]} == {
+            1:0,3:80 if elect else 110}, b
+        if reverse:
+            boot, = b["distributedAssetPostings"]
+            assert boot == dict(lot=201,recipientBasis=20*denom,corporateRealized=5*denom,recognized311=5*denom), boot
+        totals = statement["property"]
+        units = result["reporting"]["amountDenominator"]
+        assert Fraction(sum(r["marketValue"] for r in totals.values()),units) == 200
+        # The statement reports adjusted bases immediately before transfer,
+        # including the rights' $70 basis regardless of the joint election.
+        assert Fraction(sum(r["adjustedBasis"] for r in totals.values()),units) == 150
+        assert Fraction(totals["lossDuplication"]["adjustedBasis"],units) == 70
+        assert Fraction(totals["recognized"]["adjustedBasis"],units) == 40
+
+    boot_cap = cap+[holding(1,1,stock_class=3,votes=0)]
+    cash_boot = dict(mixed_noncash,otherBoot=0,cash=20,bootBasisToCorporation=None)
+    assert run([founder,cash_boot],boot_cap)["code"] == "zeroIssueCashTerms"
+    extra_right = dict(lot=5,title={"exchangedForStock":dict(stockClass=4,shares=1)})
+    three_rights = dict(mixed_noncash,lots=parcels+[valued,lot(5,0,10)],
+                        zeroValueFacts=mixed_noncash["zeroValueFacts"]+[extra_right])
+    extra_cap = boot_cap+[holding(1,1,stock_class=4,votes=0)]
+    three = run([founder,three_rights],extra_cap)
+    b = next(row for row in three["postings"] if row["owner"] == 1)
+    assert {l["lot"]:l["corporateBasis"] for l in b["lots"]} == {1:25,3:10,4:60,5:5}
+    assert {c["stockClass"]:c["basis"] for c in b["stockClasses"]} == {1:0,3:120,4:0}
+    # An open ordinary price is a missing fact. A linked exchange still
+    # requires coordination outside the supported pooled calculation.
+    multiple_valued = dict(mixed_noncash,lots=parcels+[valued,lot(6,1,1)],otherBoot=21)
+    unknown_price = run([founder,multiple_valued],boot_cap)
+    assert (unknown_price["kind"],unknown_price["code"]) == ("missing","missingPooledZeroValuePrice"), unknown_price
+    pending = run([founder,mixed_noncash],boot_cap,integration="bindingSale",agreementDate=20250601)
+    assert pending["status"] == "pendingZeroOwners", pending
+    assert pending["review"]["code"] == "bindingZeroStockDelivery", pending
+    assert gain(pending["ifNoneQualify"],0) == 60 and gain(pending["ifAllEligibleQualify"],0) == 0, pending
+    founder_controls = [
+        dict(h,shares=h["shares"]+(2 if h["owner"]==0 else -2 if h["owner"]==2 else 0))
+        for h in boot_cap]+[holding(0,4,stock_class=3,votes=0)]
+    determined = run([founder,mixed_noncash],founder_controls,integration="bindingSale",
+                     agreementDate=20250601)
+    assert determined["status"] == "pendingZeroOwners", determined
+    assert gain(determined["companions"],0) == 0, determined
+    incomplete = dict(mixed_noncash,zeroValueFacts=partial["zeroValueFacts"])
+    assert run([founder,incomplete],boot_cap)["code"] == "zeroExchangeEvidence"
+    # One documented undivided price can cover several positive-FMV assets.
+    # Of $30 total boot, the $60 parcel takes $18 and the $40 parcel takes
+    # $12. The second parcel's $10 gain limits its recognized amount.
+    price = dict(positiveLots=[4,6],closingReference="Executed agreement, single pooled price")
+    pooled_holder = dict(mixed_noncash,lots=parcels+[lot(4,60,10),lot(6,40,30)],
+        stockValue=70,cash=10,issuedClasses=[dict(stockClass=3,shares=1,value=70)],
+        pooledZeroValuePrice=price,allowableLossLots=[1,3])
+    for votes, elect, debt, reverse in product((77,78),(False,True),(0,20),(False,True)):
+        reg = [holding(0,votes),holding(1,2,stock_class=1),holding(2,98-votes),
+               holding(1,1,stock_class=3,votes=0)]
+        holder = dict(pooled_holder,reduceStock=elect,debt=debt,stockValue=70-debt,
+                      issuedClasses=[dict(stockClass=3,shares=1,value=70-debt)])
+        if debt:
+            holder["debtAllocation"] = [[1,0],[3,0],[4,12],[6,8]]
+        people = [founder,holder]
+        if reverse:
+            holder["lots"] = holder["lots"][::-1]
+            people.reverse()
+        result = run(people,reg,audit=True)
+        units = result["amountDenominator"]
+        a,b = sorted(result["postings"],key=lambda row: row["owner"])
+        assert Fraction(gain(result,0),units) == (0 if votes == 78 else 60), result
+        assert b["section351Trace"]["control"]["passes"] == (votes == 78), b
+        assert Fraction(b["bootPropertyBasis"],units) == 20, b
+        if votes == 77:
+            assert result["status"] == "taxable" and b["stockCost"] == (70-debt)*units, result
+            assert {row["lot"]:Fraction(row["recognized"],units) for row in b["assetResults"]} == {
+                1:-50,3:-20,4:50,6:10}, b
+            continue
+        assert result["status"] == "qualified", result
+        assert Fraction(b["exchangeGain"]["section351b"],units) == 28, b
+        assert b["exchangeGain"]["section357c"] == 0, b
+        assert Fraction(b["corporateBootGain"],units) == 5, b
+        assert {row["lot"]:Fraction(row["recognized"],units) for row in b["lots"]} == {1:0,3:0,4:18,6:10}, b
+        assert {row["lot"]:Fraction(row["corporateBasis"],units) for row in b["lots"]} == (
+            {1:50,3:20,4:28,6:40} if elect else {1:Fraction(160,7),3:Fraction(64,7),4:28,6:40}), b
+        expected = (70 if elect else 108)-debt
+        assert Fraction(b["aggregateStockBasis"],units) == expected, b
+        assert {row["stockClass"]:Fraction(row["basis"],units) for row in b["stockClasses"]} == {1:0,3:expected}, b
+
+    # Unexercised purchase rights supply part of the pooled price of
+    # the operating parcels. Only actual issued common shares add votes.
+    for votes,rights in product((77,78),((20,0),(0,20),(7,13))):
+        reg = [holding(0,votes),holding(1,2,stock_class=1),holding(2,98-votes),
+               holding(1,1,stock_class=3,votes=0)]
+        paper = dict(stockRights=rights[0],warrants=rights[1])
+        holder = dict(pooled_holder,otherBoot=0,issuerPurchaseRights=paper,
+                      bootBasisToCorporation=None,distributedAssets=None)
+        result = run([founder,holder],reg,audit=True)
+        units = result["amountDenominator"]
+        b = next(row for row in result["postings"] if row["owner"]==1)
+        assert Fraction(gain(result,0),units)==(0 if votes==78 else 60),result
+        assert b["bootPropertyBasis"]==20*units,b
+        if votes==78:
+            assert b["exchangeGain"]["section351b"]==28*units,b
+            assert b["corporateBootGain"]==0,b
+            assert {q["lot"]:Fraction(q["recognized"],units) for q in b["lots"]}=={1:0,3:0,4:18,6:10},b
+        else:
+            assert result["status"]=="taxable" and b["corporateBootRealized"]==0,b
+            assert {q["lot"]:Fraction(q["recognized"],units) for q in b["assetResults"]}=={
+                1:-50,3:-20,4:50,6:10},b
+        missing = run([founder,dict(holder,pooledZeroValuePrice=None)],reg)
+        assert (missing["kind"],missing["code"])==("missing","missingPooledZeroValuePrice"),missing
+
+    three_valued = dict(pooled_holder,cash=12,otherBoot=24,stockValue=84,
+        issuedClasses=[dict(stockClass=3,shares=1,value=84)],
+        lots=pooled_holder["lots"]+[lot(7,20,19)],
+        pooledZeroValuePrice=dict(price,positiveLots=[4,6,7]))
+    for elect in (False,True):
+        extra = run([founder,dict(three_valued,reduceStock=elect)],boot_cap)
+        units = extra["amountDenominator"]
+        owner = next(row for row in extra["postings"] if row["owner"] == 1)
+        assert {row["lot"]:Fraction(row["recognized"],units) for row in owner["lots"]} == {1:0,3:0,4:18,6:10,7:1},owner
+        assert Fraction(owner["aggregateStockBasis"],units) == (84 if elect else 122),owner
+
+    no_control = [holding(0,77),holding(1,2,stock_class=1),holding(2,21),
+                  holding(1,1,stock_class=3,votes=0)]
+    partial_loss = run([founder,dict(pooled_holder,allowableLossLots=[3])],no_control)
+    assert partial_loss["status"] == "taxable" and gain(partial_loss,0) == 60, partial_loss
+    holder, = [row for row in partial_loss["postings"] if row["owner"] == 1]
+    assert {row["lot"]:row["recognized"] for row in holder["assetResults"]} == {3:-20,4:50,6:10},holder
+    unknown, = holder["assetLossReviews"]
+    assert (unknown["lot"],unknown["realized"],unknown["corporateBasis"],unknown["review"]["code"]) == (
+        1,-50,0,"allowableLoss"),unknown
+
+    for invalid_price in (dict(price,positiveLots=[4]),dict(price,positiveLots=[4,4]),dict(price,closingReference="")):
+        assert run([founder,dict(pooled_holder,pooledZeroValuePrice=invalid_price)],boot_cap)["code"] == "pooledZeroValuePrice"
+    open_price = run([founder,dict(pooled_holder,pooledZeroValuePrice=None)],boot_cap)
+    assert (open_price["kind"],open_price["code"]) == ("missing","missingPooledZeroValuePrice"), open_price
+    priced = run([founder,pooled_holder],boot_cap)
+    recognized = Fraction(gain(priced,1),priced["amountDenominator"])
+    assert recognized == 28, priced
+    observed_input_pairs["pooledPositivePrice"] = [open_price["code"],int(recognized)]
+    pending = run([founder,pooled_holder],boot_cap,integration="bindingSale",agreementDate=20250601)
+    assert pending["status"] == "pendingZeroOwners", pending
+    assert pending["review"]["code"] == "bindingZeroStockDelivery", pending
+    assert gain(pending["ifNoneQualify"],0) == 60 and gain(pending["ifAllEligibleQualify"],0) == 0, pending
+    # Intermountain Lumber, 65 T.C. 1025. A binding old-share sale
+    # changes the ownership table. Its buyer pays the shareholder directly.
+    a25 = dict(founder,issuedClasses=[dict(stockClass=0,shares=25,value=100)])
+    b20 = dict(mixed_noncash,issuedClasses=[dict(stockClass=0,shares=20,value=80)],
+               allowableLossLots=[1,3])
+    old = [holding(1,4),holding(2,9)]
+    approval = dict(seller=1,buyer=3,stockClass=0,shares=3,cashPaidToSeller=12,
+                    settledOn=20250630,closingReference="June 1 old-share agreement and June 30 settlement",
+                    preIssueHoldings=old)
+    binding = dict(integration="bindingSale",agreementDate=20250601,date=20250630)
+    binding_gains = {}
+    for sold, pooled, reverse in product((3,4),(False,True),(False,True)):
+        holder = b20
+        if pooled:
+            holder = dict(b20,lots=parcels+[lot(4,60,10),lot(6,40,30)],
+                          pooledZeroValuePrice=dict(positiveLots=[4,6],
+                              closingReference="issuer pooled issue and tangible property price"))
+        cap_after = [holding(0,25),holding(1,24-sold),holding(1,2,stock_class=1),
+                     holding(2,9),holding(3,sold)]
+        sale = dict(approval,shares=sold,cashPaidToSeller=4*sold,
+                    preIssueHoldings=old[::-1] if reverse else old)
+        parties = [holder,a25] if reverse else [a25,holder]
+        register = cap_after[::-1] if reverse else cap_after
+        result = run(parties,register,audit=True,bindingOldShareSale=sale,**binding)
+        units = result["amountDenominator"]
+        qualifies = sold == 3
+        assert result["status"] == ("qualified" if qualifies else "taxable"), result
+        assert Fraction(gain(result,0),units) == (0 if qualifies else 60), result
+        if not pooled and not reverse:
+            binding_gains[sold] = int(Fraction(gain(result,0),units))
+        a, b = sorted(result["postings"],key=lambda posting: posting["owner"])
+        assert a.get("lots",a.get("assetResults"))[0]["corporateBasis"] == (40 if qualifies else 100)*units
+        trace = a["section351Trace"]["control"]
+        assert set(trace["countedOwners"]) == {0,1} and trace["holdings"] == register, trace
+        assert trace["passes"] == qualifies, trace
+        assert sum(h["shares"] for h in trace["holdings"] if h["owner"] in trace["countedOwners"]) == 51-sold
+        assert sum(h["shares"] for h in trace["holdings"]) == 60
+        assert Fraction(b["bootPropertyBasis"],units) == 20, b
+        if qualifies:
+            assert Fraction(gain(result,1),units) == 20, b
+            assert Fraction(b["corporateBootGain"],units) == 5, b
+        else:
+            assert {r["lot"]: Fraction(r["recognized"],units) for r in b["assetResults"]} == (
+                {1:-50,3:-20,4:50,6:10} if pooled else {1:-50,3:-20,4:60}), b
+        receipt = result["bindingOldShareSale"]
+        assert receipt == dict(seller=1,buyer=3,stockClass=0,shares=sold,settledOn=20250630,
+                               agreementDate=20250601,closingReference=approval["closingReference"],
+                               cashPaidToSeller=4*sold*units), receipt
+    observed_input_pairs["bindingOldShareQuantity"] = [binding_gains[3],binding_gains[4]]
+    settled_register = [holding(0,25),holding(1,21),holding(1,2,stock_class=1),
+                        holding(2,9),holding(3,3)]
+    for malformed in (dict(approval,settledOn=20250701),dict(approval,shares=5),
+                      dict(approval,buyer=0),dict(approval,seller=2),dict(approval,cashPaidToSeller=0),
+                      dict(approval,preIssueHoldings=old+old[:1])):
+        invalid = run([a25,b20],settled_register,bindingOldShareSale=malformed,**binding)
+        assert (invalid["kind"],invalid["code"]) == ("invalid","bindingOldShareSaleLedger"), invalid
+    bad_register = settled_register[:-1]+[holding(3,2)]
+    invalid = run([a25,b20],bad_register,bindingOldShareSale=approval,**binding)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","bindingOldShareSaleLedger"), invalid
+    # The issuance and the old stock delivery must each reconcile to the
+    # correct owner and class before the final holdings can establish control.
+    wrong_value = dict(a25,issuedClasses=[dict(a25["issuedClasses"][0],value=99)])
+    old_errors = (
+        ([wrong_value,b20],settled_register,approval),
+        ([a25,b20],[h for h in settled_register if h["owner"] != 0],approval),
+        ([a25,b20],settled_register,dict(approval,stockClass=4)),
+    )
+    for people, register, sale in old_errors:
+        invalid = run(people,register,bindingOldShareSale=sale,**binding)
+        assert (invalid["kind"],invalid["code"]) == ("invalid","bindingOldShareSaleLedger"), invalid
+    missing = run([dict(a25,issuedClasses=[]),b20],settled_register,bindingOldShareSale=approval,**binding)
+    assert (missing["kind"],missing["code"]) == ("missing","bindingOldShareIssueTrace"), missing
+    other_votes = dict(approval,preIssueHoldings=[holding(1,4,votes=2),old[1]])
+    invalid = run([a25,b20],settled_register,bindingOldShareSale=other_votes,**binding)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","bindingOldShareSaleLedger"), invalid
+    one_right = dict(b20,zeroValueFacts=b20["zeroValueFacts"][:1])
+    missing = run([a25,one_right],settled_register,bindingOldShareSale=approval,**binding)
+    assert (missing["kind"],missing["code"]) == ("missing","zeroExchangeEvidence"), missing
+    empty_right = dict(b20,zeroValueFacts=[dict(lot=1,title={"exchangedForStockAsPackage":
+        dict(lots=[1,3],allotments=[])})])
+    invalid = run([a25,empty_right],settled_register,bindingOldShareSale=approval,**binding)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","zeroValueStockTrace"), invalid
+    unsupported = run([a25,b20],settled_register,bindingOldShareSale=approval,
+                      reorganizationPlan=True,**binding)
+    assert (unsupported["kind"],unsupported["code"]) == ("gap","bindingOldShareSaleInteraction"), unsupported
+    separate_price = run([a25,b20],settled_register,audit=True,
+                         bindingOldShareSale=dict(approval,cashPaidToSeller=13,closingReference=None),**binding)
+    units = separate_price["amountDenominator"]
+    assert Fraction(gain(separate_price,1),units) == 20, separate_price
+    assert Fraction(separate_price["bindingOldShareSale"]["cashPaidToSeller"],units) == 13
+    # The seller's entire old voting class can leave the seller's register.
+    old_class = dict(approval,stockClass=4,shares=4,cashPaidToSeller=16,
+                     preIssueHoldings=[holding(1,4,stock_class=4),old[1]])
+    sold_out = [holding(0,25),holding(1,20),holding(1,2,stock_class=1),
+                holding(2,9),holding(3,4,stock_class=4)]
+    result = run([a25,b20],sold_out,audit=True,bindingOldShareSale=old_class,**binding)
+    assert result["status"] == "taxable" and gain(result,0) == 60, result
+    assert result["bindingOldShareSale"]["stockClass"] == 4, result
+    # The raw register reflects the binding disposition but identifies no
+    # source block or stock price. Exact companion outcomes follow eligibility.
+    for reverse in (False,True):
+        people = [a25,b20]
+        pending = run(people[::-1] if reverse else people,
+                      settled_register[::-1] if reverse else settled_register,**binding)
+        assert pending["status"] == "pendingZeroOwners" and pending["owners"] == [1], pending
+        assert pending["review"]["code"] == "bindingZeroStockDelivery", pending
+        low, high = (pending[key] for key in ("ifNoneQualify","ifAllEligibleQualify"))
+        assert gain(low,0) == 60 and gain(high,0) == 0, pending
+        assert [row["owner"] for row in low["postings"]] == [0], low
+        assert [row["owner"] for row in high["postings"]] == [0], high
+    assert gain(run([a25],settled_register),0) == 60
+    assert gain(run([a25,b20],settled_register,bindingOldShareSale=approval,**binding),0) == 0
+    definitely_below = run([a25,b20],sold_out,**binding)
+    assert definitely_below["status"] == "pendingZeroOwners", definitely_below
+    assert gain(definitely_below["companions"],0) == 60, definitely_below
+    # Even if the disputed owner's operating assets never enter the asset
+    # denominator, $400 of securities with $100 of established operating
+    # assets is only 80%. If control fails for everyone, even $401 cannot
+    # affect the independent founder. Check both reporting interfaces.
+    for invested,register,audit in product((30,400,401),(settled_register,sold_out),(False,True)):
+        portfolio = run([a25,b20],register,audit=audit,**binding,
+            existingAssets=[dict(owner=9,value=invested,exposure={"security":dict(issuer=10,issue=0)})])
+        if register == sold_out:
+            assert portfolio["status"] == "pendingZeroOwners" and gain(portfolio["companions"],0) == 60,portfolio
+        elif invested <= 400:
+            assert portfolio["review"]["code"] == "bindingZeroStockDelivery",portfolio
+            assert [gain(portfolio[key],0) for key in ("ifNoneQualify","ifAllEligibleQualify")] == [60,0],portfolio
+        else:
+            assert (portfolio["kind"],portfolio["code"]) == ("gap","worthlessLot"),portfolio
+
+    # A sale of the entire newly issued nonvoting block can leave the
+    # contributor with only its old nonvoting holdings for §368(c).
+    new_holder = dict(b20,issuedClasses=[dict(stockClass=3,shares=20,value=80)])
+    new_cash_sale = dict(approval,stockClass=3,shares=20,cashPaidToSeller=80)
+    for nonvoting, reverse in product((0,79,80),(False,True)):
+        old_register = [holding(2,3)]
+        if nonvoting:
+            old_register.append(holding(1,nonvoting,stock_class=3,votes=0))
+        if nonvoting == 79:
+            old_register.append(holding(2,1,stock_class=3,votes=0))
+        issue_register = [holding(0,25),holding(1,2,stock_class=1),holding(2,3),
+                    holding(1,nonvoting+20,stock_class=3,votes=0)]
+        final_register = [holding(0,25),holding(1,2,stock_class=1),holding(2,3),
+                          holding(3,20,stock_class=3,votes=0)]
+        if nonvoting:
+            final_register.append(holding(1,nonvoting,stock_class=3,votes=0))
+        if nonvoting == 79:
+            issue_register.append(holding(2,1,stock_class=3,votes=0))
+            final_register.append(holding(2,1,stock_class=3,votes=0))
+        people = [a25,new_holder]
+        if reverse:
+            issue_register.reverse()
+            old_register.reverse()
+            final_register.reverse()
+            people.reverse()
+        record = dict(sale=dict(new_cash_sale,preIssueHoldings=old_register),
+                      originalIssueHoldings=issue_register,priceEvidence="issueFairValue")
+        result = run(people,final_register,audit=True,bindingNewShareSale=record,**binding)
+        qualifies = nonvoting == 80
+        units = result["amountDenominator"]
+        assert result["status"] == ("qualified" if qualifies else "taxable"), result
+        assert Fraction(gain(result,0),units) == (0 if qualifies else 60), result
+        assert Fraction(result["bindingNewShareSale"]["cashPaidToSeller"],units) == 80, result
+        a,b = sorted(result["postings"],key=lambda row: row["owner"])
+        trace = a["section351Trace"]["control"]
+        assert trace["holdings"] == final_register and trace["passes"] == qualifies, trace
+        assert Fraction(b["bootPropertyBasis"],units) == 20, b
+        if qualifies:
+            assert Fraction(gain(result,1),units) == 20, b
+        if not reverse:
+            separate_evidence = dict(issueClassValue=80,propertyPriceReference="binding property closing, schedule A",
+                                     stockSaleReference="negotiated stock sale, schedule B")
+            separate = dict(record,sale=dict(record["sale"],cashPaidToSeller=79),
+                            priceEvidence={"separatePrices":separate_evidence})
+            priced = run(people,final_register,audit=True,bindingNewShareSale=separate,**binding)
+            units = priced["amountDenominator"]
+            assert Fraction(gain(priced,0),units) == (0 if qualifies else 60), priced
+            assert Fraction(priced["bindingNewShareSale"]["cashPaidToSeller"],units) == 79, priced
+            if qualifies:
+                assert Fraction(gain(priced,1),units) == 20, priced
+        if nonvoting in (79,80):
+            facts = dict(acquirer=dict(name="Issuer",ownReturn=9),transferors=[
+                dict(owner=0,taxpayer=dict(name="Contributor",ownReturn=8)),
+                dict(owner=1,taxpayer=dict(name="Seller",ownReturn=7))],
+                classes=[dict(stockClass=i,valuePerShare=value,venue="neither") for i,value in ((0,4),(1,0),(3,4))],
+                rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+            filed = run(people,final_register,audit=True,bindingNewShareSale=record,reporting=facts,**binding)
+            filing = filed.pop("reporting")
+            assert filed==result and filing["deemedContribution"] is None,filing
+            if not reverse:
+                separately_priced = run(people,final_register,bindingNewShareSale=separate,reporting=facts,**binding)
+                assert separately_priced["reporting"]==filing,separately_priced
+            if qualifies:
+                assert {s["subject"]["name"] for s in filing["transferorStatements"]}=={"Contributor","Seller"}
+                corp = filing["corporationStatement"]["property"]
+                den = filing["amountDenominator"]
+                assert corp["recognized"]==dict(marketValue=100*den,adjustedBasis=40*den)
+                assert corp["other"]==dict(marketValue=100*den,adjustedBasis=40*den)
+                assert corp["lossDuplication"]==dict(marketValue=0,adjustedBasis=70*den)
+            else:
+                assert filing["transferorStatements"]==[] and filing["corporationStatement"] is None,filing
+        if nonvoting == 0 and not reverse:
+            testimony = dict(record,sale=dict(record["sale"],cashPaidToSeller=79))
+            invalid = run(people,final_register,bindingNewShareSale=testimony,**binding)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewSharePrice"), invalid
+            wrong_issue = dict(record,originalIssueHoldings=issue_register+[holding(8,1)])
+            invalid = run(people,final_register,bindingNewShareSale=wrong_issue,**binding)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewShareSaleLedger"), invalid
+            invalid = run(people,final_register,bindingNewShareSale=record,
+                          bindingOldShareSale=approval,**binding)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","multipleBindingShareSales"), invalid
+            # A rejected closing must identify a ledger problem before the
+            # taxpayer can rely on the control result for the property issue.
+            sale = record["sale"]
+            wrong_value = dict(a25,issuedClasses=[dict(a25["issuedClasses"][0],value=99)])
+            new_errors = (
+                (people,final_register,dict(record,sale=dict(sale,settledOn=20250701))),
+                (people,final_register,dict(record,sale=dict(sale,preIssueHoldings=old_register*2))),
+                ([wrong_value,new_holder],final_register,record),
+                (people,final_register,dict(record,originalIssueHoldings=[
+                    h for h in issue_register if h["owner"] != 0])),
+                (people,final_register,dict(record,sale=dict(sale,stockClass=4))),
+                (people,final_register,dict(record,sale=dict(sale,shares=21,cashPaidToSeller=84))),
+                (people,[dict(h,shares=19) if h["owner"] == 3 else h for h in final_register],record),
+            )
+            for issuers, register, new_sale in new_errors:
+                invalid = run(issuers,register,bindingNewShareSale=new_sale,**binding)
+                assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewShareSaleLedger"), invalid
+        if nonvoting == 79 and not reverse:
+            bad_vote_issue = [dict(h,votesPerShare=1)
+                              if h["owner"] == 2 and h["stockClass"] == 3 else h for h in issue_register]
+            invalid = run(people,final_register,
+                          bindingNewShareSale=dict(record,originalIssueHoldings=bad_vote_issue),**binding)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewShareSaleLedger"), invalid
+    zero_sale_holder = dict(b20,zeroValueFacts=[
+        dict(lot=1,title={"exchangedForStock":dict(stockClass=3,shares=1)}),
+        dict(lot=3,title={"exchangedForStock":dict(stockClass=1,shares=1)})])
+    zero_issue = [holding(0,25),holding(1,20),holding(1,1,stock_class=1),
+                  holding(2,3),holding(1,1,stock_class=3,votes=0)]
+    zero_closing = zero_issue[:-1]+[holding(3,1,stock_class=3,votes=0)]
+    zero_claim = dict(sale=dict(new_cash_sale,shares=1,cashPaidToSeller=1,
+                               preIssueHoldings=[holding(2,3)]),originalIssueHoldings=zero_issue,
+                      priceEvidence="issueFairValue")
+    invalid = run([a25,zero_sale_holder],zero_closing,bindingNewShareSale=zero_claim,**binding)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewSharePrice"), invalid
+
+    # A buyer-specific premium can be documented separately from the
+    # objectively valued issue. A still fails the nonvoting control test.
+    independently_priced_zero = dict(zero_claim,priceEvidence={"separatePrices":dict(
+        issueClassValue=0,propertyPriceReference="independent issue appraisal",
+        stockSaleReference="binding buyer-specific premium paid only to holder")})
+    result = run([a25,zero_sale_holder],zero_closing,audit=True,
+                 bindingNewShareSale=independently_priced_zero,**binding)
+    assert result["status"] == "taxable" and gain(result,0) == 60, result
+    assert result["bindingNewShareSale"]["cashPaidToSeller"] == result["amountDenominator"], result
+    irreconcilable = dict(independently_priced_zero,priceEvidence={"separatePrices":dict(
+        issueClassValue=1,propertyPriceReference="inconsistent issue appraisal",
+        stockSaleReference="binding premium")})
+    invalid = run([a25,zero_sale_holder],zero_closing,bindingNewShareSale=irreconcilable,**binding)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewSharePrice"), invalid
+
+
+    # §1.351-3(d) tests the integrated register and (a)–(b) use only
+    # actually contributed parcels. The old shares and their price are separate.
+    for listed, sold, reverse in product((False,True),(1,2),(False,True)):
+        issued_count, other_issue, outsiders, price = (4,85,9,1) if listed else (9,900,89,1)
+        contributed = issued_count*4+price
+        issuer_stock = contributed-price
+        seller = party(0,[lot(0,1,0),lot(1,contributed-1,5)],stockValue=issuer_stock,cash=price,
+                       issuedClasses=[dict(stockClass=0,shares=issued_count,value=issuer_stock)])
+        second = party(1,[lot(2,other_issue*4,40)],stockValue=other_issue*4,
+                       issuedClasses=[dict(stockClass=0,shares=other_issue,value=other_issue*4)])
+        physical = [holding(0,issued_count+2-sold),holding(1,other_issue),
+                    holding(2,outsiders),holding(3,sold)]
+        earlier = [holding(0,2),holding(2,outsiders)]
+        sale = dict(approval,seller=0,shares=sold,cashPaidToSeller=13,preIssueHoldings=earlier)
+        original_filing = dict(acquirer=dict(name="Issuer",ownReturn=9),transferors=[
+            dict(owner=0,taxpayer=dict(name="Seller",ownReturn=8)),
+            dict(owner=1,taxpayer=dict(name="Contributor",ownReturn=9))],
+            classes=[dict(stockClass=0,valuePerShare=4,venue="registeredExchange" if listed else "neither")],
+            rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+        owners = [seller,second]
+        if reverse:
+            owners.reverse()
+            physical.reverse()
+            earlier.reverse()
+        filed = run(owners,physical,audit=True,bindingOldShareSale=sale,reporting=original_filing,**binding)
+        assert filed["status"]=="qualified",filed
+        units = filed["amountDenominator"]
+        assert units>1 and filed["bindingOldShareSale"]["cashPaidToSeller"]==13*units,filed
+        report = filed["reporting"]
+        assert report["amountDenominator"]==1 and report["deemedContribution"] is None,report
+        names = {s["subject"]["name"] for s in report["transferorStatements"]}
+        assert names==({"Seller","Contributor"} if sold==1 else {"Contributor"}),report
+        corporation = report["corporationStatement"]
+        assert corporation["property"]["recognized"]==dict(adjustedBasis=5,marketValue=contributed)
+        assert corporation["property"]["other"]==dict(adjustedBasis=40,marketValue=other_issue*4)
+        if not reverse:
+            complete = run(owners,physical,bindingOldShareSale=sale,**binding,
+                reporting=dict(original_filing,completeAttachmentsOn=[9]))["reporting"]
+            assert complete["corporationStatement"] is None and complete["corporationExceptionReturns"]==[9],complete
+            invalid_attachment = run(owners,physical,bindingOldShareSale=sale,**binding,
+                reporting=dict(original_filing,completeAttachmentsOn=[8]))["reporting"]
+            assert invalid_attachment["code"]=="reportAttachment",invalid_attachment
+    no_ledger = run([seller,second],physical,reporting=original_filing,**binding)
+    assert no_ledger["status"]=="qualified" and no_ledger["reporting"]["code"]=="compoundReporting",no_ledger
+    malformed = run([seller,second],physical,reporting=original_filing,
+                    bindingOldShareSale=dict(sale,shares=sold+1),**binding)
+    assert malformed["code"]=="bindingOldShareSaleLedger" and "reporting" not in malformed,malformed
+
+    # Fixed deductible obligations follow §§357(c)(3), 358(d)(2)
+    # and 358(h). The documented stock and boot remain a relative-FMV pool.
+    closing = example["date"]
+    dated_closing = {"dated":{"date":closing}}
+    owing = dict(id=911,price=20,expense=20,previouslyDeducted=0,sellerPrice="closing",
+                 sellerMethod={"cash":{"paidThroughPrice":True}},buyerMethod="cashPayment",
+                 payment=dated_closing,expresslyAssumed=True,businessExpense=True)
+    schedule = dict(throughDate=20251231,tradeOrBusiness=False,avoidanceDetermination=False,
+                    allocation="relativeValues",obligations=[owing])
+    deductible = dict(pooled_holder,stockValue=60,cash=10,otherBoot=10,bootBasisToCorporation=4,
+        lots=[lot(4,60,50),lot(6,40,30),lot(1,0,35),lot(3,0,15)],allowableLossLots=[1,3],
+        deductibleDebt=20,expenseSchedule=schedule,issuedClasses=[dict(stockClass=3,shares=15,value=60)])
+    owner25 = dict(founder,issuedClasses=[dict(stockClass=0,shares=25,value=100)])
+    whole_business = dict(schedule,tradeOrBusiness=True,
+        allocation={"residual":{"classes":[[4,5],[6,5],[1,6],[3,6]]}})
+    for share_count, elect, exempt, reverse in product((79,80),(False,True),(False,True),(False,True)):
+        reg = [holding(0,share_count-2),holding(1,2,stock_class=1),holding(1,15,stock_class=3,votes=0),
+               holding(2,100-share_count)]
+        debtor = dict(deductible,reduceStock=elect,nonexcepted358hAmount=0 if exempt else 20,
+                      transferredBusinessException=exempt,expenseSchedule=whole_business if exempt else schedule)
+        people = [owner25,debtor]
+        if reverse:
+            people.reverse()
+            reg.reverse()
+        result = run(people,reg,audit=True)
+        units = result["amountDenominator"]
+        assert result["status"] == ("qualified" if share_count == 80 else "taxable"), result
+        assert Fraction(gain(result,0),units) == (0 if share_count == 80 else 60), result
+        debtor_posting = next(row for row in result["postings"] if row["owner"] == 1)
+        assert debtor_posting["section351Trace"]["control"]["holdings"] == reg, debtor_posting
+        if share_count == 79:
+            actual = {r["lot"]:(Fraction(r["recognized"],units),Fraction(r["corporateBasis"],units))
+                      for r in debtor_posting["assetResults"]}
+            assert actual == {1:(-35,0),3:(-15,0),4:(10,60),6:(10,40)}, debtor_posting
+            assert Fraction(debtor_posting["corporateBootRealized"],units) == 6, debtor_posting
+        else:
+            exchange_gain = debtor_posting["exchangeGain"]
+            assert [Fraction(exchange_gain[k],units) for k in ("section351b","section357c","total")] == [18,0,18]
+            actual = {r["lot"]:(Fraction(r["recognized"],units),Fraction(r["corporateBasis"],units))
+                      for r in debtor_posting["lots"]}
+            assert actual == {1:(0,35 if elect else Fraction(7,5)),3:(0,15 if elect else Fraction(3,5)),
+                              4:(10,60),6:(8,38)}, debtor_posting
+            assert Fraction(debtor_posting["aggregateStockBasis"],units) == 128-48*elect-20*(not exempt)
+            assert Fraction(debtor_posting["reduction358h"],units) == (0 if exempt else 20)
+            assert Fraction(debtor_posting["corporateBootGain"],units) == 6
+    reg = [holding(0,78),holding(1,2,stock_class=1),holding(1,15,stock_class=3,votes=0),holding(2,20)]
+    unknown_basis = run([owner25,dict(deductible,reduceStock=True)],reg)
+    row, = unknown_basis["pendingPostings"]
+    assert row["settlementReview"]["code"] == "businessException", row
+    assert Fraction(row["exchangeGain"]["total"],unknown_basis["amountDenominator"]) == 18, row
+    assert "aggregateStockBasis" not in row, row
+    unknown_price = run([owner25,dict(deductible,pooledZeroValuePrice=None)],reg)
+    assert (unknown_price["kind"],unknown_price["code"]) == ("missing","missingPooledZeroValuePrice"), unknown_price
+    invalid_sched = run([owner25,dict(deductible,expenseSchedule=dict(schedule,
+        obligations=[dict(owing,price=19,expense=19)]))],reg)
+    assert (invalid_sched["kind"],invalid_sched["code"]) == ("invalid","assumedExpenseSchedule"), invalid_sched
+    invalid_358h = run([owner25,dict(deductible,nonexcepted358hAmount=21)],reg)
+    assert (invalid_358h["kind"],invalid_358h["code"]) == ("invalid","inconsistent358hAmount"), invalid_358h
+    # The proved §357(b) finding treats the full $20 expense obligation
+    # as money. Independent allocation predicts gain min(10,24)+min(10,16).
+    for elect, reverse in product((False,True),repeat=2):
+        parties = [owner25,dict(deductible,avoidance=True,reduceStock=elect)]
+        avoided = run(parties[::-1] if reverse else parties,reg[::-1] if reverse else reg)
+        assert avoided["status"] == "qualified" and gain(avoided,0) == 0, avoided
+        row = next(r for r in avoided["postings"] if r["owner"] == 1)
+        assert row["exchangeGain"] == dict(total=20,section351b=20,section357c=0,
+            section357bApplies=True,section357bDeemedMoney=20), row
+        assert {l["lot"]:l["recognized"] for l in row["lots"]} == {1:0,3:0,4:10,6:10}, row
+        assert row["aggregateStockBasis"] == (60 if elect else 110), row
+    # The same pool can include priced nonqualified preferred as §351(b) boot.
+    preferred = dict(deductible,deductibleDebt=0,expenseSchedule=None,nonqualifiedPreferred=20)
+    preferred_result = run([owner25,preferred],reg+[holding(1,1,stock_class=4,votes=0)])
+    preferred_row = next(r for r in preferred_result["postings"] if r["owner"] == 1)
+    assert preferred_row["exchangeGain"]["total"] == 20 and preferred_row["bootPropertyBasis"] == 30, preferred_row
+    # Section 351(g)(1)(B) looks to receipt of other stock. Here the
+    # zero-FMV common shares are actual and separately identified.
+    zero_common = dict(preferred,stockValue=0,cash=0,otherBoot=0,bootBasisToCorporation=None,
+                       nonqualifiedPreferred=100,issuedClasses=[])
+    common_register = [h for h in reg if h["stockClass"] != 3]+[holding(1,1,stock_class=4,votes=0)]
+    assessed = run([owner25,zero_common],common_register,audit=True)
+    assert assessed["status"] == "qualified" and gain(assessed,0) == 0, assessed
+    assessed_row = next(r for r in assessed["postings"] if r["owner"] == 1)
+    assert assessed_row["exchangeGain"]["total"] == 20 and assessed_row["aggregateStockBasis"] == 50, assessed_row
+    assert assessed_row["section351Trace"]["route"] == "qualified", assessed_row
+
+    # Without counted debt tracing, the founder's $0 is still established.
+    # Two discrete collateral schedules conserve the same $20 total and
+    # complete the debtor's gain at different amounts.
+    tainted = dict(deductible,stockValue=80,cash=0,otherBoot=0,bootBasisToCorporation=None,
+        deductibleDebt=0,expenseSchedule=None,debt=20,avoidance=True,
+        issuedClasses=[dict(stockClass=3,shares=15,value=80)])
+    open_weights = run([owner25,tainted],reg,audit=True)
+    pending, = open_weights["pendingPostings"]
+    assert pending["exchangeGain"] is None and pending["settlementReview"]["code"] == "liabilityWeights", pending
+    assert pending["owner"] == 1 and gain(open_weights["companion"],0) == 0, open_weights
+    for allocation in ((20,0),(10,10)):
+        weights = [[1,0],[3,0],[4,allocation[0]],[6,allocation[1]]]
+        post = run([owner25,dict(tainted,debtAllocation=weights)],reg)
+        b = next(r for r in post["postings"] if r["owner"] == 1)
+        assert b["exchangeGain"]["section357bDeemedMoney"] == 20
+        assert b["exchangeGain"]["total"] == sum(min(10,n) for n in allocation), b
+        assert {l["lot"]:l["recognized"] for l in b["lots"]}[1] == 0
+    # The same dollars and holdings alone do not distinguish a single
+    # exchange from a separate $20 sale at basis followed by a stock issue.
+    same_price = dict(tainted,avoidance=False,debt=0,cash=20,
+                      lots=[lot(4,20,20),lot(6,80,40),lot(1,0,35),lot(3,0,15)])
+    unresolved_price = dict(same_price,pooledZeroValuePrice=None)
+    assert run([owner25,unresolved_price],reg)["code"] == "zeroIssueCashTerms"
+    pooled_price = run([owner25,same_price],reg)
+    assert Fraction(gain(pooled_price,1),pooled_price["amountDenominator"]) == min(0,4)+min(40,16)
+    separately_sold = dict(unresolved_price,operatingPurchaseDebt=dict(
+        recourseAssumed=0,nonrecourseSubjectTo=0,purchasedLots=[4]))
+    separate = run([owner25,separately_sold],reg)
+    assert separate["status"] == "operatingAssetPurchase", separate
+    assert separate["purchases"][0]["assetResults"] == [dict(lot=4,recognized=0,corporateBasis=20)]
+    assert gain(separate["companion"],1) == 0
+    failed_control = [holding(0,77),holding(1,2,stock_class=1),holding(1,15,stock_class=3,votes=0),holding(2,21)]
+    unclear = run([owner25,dict(deductible,allowableLossLots=[3])],failed_control)
+    assert unclear["status"] == "taxable" and gain(unclear,0) == 60, unclear
+    debtor_posting = next(row for row in unclear["postings"] if row["owner"] == 1)
+    assert {line["lot"] for line in debtor_posting["assetResults"]} == {3,4,6}, debtor_posting
+    missing_right, = debtor_posting["assetLossReviews"]
+    assert (missing_right["lot"],Fraction(missing_right["realized"],unclear["amountDenominator"]),
+            missing_right["review"]["code"]) == (1,-35,"allowableLoss"), missing_right
+
+    # Take the linked $40 machine purchase out of the pool first. It
+    # contributes neither cash boot nor a deductible obligation to the issue.
+    purchased = dict(deductible,cash=50,lots=deductible["lots"]+[lot(8,40,24)],
+        nonexcepted358hAmount=20,operatingPurchaseDebt=dict(
+            recourseAssumed=0,nonrecourseSubjectTo=0,purchasedLots=[8],expenseIds=[]))
+    for share_count, table in ((79,failed_control),(80,reg)):
+        result = run([owner25,purchased],table,audit=True)
+        assert result["status"] == "operatingAssetPurchase", result
+        units = result["amountDenominator"]
+        cash_sale, = result["purchases"]
+        assert cash_sale["owner"] == 1 and cash_sale["assetResults"] == [
+            dict(lot=8,recognized=16*units,corporateBasis=40*units)], cash_sale
+        formed = result["companion"]
+        assert Fraction(gain(formed,0),units) == (0 if share_count == 80 else 60), formed
+        b = next(row for row in formed["postings"] if row["owner"] == 1)
+        assert b["section351Trace"]["cash"] == 10*units, b
+        if share_count == 80:
+            assert Fraction(b["exchangeGain"]["section351b"],units) == 18, b
+            assert Fraction(b["reduction358h"],units) == 20, b
+    bad_pool = dict(purchased,pooledZeroValuePrice=dict(
+        deductible["pooledZeroValuePrice"],positiveLots=[4,6,8]))
+    split = run([owner25,bad_pool],reg)
+    assert (split["kind"],split["code"]) == ("invalid","pooledZeroValuePrice"), split
+
+    debt_holder = dict(pooled_holder,stockValue=50,debt=20,issuedClasses=[dict(stockClass=3,shares=1,value=50)])
+    pending_debt = run([founder,debt_holder],boot_cap,audit=True)
+    assert pending_debt["status"] == "qualifiedGainPending" and gain(pending_debt["companion"],0) == 0, pending_debt
+    row, = pending_debt["pendingPostings"]
+    assert row["owner"] == 1 and row["exchangeGain"]["section351b"] == 28, row
+    assert row["exchangeGain"]["section357c"] == 0 and row["settlementReview"]["code"] == "pooledZeroValueDebtWeights", row
+    unpriced_debt = run([founder,dict(debt_holder,pooledZeroValuePrice=None)],boot_cap)
+    assert (unpriced_debt["kind"],unpriced_debt["code"]) == ("missing","missingPooledZeroValuePrice"), unpriced_debt
+    overassigned = dict(debt_holder,debtAllocation=[[1,1],[3,0],[4,12],[6,7]])
+    assert run([founder,overassigned],boot_cap)["code"] == "pooledZeroValueDebt"
+
+    # With $60 basis, $70 debt and $10 boot, $10 of §357(c) gain is
+    # fixed independently of how its parcel-level basis increases are assigned.
+    excess_holder = dict(pooled_holder,stockValue=20,cash=4,otherBoot=6,bootBasisToCorporation=2,
+        debt=70,lots=[lot(1,0,15),lot(3,0,5),lot(4,60,10),lot(6,40,30)],
+        issuedClasses=[dict(stockClass=3,shares=1,value=20)])
+    for weights, elect, reverse in product(([],[[1,0],[3,0],[4,42],[6,28]]),(False,True),(False,True)):
+        contributor = dict(excess_holder,debtAllocation=weights,reduceStock=elect)
+        people = [contributor,founder] if reverse else [founder,contributor]
+        excess = run(people,boot_cap,audit=True)
+        assert excess["status"] == "qualifiedGainPending" and gain(excess["companion"],0) == 0, excess
+        pending, = excess["pendingPostings"]
+        units = excess["amountDenominator"]
+        assert pending["owner"] == 1 and pending["settlementReview"]["code"] == "pooledZeroValueExcessAllocation", pending
+        gains = pending["exchangeGain"]
+        assert [Fraction(gains[k],units) for k in ("section351b","section357c","total")] == [10,10,20], pending
+        assert "lots" not in pending and pending["aggregateStockBasis"] == 0, pending
+
+    # A capped boot gain leaves a negative pre-adjustment subtotal here.
+    # An arbitrary saturated subtraction cannot establish a stock basis.
+    capped = dict(excess_holder,lots=[lot(1,0,15),lot(3,0,0),lot(4,60,10),lot(6,40,40)])
+    unresolved = run([founder,capped],boot_cap)
+    row, = unresolved["pendingPostings"]
+    units = unresolved["amountDenominator"]
+    assert tuple(Fraction(row["exchangeGain"][k],units) for k in ("section351b","section357c")) == (6,5), row
+    assert "aggregateStockBasis" not in row and "lots" not in row, row
+
+    for unassigned in (debt_holder,excess_holder):
+        invalid358h = run([founder,dict(unassigned,nonexcepted358hAmount=1)],boot_cap)
+        assert (invalid358h["kind"],invalid358h["code"]) == ("invalid","inconsistent358hAmount"), invalid358h
+        inconsistent_boot = dict(unassigned,distributedAssets=[dict(
+            lot=201,value=unassigned["otherBoot"]+1,basis=unassigned["bootBasisToCorporation"])])
+        assert run([founder,inconsistent_boot],boot_cap)["code"] == "distributedAssetTotals"
+    invalid_debt = dict(excess_holder,debtAllocation=[[1,0],[3,0],[4,42],[6,27]])
+    assert run([founder,invalid_debt],boot_cap)["code"] == "liabilityAllocation"
+
+    # A separately contracted $40 cash purchase cannot be included in the
+    # register of lots covered by an undivided stock and boot price.
+    separated = dict(pooled_holder,cash=40,otherBoot=0,bootBasisToCorporation=None,stockValue=60,
+        issuedClasses=[dict(stockClass=3,shares=1,value=60)],
+        operatingPurchaseDebt=dict(recourseAssumed=0,nonrecourseSubjectTo=0,purchasedLots=[6]))
+    assert run([founder,separated],boot_cap)["code"] == "pooledZeroValuePrice"
+    separately_posted = run([founder,dict(separated,pooledZeroValuePrice=None)],boot_cap)
+    assert separately_posted["status"] == "operatingAssetPurchase", separately_posted
+    purchase, = separately_posted["purchases"]
+    units = separately_posted["amountDenominator"]
+    assert purchase["assetResults"] == [dict(lot=6,recognized=10*units,corporateBasis=40*units)], purchase
+    # Independent rational oracle for pooled exchanges with multiple gain and
+    # loss parcels. Include pools with and without an aggregate built-in loss.
+    for positive in (((55,15),(45,65)), ((47,11),(30,50),(23,8)),
+                     ((34,45),(27,20),(23,30),(16,8))):
+        for rights_basis, boot, elected in product((4,52),(13,29),(False,True)):
+            values = {10+i:(v,b) for i,(v,b) in enumerate(positive)}
+            right_id = 19
+            prices = [lot(i,v,b) for i,(v,b) in values.items()] + [lot(right_id,0,rights_basis)]
+            stock = 100-boot
+            owner = party(1,prices,stockValue=stock,otherBoot=boot,reduceStock=elected,
+                distributedAssets=[dict(lot=90,value=boot,basis=5)],
+                issuedClasses=[dict(stockClass=3,shares=1,value=stock)],
+                zeroValueFacts=[dict(lot=right_id,title={"exchangedForStock":dict(stockClass=1,shares=1)})],
+                pooledZeroValuePrice=dict(positiveLots=list(values),closingReference="one pooled property exchange"))
+            register = [holding(0,79),holding(1,1,stock_class=1),holding(2,20),holding(1,1,stock_class=3,votes=0)]
+            outcome = run([founder,owner],register)
+            assert outcome["status"] == "qualified", outcome
+            posting = next(row for row in outcome["postings"] if row["owner"]==1)
+            units = outcome["amountDenominator"]
+            values[right_id] = (0,rights_basis)
+            gains = {i:min(max(0,v-b),Fraction(boot*v,100)) for i,(v,b) in values.items()}
+            before = {i:b+gains[i] for i,(_,b) in values.items()}
+            losses = {i:max(0,before[i]-v) for i,(v,_) in values.items()}
+            excess = max(0,sum(before.values())-100)
+            actual = {row["lot"]:(Fraction(row["recognized"],units),Fraction(row["corporateBasis"],units))
+                      for row in posting["lots"]}
+            for i in values:
+                reduction = 0 if elected or not excess else Fraction(excess*losses[i],sum(losses.values()))
+                assert actual[i] == (gains[i],before[i]-reduction), (owner,actual)
+            assert Fraction(posting["aggregateStockBasis"],units) == sum(before.values())-boot-(excess if elected else 0)
+            assert Fraction(posting["corporateBootGain"],units) == boot-5
+
+    # One undivided allotment can support every parcel in a joint exchange.
+    grouped = dict(lot=1,title={"exchangedForStockAsPackage":dict(lots=[1,3],allotments=[[1,1]])})
+    grouped_holder = dict(partial,zeroValueFacts=[grouped,dict(lot=3,title="conveyed")])
+    joint_cap = [holding(0,79),holding(1,1,stock_class=1),holding(2,20)]
+    grouped_result = run([founder,grouped_holder],joint_cap)
+    assert grouped_result["status"] == "qualified" and gain(grouped_result,0) == 0, grouped_result
+    grouped_solo = run([grouped_holder],joint_cap[1:2])
+    assert grouped_solo["postings"][0]["stockClasses"] == [dict(stockClass=1,shares=1,basis=70)]
+    assert run([founder,dict(grouped_holder,zeroValueFacts=[grouped,allotments(1)[1]])],
+               cap)["code"] == "zeroValueStockTrace"
+    assert run([founder,dict(grouped_holder,zeroValueFacts=[
+        dict(grouped,title={"exchangedForStockAsPackage":dict(lots=[1,3,99],allotments=[[1,1]])}),
+        dict(lot=3,title="conveyed")])],cap)["code"] == "zeroValueStockTrace"
+    # Shell Petroleum, findings at 73–76, supports the separate observed-value
+    # endpoint where actual use and future production show a right survives
+    # with value. The independent finding remains necessary at a true zero.
+    proved_value = party(1, [dict(right, value=5)], stockValue=5)
+    assert gain(run([founder, proved_value], [holding(0, 79), holding(1, 1), holding(2, 20)]), 0) == 0
+
+    schedule = dict(issuer=12, instrument=9, purchasedOn=20250101, holdingPeriodStart=20250102,
+                    openingBasis=10, accruals=[])
+    cap = [holding(0, 79), holding(1, 1), holding(2, 20)]
+    investment_security = dict(schedule, marketDiscount={"excluded":dict(recordReference="§1278 issue-price record")},
+                               principal={"surrendered": dict(
+        stockValue=10, adjustedIssuePrice=10, recapitalization=False)})
+    security_holder = party(1, [], issuerDebtFacts=dict(datedSecurity=investment_security,
+                                                        excludedCancellation=0))
+    nonsecurity_holder = party(1, [], nonsecurityClaim=10, issuerDebtFacts=dict(
+        adjustedIssuePrice=10, creditorBasis=10, excludedCancellation=0))
+    for security, separate_purchase, reverse in product((False, True), repeat=3):
+        holder = security_holder if security else nonsecurity_holder
+        if separate_purchase:
+            holder = dict(holder, lots=[lot(2, 20, 15)], cash=20, operatingPurchaseDebt=dict(
+                recourseAssumed=0, nonrecourseSubjectTo=0, purchasedLots=[2]))
+        people = [founder, holder]
+        result = run(people[::-1] if reverse else people, cap)
+        if separate_purchase:
+            assert result["status"] == "operatingAssetPurchase", result
+            line, = result["purchases"]
+            assert (line["owner"], line["assetResults"][0]["recognized"]) == (1, 5)
+            result = result["companion"]
+        assert gain(result, 0) == (0 if security else 60)
+
+    for basis, shifted, reverse in product((30, 50), (0, 1), (False, True)):
+        bond = dict(schedule, openingBasis=basis, principal="outstanding", accruals=[
+            dict(accruedOn=20250101, amount=40-shifted),
+            dict(accruedOn=20250601, amount=60+shifted)])
+        holder = party(1, [], accruedInterest=100,
+                       issuerDebtFacts=dict(datedSecurity=bond, interestPreviouslyIncluded=0))
+        people = [founder, holder]
+        result = run(people[::-1] if reverse else people, [holding(0, 80), holding(1, 1), holding(2, 19)])
+        assert result["status"] == "pendingPurchasedArrears", result
+        assert result["review"]["code"] == "purchasedArrearsBasis"
+        assert result["owner"] == 1
+        assert gain(result["companion"], 0) == 0
+        assert set(result["recordsNeeded"]) == {
+            "obligationAndSettlement","federalClaimCharacter","couponShareRegister","claimBasisAndPaymentTreatment"}
+        assert "ifHolderCounts" not in result
+        assert (result["purchasedArrears"], result["excludedInterestStock"], result["currentInterest"]) == (
+            40-shifted, 60+shifted, 60+shifted)
+        cap = [holding(0, 79), holding(1, 1), holding(2, 20)]
+        pivotal = run(people[::-1] if reverse else people, cap, audit=True)
+        assert pivotal["status"] == "pendingPurchasedArrears", pivotal
+        assert (pivotal["purchasedArrears"], pivotal["excludedInterestStock"]) == (40-shifted, 60+shifted)
+        low, high = pivotal["ifHolderDoesNotCount"], pivotal["ifHolderCounts"]
+        assert gain(low, 0) == 60 and gain(high, 0) == 0
+        for outcome, owners in ((low, {0}), (high, {0, 1})):
+            row, = outcome["postings"]
+            assert set(row["section351Trace"]["control"]["countedOwners"]) == owners
+        if shifted == 0 and not reverse:
+            assert run(people, [holding(0, 80), holding(2, 20)])["code"] == "missingArrearsHolding"
+            standalone = run([holder], [holding(1, 100)])
+            assert standalone["status"] == "pendingPurchasedArrears" and "companion" not in standalone
+            assert standalone["controlBounds"] == dict(fixedOwners=[],possibleOwners=[1],
+                passesWithoutPossible=False,passesWithPossible=True), standalone
+            for special in ({"ricOrReit": True}, {"laterDiversification": True}):
+                exceptional = run(people, cap, investment=example["investment"] | special)
+                assert exceptional["status"] == "pendingPurchasedArrears", exceptional
+                assert "ifHolderCounts" not in exceptional and "companion" not in exceptional
+                assert exceptional["companionReview"]["reason"].startswith("Trace the coupon")
+
+    def purchased_holder(owner, basis, interest, purchased=40):
+        terms = dict(schedule, instrument=8+owner, openingBasis=basis, principal="outstanding", accruals=[
+            dict(accruedOn=20250101, amount=purchased), dict(accruedOn=20250601, amount=100-purchased)])
+        return party(owner, [], accruedInterest=100,
+                     issuerDebtFacts=dict(datedSecurity=terms, interestPreviouslyIncluded=interest))
+
+    possible = [purchased_holder(1, 30, 0), purchased_holder(2, 50, 5, 30)]
+    expected_claims = [
+        dict(owner=1, instrument=9, purchasedArrears=40, excludedInterestStock=60, currentInterest=60),
+        dict(owner=2, instrument=10, purchasedArrears=30, excludedInterestStock=70, currentInterest=65),
+    ]
+    for founder_shares in (78, 79, 80):
+        cap = [holding(owner, shares) for owner, shares in enumerate((founder_shares, 1, 1, 98-founder_shares))]
+        result = run([founder, *possible], cap, audit=True)
+        assert result["status"] == "pendingPurchasedClaims" and result["claims"] == expected_claims
+        assert result == run([*reversed(possible), founder], cap, audit=True)
+        assert result["baseControl"] == dict(countedOwners=[0], holdings=cap, section351c2=False)
+        if founder_shares == 80:
+            assert gain(result["companion"], 0) == 0
+        else:
+            assert gain(result["ifControlFails"], 0) == 60
+            assert gain(result["ifControlPasses"], 0) == 0
+        # Independent oracle: replay every subset with a matched operating-stock
+        # founder for each included holder; outsiders keep their original shares.
+        for included in ([], [1], [2], [1, 2]):
+            known = [party(owner, [lot(owner, 100, 100)], stockValue=100) for owner in included]
+            acts = run([founder, *known], cap)
+            assert gain(acts, 0) == (0 if founder_shares + len(included) >= 80 else 60)
+    by_class = [holding(0, 79), holding(1, 1), holding(3, 20), holding(0, 79, stock_class=1, votes=0),
+                holding(2, 1, stock_class=1, votes=0), holding(3, 20, stock_class=1, votes=0)]
+    result = run([founder, *possible], by_class, audit=True)
+    assert gain(result["ifControlFails"], 0) == 60 and gain(result["ifControlPasses"], 0) == 0
+    for included in ([], [1], [2], [1, 2]):
+        known = [party(owner, [lot(owner, 100, 100)], stockValue=100) for owner in included]
+        assert gain(run([founder, *known], by_class), 0) == (0 if included == [1, 2] else 60)
+    duplicate = run([founder, possible[0], dict(possible[1], id=1)], by_class)
+    assert duplicate["code"] == "transferorIdentity"
+    missing = run([founder, *possible], [h for h in by_class if h["owner"] != 2])
+    assert missing["code"] == "missingArrearsHolding"
+    reit = run([founder, *possible], by_class, investment=example["investment"] | {"ricOrReit": True})
+    assert reit["status"] == "pendingPurchasedClaims" and reit["claims"] == expected_claims
+    assert reit["baseControl"] is None and "ifControlPasses" not in reit
+
+    # One holder may settle two bonds, yet the control group contains that
+    # actual owner once. The coupons are separately timed and reconciled.
+    coupon_rows = [
+        dict(security=p["issuerDebtFacts"]["datedSecurity"], accruedInterest=p["accruedInterest"],
+             interestPreviouslyIncluded=p["issuerDebtFacts"]["interestPreviouslyIncluded"])
+        for p in possible
+    ]
+    holder_with_two = party(1, [], accruedInterest=200,
+                            issuerDebtFacts=dict(continuingCouponPayments=coupon_rows))
+    pooled_claims = [dict(c, owner=1) for c in expected_claims]
+    for founder_shares, holder_shares in ((78,1), (79,1), (78,2)):
+        table = [holding(0,founder_shares), holding(1,holder_shares),
+                 holding(3,100-founder_shares-holder_shares)]
+        pooled = run([founder,holder_with_two],table,audit=True)
+        assert pooled["status"] == "pendingPurchasedClaims" and pooled["claims"] == pooled_claims
+        reversed_bonds = dict(holder_with_two, issuerDebtFacts=dict(continuingCouponPayments=coupon_rows[::-1]))
+        assert pooled == run([reversed_bonds,founder],table,audit=True)
+        if founder_shares + holder_shares == 80:
+            assert gain(pooled["ifControlFails"],0) == 60 and gain(pooled["ifControlPasses"],0) == 0
+            high, = pooled["ifControlPasses"]["postings"]
+            assert sorted(high["section351Trace"]["control"]["countedOwners"]) == [0,1]
+        else:
+            assert gain(pooled["companion"],0) == 60 and "ifControlPasses" not in pooled
+    for invalid, code in [
+        (dict(holder_with_two,accruedInterest=199), "continuingCouponPayments"),
+        (dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=[coupon_rows[0]]*2)), "continuingCouponPayments"),
+        (dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=coupon_rows, interestPreviouslyIncluded=0)), "continuingCouponPayments"),
+        (dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=coupon_rows, datedSecurity=coupon_rows[0]["security"])), "continuingCouponPayments"),
+        (dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=[
+            dict(coupon_rows[0], interestPreviouslyIncluded=61),coupon_rows[1]])), "issuerInterestInclusion"),
+        (dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=[
+            dict(coupon_rows[0], security=dict(coupon_rows[0]["security"],accruals=[])),coupon_rows[1]])), "securityCouponTrace"),
+    ]:
+        assert run([founder,invalid],table)["code"] == code
+    unknown_inclusion = dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=[
+        dict(coupon_rows[0],interestPreviouslyIncluded=None),coupon_rows[1]]))
+    assert run([founder,unknown_inclusion],table)["claims"][0]["currentInterest"] is None
+    integrated = run([founder,holder_with_two],table,integration="bindingSale",agreementDate=20250101)
+    assert integrated["claims"] == pooled_claims and integrated["baseControl"] is None
+    assert "ifControlPasses" not in integrated and "companion" not in integrated
+
+    def all_post(row):
+        return dict(row, security=dict(row["security"], accruals=[dict(accruedOn=20250601,amount=100)]))
+
+    mixed_rows = [coupon_rows[0], all_post(coupon_rows[1])]
+    mixed_holder = dict(holder_with_two, issuerDebtFacts=dict(continuingCouponPayments=mixed_rows))
+    partial = run([founder,mixed_holder],table)
+    assert partial["status"] == "pendingPurchasedClaims"
+    assert gain(partial["ifControlFails"],0) == 60 and gain(partial["ifControlPasses"],0) == 0
+    assert partial["claims"][1] == dict(owner=1, instrument=10, purchasedArrears=0,
+                                        excludedInterestStock=100, currentInterest=95)
+
+    both_post = list(map(all_post,coupon_rows))
+    for founder_shares in (79,80):
+        table = [holding(0,founder_shares),holding(1,1),holding(3,99-founder_shares)]
+        determined = dict(holder_with_two,issuerDebtFacts=dict(continuingCouponPayments=both_post))
+        actual = run([founder,determined],table,audit=True)
+        assert gain(actual,0) == (60 if founder_shares == 79 else 0), actual
+        holder_line = next(row for row in actual["postings"] if row["owner"] == 1)
+        assert holder_line["section351Trace"]["control"]["countedOwners"] == [0]
+        issuer = holder_line["issuerDebt"]
+        assert issuer["interestStockValue"] == 200 and issuer["currentInterestIncome"] == 195
+        assert [(r["instrument"],r["currentInterest"],r["purchasedArrears"]) for r in issuer["securities"]] == [
+            (9,100,0), (10,95,0)]
+        assert "security" not in issuer
+        expected = dict(determined,issuerDebtFacts=dict(continuingCouponPayments=both_post[::-1]))
+        assert actual == run([founder,expected],table,audit=True)
+    invalid_prior = [dict(both_post[0], interestPreviouslyIncluded=101), both_post[1]]
+    for debt_facts, code in [
+        (dict(continuingCouponPayments=invalid_prior), "issuerInterestInclusion"),
+        (dict(continuingCouponPayments=both_post, excludedCancellation=1), "issuerDebtExclusion"),
+        (dict(continuingCouponPayments=coupon_rows, excludedCancellation=1), "issuerDebtExclusion"),
+    ]:
+        bad = dict(holder_with_two, issuerDebtFacts=debt_facts)
+        assert run([founder, bad], table)["code"] == code
+
+    def acquired_finding(row, kind, *, holder=1, claim_class=0, earned_class=0, claim_shares=4, earned_shares=6):
+        debt = row["issuerDebtFacts"]["datedSecurity"]
+        return dict(holder=holder, issuer=debt["issuer"], bond=debt["instrument"], obligation=50+holder,
+                    claimAcquiredOn=debt["purchasedOn"], claimHoldingPeriodStart=debt["holdingPeriodStart"],
+                    closing=example["date"], character=kind,
+                    determinationReference="Closing opinion, finding 3", obligationReference="Assumed claim register, line 17",
+                    closingReference="Executed exchange schedule, line 1",
+                    claimStock=dict(stockClass=claim_class, shares=claim_shares, value=40),
+                    earnedInterestStock=dict(stockClass=earned_class, shares=earned_shares, value=60))
+
+    def add_finding(holder, proof):
+        facts = dict(holder["issuerDebtFacts"], acquiredClaimFindings=[proof])
+        return dict(holder, issuerDebtFacts=facts)
+
+    finding_gains = []
+    pivotal_cap = [holding(0,790), holding(1,10), holding(3,200)]
+    for basis in (30, 50):
+        coupon = purchased_holder(1,basis,0)
+        disputed = run([founder,coupon],pivotal_cap,audit=True)
+        assert gain(disputed["ifHolderDoesNotCount"],0) == 60 and gain(disputed["ifHolderCounts"],0) == 0
+        for kind, recognized in (("evidencedBySecurity",0), ("independentNonsecurityDebt",60)):
+            proof = acquired_finding(coupon,kind)
+            established = run([founder,add_finding(coupon,proof)],pivotal_cap,audit=True)
+            assert established["status"] == "pendingPurchasedClaims", established
+            if basis == 30:
+                finding_gains.append(gain(established["companion"], 0))
+            assert gain(established["companion"],0) == recognized
+            claim, = established["claims"]
+            assert claim["finding"] == proof and claim["currentInterest"] == 60
+            assert "recognizedOnProperty" not in claim and "ifControlPasses" not in established
+
+        positive = acquired_finding(coupon,"evidencedBySecurity")
+        for malformed in (dict(positive, holder=3),dict(positive, obligation=positive["bond"]),
+                          dict(positive, determinationReference=""),dict(positive, closing=20250101),
+                          dict(positive, claimHoldingPeriodStart=20250103),
+                          dict(positive, claimStock=dict(positive["claimStock"],value=39)),
+                          dict(positive, earnedInterestStock=dict(positive["earnedInterestStock"],shares=7))):
+            assert run([founder,add_finding(coupon,malformed)],pivotal_cap)["code"] == "acquiredClaimFinding"
+        # A register with a separately unaccounted block leaves the founder conditional.
+        unaccounted = [holding(0,790),holding(1,11),holding(3,199)]
+        still_pending = run([founder,add_finding(coupon,positive)],unaccounted)
+        assert gain(still_pending["ifHolderDoesNotCount"],0) == 60 and gain(still_pending["ifHolderCounts"],0) == 0
+
+    observed_input_pairs["acquiredClaimCharacter"] = finding_gains
+
+    def check_taxable_coupon_basis():
+        # A verified taxable disposal uses only the adjusted basis allocated to
+        # the claim. The original $50 stays reconciled with the continuing bond.
+        taxable_coupon = purchased_holder(1,50,0)
+        claim = acquired_finding(taxable_coupon,"independentNonsecurityDebt")
+        taxable_coupon = add_finding(taxable_coupon,claim)
+        basis_record = dict(holder=1,issuer=claim["issuer"],bond=claim["bond"],obligation=claim["obligation"],
+            asOf=example["date"],claimAdjustedBasis=5,remainingBondAdjustedBasis=45,
+            basisReference="Closing adjusted-basis allocation after prior inclusions",
+            taxableExchangeReference="Legal determination and closing schedule for taxable disposition")
+        def allocate_claim(holder, allocations):
+            return dict(holder,issuerDebtFacts=dict(holder["issuerDebtFacts"],purchasedClaimTaxableAllocations=allocations))
+        claim_gains = []
+        for claim_basis in (5,35,40,45):
+            allocation = dict(basis_record,claimAdjustedBasis=claim_basis,remainingBondAdjustedBasis=50-claim_basis)
+            data = run([founder,allocate_claim(taxable_coupon,[allocation])],pivotal_cap,audit=True)
+            assert gain(data["companion"],0) == 60, data
+            coupon_row, = data["claims"]
+            sale = coupon_row["taxableDisposition"]
+            assert (sale["stockFMV"],sale["claimAdjustedBasis"],sale["remainingBondAdjustedBasis"]) == (
+                40,claim_basis,50-claim_basis), sale
+            assert sale["realizedGain"] == 40-claim_basis
+            assert sale["recognizedGain"] == (40-claim_basis if claim_basis <= 40 else None)
+            if claim_basis in (5,35):
+                claim_gains.append(sale["recognizedGain"])
+            assert (sale["characterReview"] or {}).get("code") == ("purchasedClaimGainCharacter" if claim_basis < 40 else None)
+            requests = data["claimRecordRequests"][0]["recordsNeeded"] if data["claimRecordRequests"] else []
+            assert "claimBasisAndPaymentTreatment" not in requests
+            assert ("claimLossAllowance" in requests) == (claim_basis > 40)
+            if claim_basis == 35:
+                # The independently allocated arrears payment settles the
+                # separate claim. It leaves the original bond outstanding.
+                with_discount = allocate_claim(taxable_coupon,[allocation])
+                continuing_bond = with_discount["issuerDebtFacts"]["datedSecurity"]
+                with_discount["issuerDebtFacts"]["datedSecurity"] = dict(continuing_bond,
+                    marketDiscount={"marketDiscount":dict(recordReference="Continuing principal ledger",
+                        asOf=example["date"],accrued=36,previouslyIncluded=6)})
+                assert run([founder,with_discount],pivotal_cap,audit=True)==data
+
+        for allowed, recognized in ((True,-5),(False,0)):
+            loss_basis = dict(basis_record,claimAdjustedBasis=45,remainingBondAdjustedBasis=5,
+                              lossAllowed=allowed)
+            loss = run([founder,allocate_claim(taxable_coupon,[loss_basis])],pivotal_cap)["claims"][0]["taxableDisposition"]
+            assert (loss["realizedGain"],loss["recognizedGain"]) == (-5,recognized), loss
+
+        observed_input_pairs["purchasedClaimBasis"] = claim_gains
+        unreconciled = run([founder,allocate_claim(taxable_coupon,[basis_record])],
+                           [holding(0,790),holding(1,11),holding(3,199)],audit=True)
+        assert "taxableDisposition" not in unreconciled
+        assert "claimBasisAndPaymentTreatment" in unreconciled["recordsNeeded"]
+        for invalid_rows in ([],[basis_record,basis_record],[dict(basis_record,obligation=9)],
+                             [dict(basis_record,asOf=20250101)],[dict(basis_record,remainingBondAdjustedBasis=46)],
+                             [dict(basis_record,taxableExchangeReference="")]):
+            invalid = run([founder,allocate_claim(taxable_coupon,invalid_rows)],pivotal_cap)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","purchasedClaimTaxableAllocation"), invalid
+        without_character = allocate_claim(purchased_holder(1,50,0),[basis_record])
+        assert run([founder,without_character],pivotal_cap)["code"] == "purchasedClaimTaxableAllocation"
+        no_purchased = purchased_holder(1,50,0,purchased=0)
+        no_purchased["issuerDebtFacts"]["datedSecurity"]["accruals"] = [
+            dict(accruedOn=20250601,amount=100)]
+        no_source = allocate_claim(no_purchased,[basis_record])
+        assert run([founder,no_source],pivotal_cap)["code"] == "purchasedClaimTaxableAllocation"
+
+        split_founder = dict(founder,issuedClasses=[
+            dict(stockClass=2,shares=20,value=51),dict(stockClass=3,shares=1,value=49)])
+        fractional_cap = [holding(0,800,stock_class=2),holding(0,1,stock_class=3,votes=0),
+                          holding(1,10),holding(3,190)]
+        scaled = run([split_founder,allocate_claim(taxable_coupon,[basis_record])],fractional_cap,audit=True)
+        units = scaled["amountDenominator"]
+        amounts = scaled["claims"][0]["taxableDisposition"]
+        assert units > 1 and (amounts["realizedGain"],amounts["claimAdjustedBasis"],
+                               amounts["remainingBondAdjustedBasis"]) == (35*units,5*units,45*units), scaled
+    check_taxable_coupon_basis()
+
+    coupon = purchased_holder(1,50,0)
+    established = add_finding(coupon,acquired_finding(coupon,"evidencedBySecurity"))
+    two = [founder,established,purchased_holder(2,30,5)]
+    with_two = run(two,[holding(0,780),holding(1,10),holding(2,10),holding(3,200)],audit=True)
+    assert with_two["status"] == "pendingPurchasedClaims"
+    assert gain(with_two["ifControlFails"],0) == 60 and gain(with_two["ifControlPasses"],0) == 0
+    assert sorted(with_two["baseControl"]["countedOwners"]) == [0,1]
+    assert with_two["claims"][1] == dict(owner=2,instrument=10,purchasedArrears=40,excludedInterestStock=60,currentInterest=55)
+    other = purchased_holder(2,30,5)
+    duplicate_claim = acquired_finding(other,"evidencedBySecurity",holder=2)
+    duplicate_claim["obligation"] = 51
+    assert run([founder,established,add_finding(other,duplicate_claim)],
+               [holding(0,780),holding(1,10),holding(2,10),holding(3,200)])["code"] == "acquiredClaimFinding"
+
+    both_classes = [holding(0,790),holding(1,10),holding(3,200),
+                    holding(0,790,stock_class=1,votes=0),holding(1,10,stock_class=1,votes=0),
+                    holding(3,200,stock_class=1,votes=0)]
+    split = acquired_finding(coupon,"evidencedBySecurity",earned_class=1,claim_shares=10,earned_shares=10)
+    qualified = run([founder,add_finding(coupon,split)],both_classes,audit=True)
+    assert gain(qualified["companion"],0) == 0
+    assert qualified["claims"][0]["finding"] == split
+
+    def add_ledger(party_record, *, prior=(), other=(), non_nominal=None):
+        ledger = dict(registerReference="Issuer ledger at closing, columns 1–4",
+                      priorStock=list(prior), otherCouponStock=list(other), nonNominalFindingReference=non_nominal)
+        return dict(party_record, issuerDebtFacts=dict(party_record["issuerDebtFacts"], acquiredClaimStockLedger=ledger))
+
+    def check_separate_coupon_property_issue():
+        # The same shareholder can receive a separately priced property share
+        # and coupon shares. The proven property exchange supplies its membership
+        # even while the purchased coupon's federal treatment remains open.
+        for basis, founder_shares, reverse in product((30,50),(77,78),(False,True)):
+            coupon = purchased_holder(1,basis,0)
+            property_holder = dict(coupon,lots=[lot(71,100,70)],stockValue=100,
+                                   issuedClasses=[dict(stockClass=0,shares=1,value=100)])
+            paid = [dict(stockClass=0,shares=1,value=100)]
+            traced = add_ledger(property_holder,other=paid)
+            register = [holding(0,founder_shares),holding(1,2),holding(2,98-founder_shares)]
+            people = [founder,traced]
+            explained = run(people[::-1] if reverse else people,register,audit=True)
+            assert explained["status"] == "pendingPurchasedArrears", explained
+            assert "couponShareRegister" not in explained["recordsNeeded"], explained
+            assert "federalClaimCharacter" in explained["recordsNeeded"], explained
+            other = explained["companion"]
+            assert "issuerDebt" not in explained and "ifHolderCounts" not in explained
+            bounds = explained["controlBounds"]
+            assert set(bounds["fixedOwners"]) == {0,1} and bounds["possibleOwners"] == []
+            assert bounds["passesWithoutPossible"] == bounds["passesWithPossible"] == (founder_shares == 78)
+            expected = (60,30) if founder_shares == 77 else (0,0)
+            assert tuple(gain(other,who) for who in (0,1)) == expected, other
+            holder_posting = next(p for p in other["postings"] if p["owner"] == 1)
+            assert holder_posting["issuerDebt"] is None
+            assert set(holder_posting["section351Trace"]["control"]["countedOwners"]) == {0,1}
+            omitted = run([founder,property_holder],register,audit=True)
+            assert omitted["companionReview"]["code"] == "purchasedCouponPropertyShares"
+            assert "companion" not in omitted and "couponShareRegister" in omitted["recordsNeeded"]
+            if not reverse:
+                for blocks in ([dict(stockClass=0,shares=2,value=100)],
+                               [dict(stockClass=2,shares=1,value=100)],
+                               [dict(stockClass=0,shares=1,value=99)]):
+                    bad = run([founder,add_ledger(property_holder,other=blocks)],register)
+                    assert (bad["kind"],bad["code"]) == ("invalid","acquiredClaimFinding"), bad
+                recognized_only = dict(property_holder,issuedClasses=[dict(stockClass=0,shares=2,value=100)])
+                inconsistent = run([founder,add_ledger(recognized_only,other=paid)],register)
+                assert (inconsistent["kind"],inconsistent["code"]) == ("invalid","acquiredClaimFinding"), inconsistent
+
+        other_coupon = purchased_holder(2,50,None)
+        one_more = run([founder,traced,other_coupon],[holding(0,77),holding(1,2),holding(2,1),holding(3,20)],audit=True)
+        assert one_more["status"] == "pendingPurchasedClaims", one_more
+        assert set(one_more["baseControl"]["countedOwners"]) == {0,1}
+        assert [row["owner"] for row in one_more["claimRecordRequests"]] == [1,2]
+        assert "earlierInterestInclusions" in one_more["claimRecordRequests"][1]["recordsNeeded"]
+        assert [gain(one_more["ifControlFails"],owner) for owner in (0,1)] == [60,30]
+        assert [gain(one_more["ifControlPasses"],owner) for owner in (0,1)] == [0,0]
+
+    check_separate_coupon_property_issue()
+
+    prior_cap = [holding(0,790),holding(1,11),holding(3,199)]
+    with_prior = add_ledger(established,prior=[holding(1,1)],non_nominal="Closing opinion, qualification purpose")
+    same_prior_unknown = add_ledger(established,prior=[holding(1,1)])
+    assert gain(run([founder,with_prior],prior_cap)["companion"],0) == 0
+    assert gain(run([founder,same_prior_unknown],prior_cap)["ifHolderDoesNotCount"],0) == 60
+    excluded_prior = add_ledger(add_finding(coupon,acquired_finding(coupon,"independentNonsecurityDebt")),
+                                prior=[holding(1,1)])
+    assert gain(run([founder,excluded_prior],prior_cap)["companion"],0) == 60
+    assert run([founder,add_ledger(established,prior=[holding(1,2)])],prior_cap)["code"] == "acquiredClaimFinding"
+
+    drafted = dict(holder_with_two, issuerDebtFacts=dict(continuingCouponPayments=coupon_rows,
+                    acquiredClaimFindings=[acquired_finding(coupon,"evidencedBySecurity")]))
+    found_and_uncertain = add_ledger(drafted,other=[dict(stockClass=0,shares=10,value=100)])
+    part = run([founder,found_and_uncertain],[holding(0,780),holding(1,20),holding(3,200)],audit=True)
+    assert part["status"] == "pendingPurchasedClaims" and gain(part["companion"],0) == 0
+    assert [c["instrument"] for c in part["claims"] if "finding" in c] == [9]
+    assert part["claims"][1] == dict(owner=1,instrument=10,purchasedArrears=30,excludedInterestStock=70,currentInterest=65)
+
+    # One closing class has one FMV per share across traced owner issues.
+    same_price = dict(founder, issuedClasses=[dict(stockClass=0,shares=10,value=100)])
+    different_price = dict(founder, issuedClasses=[dict(stockClass=0,shares=20,value=100)])
+    assert gain(run([same_price,established],pivotal_cap)["companion"],0) == 0
+    assert run([different_price,established],pivotal_cap)["code"] == "acquiredClaimFinding"
+    differently_priced_holder = add_finding(other,acquired_finding(other,"evidencedBySecurity",holder=2,
+                                             claim_shares=2,earned_shares=3))
+    assert run([founder,established,differently_priced_holder],
+               [holding(0,790),holding(1,10),holding(2,5),holding(3,195)])["code"] == "acquiredClaimFinding"
+
+    # A separately documented stock-only retirement. Market discount is
+    # independent of the $40 adjusted basis and the separately settled coupon.
+    discount_record = dict(recordReference="Bond acquisition and accrual ledger",asOf=example["date"],
+                           accrued=36,previouslyIncluded=6)
+    for recap, votes in ((False,79),(False,78),(True,79)):
+        bond = dict(schedule, openingBasis=40, principal={"surrendered":dict(
+                    stockValue=100,adjustedIssuePrice=100,recapitalization=recap)},
+                    accruals=[dict(accruedOn=20250601,amount=20)])
+        cap = [holding(0,votes),holding(1,1),holding(3,99-votes)]
+        def pay(terms):
+            return run([founder,party(1,[],accruedInterest=20,
+                issuerDebtFacts=dict(datedSecurity=terms,interestPreviouslyIncluded=5))],cap)
+        result = pay(dict(bond,marketDiscount={"marketDiscount":discount_record}))
+        assert gain(result,0) == (0 if votes == 79 else 60), result
+        holder_result = next(p for p in result["postings"] if p["owner"] == 1)["issuerDebt"]
+        actual = holder_result["security"]
+        expected = (0,40,0,30) if recap else (30,70,30,0) if votes == 79 else (60,100,30,0)
+        assert (actual["recognizedOnProperty"],actual["propertyStockBasis"],
+                holder_result["marketDiscount"]["ordinaryInterestRecognized"],
+                holder_result["marketDiscount"]["deferredToStock"]) == expected, result
+        assert actual["currentInterest"] == 15 and actual["excludedInterestStock"] == 20
+        for undetermined in (bond,dict(bond,marketDiscount={"marketDiscount":dict(discount_record,accrued=None)}),
+                             dict(bond,marketDiscount={"marketDiscount":dict(discount_record,previouslyIncluded=None)})):
+            pending_discount = pay(undetermined)
+            assert pending_discount["status"] == "pendingMarketDiscount", pending_discount
+            assert pending_discount["review"]["code"] == "marketDiscountEvidence"
+            assert pending_discount["review"]["kind"] == "missing"
+            assert gain(pending_discount["companion"],0) == (0 if votes == 79 else 60)
+            assert pending_discount["bonds"][0]["currentInterest"] == 15
+            bounds = pending_discount["bonds"][0]["surrender"]
+            expected_bounds = (("section354", 0, 0, 40, 40) if recap else
+                               ("section351", 0, 60, 40, 100) if votes == 79 else
+                               ("taxable", 60, 60, 100, 100))
+            assert tuple(bounds[k] for k in ("treatment","recognizedLower","recognizedUpper",
+                                             "stockBasisLower","stockBasisUpper")) == expected_bounds
+        if votes == 79 and not recap:
+            nominal = party(1, [], accruedInterest=20, nominalForQualification=True,
+                issuerDebtFacts=dict(datedSecurity=bond, interestPreviouslyIncluded=5))
+            without_holder = [holding(0,79), holding(3,21)]
+            assert run([founder, nominal], without_holder)["code"] == "missingHolding"
+            for changes, code in ((dict(interestPreviouslyIncluded=21), "issuerInterestInclusion"),
+                                  (dict(excludedCancellation=1), "issuerDebtExclusion")):
+                wrong = dict(nominal, issuerDebtFacts=nominal["issuerDebtFacts"] | changes)
+                assert run([founder, wrong], cap)["code"] == code
+            for parties in ([founder, nominal], [nominal, founder]):
+                excluded_holder = run(parties, cap, audit=True)
+                assert gain(excluded_holder["companion"], 0) == 60
+                assert excluded_holder["bonds"][0]["surrender"] == dict(treatment="taxable",
+                    recognizedLower=60, recognizedUpper=60, stockBasisLower=100, stockBasisUpper=100)
+            documented_nominal = dict(nominal, issuerDebtFacts=nominal["issuerDebtFacts"] | {
+                "datedSecurity": dict(bond,marketDiscount={"marketDiscount":discount_record})})
+            for founder_votes in (79,80):
+                reg = [holding(0,founder_votes),holding(1,1),holding(3,99-founder_votes)]
+                settled = run([founder,documented_nominal],reg)
+                if founder_votes == 79:
+                    assert gain(settled,0) == 60
+                    creditor = next(p for p in settled["postings"] if p["owner"] == 1)
+                else:
+                    assert settled["status"] == "mixed"
+                    assert settled["qualifiedPostings"][0]["exchangeGain"]["total"] == 0
+                    creditor, = settled["taxablePostings"]
+                assert creditor["issuerDebt"]["security"]["recognizedOnProperty"] == 60
+                assert creditor["issuerDebt"]["marketDiscount"]["ordinaryInterestRecognized"] == 30
+        excluded = pay(dict(bond,marketDiscount={"excluded":dict(recordReference="§1278 exclusion determination")}))
+        legacy = next(p for p in excluded["postings"] if p["owner"] == 1)["issuerDebt"]
+        assert "marketDiscount" not in legacy
+        assert legacy["security"]["recognizedOnProperty"] == (0 if recap or votes == 79 else 60)
+        invalid = pay(dict(bond,marketDiscount={"marketDiscount":dict(discount_record,previouslyIncluded=37)}))
+        assert invalid["code"] == "marketDiscountSchedule"
+        if not recap and votes == 79:
+            observed_input_pairs["surrenderMarketDiscount"] = [
+                legacy["security"]["recognizedOnProperty"], actual["recognizedOnProperty"]]
+            capped = pay(dict(bond,marketDiscount={"marketDiscount":dict(discount_record,accrued=80)}))
+            capped_holder = next(p for p in capped["postings"] if p["owner"] == 1)["issuerDebt"]
+            assert capped_holder["security"]["recognizedOnProperty"] == 60
+            assert capped_holder["security"]["propertyStockBasis"] == 100
+
+    # Purchased arrears recover the combined opening basis first under
+    # Reg. §1.61-7(c); §1276 applies to the resulting principal gain.
+    mixed_bond = dict(schedule, openingBasis=40, principal={"surrendered":dict(
+        stockValue=100, adjustedIssuePrice=100, recapitalization=False)},
+        marketDiscount={"marketDiscount":discount_record},
+        accruals=[dict(accruedOn=20250101,amount=40),dict(accruedOn=20250601,amount=20)])
+    borrower = party(1, [], accruedInterest=60,
+        issuerDebtFacts=dict(datedSecurity=mixed_bond,interestPreviouslyIncluded=5))
+    filing = dict(acquirer=dict(name="Issuer",ownReturn=9),
+        transferors=[dict(owner=i,taxpayer=dict(name=str(i),ownReturn=10+i)) for i in (0,1)],
+        classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],
+        completeAttachmentsOn=[],grandfatheredAgreement=False)
+    simple_bond = dict(mixed_bond, marketDiscount=None, accruals=[dict(accruedOn=20250601,amount=20)])
+    simple_borrower = dict(borrower, accruedInterest=20, issuerDebtFacts=dict(
+        datedSecurity=simple_bond, interestPreviouslyIncluded=5))
+    for opening, discount, recap, vote in product((40,70,160),(30,120),(False,True),(78,79)):
+        active = dict(discount_record,accrued=discount+6)
+        retired = dict(mixed_bond,openingBasis=opening,marketDiscount={"marketDiscount":active},
+                       principal={"surrendered":dict(stockValue=100,adjustedIssuePrice=100,
+                                                     recapitalization=recap)})
+        credited = dict(borrower,issuerDebtFacts=dict(datedSecurity=retired,interestPreviouslyIncluded=5))
+        cap = [holding(0,vote),holding(1,1),holding(3,99-vote)]
+        people = [credited,founder] if vote==78 else [founder,credited]
+        result = run(people,cap,audit=True,reporting=filing)
+        assert gain(result,0) == (0 if vote==79 else 60),result
+        credit = next(r for r in result["postings"] if r["owner"]==1)
+        debt = credit["issuerDebt"]
+        security = debt["security"]
+        principal_gain = 100-(opening-40)
+        recognized_discount = 0 if recap else min(discount,max(0,principal_gain))
+        expected_gain = 0 if recap else recognized_discount if vote==79 else (
+            principal_gain if principal_gain>=0 else None)
+        expected_basis = opening if recap else opening+recognized_discount if vote==79 else 140
+        assert (security["realizedOnProperty"],security["recognizedOnProperty"],
+                security["propertyStockBasis"],credit.get("aggregateStockBasis",security["propertyStockBasis"])) == (
+                    principal_gain,expected_gain,expected_basis,expected_basis),credit
+        assert debt["marketDiscount"]["ordinaryInterestRecognized"]==recognized_discount,debt
+        deferred = discount if recap else None if vote==79 and recognized_discount < discount else 0
+        assert debt["marketDiscount"]["deferredToStock"]==deferred,debt
+        if deferred is None:
+            assert "exchanged-basis stock" in debt["marketDiscount"]["stockDeferralAuthority"],debt
+        assert security["purchasedArrears"]==40 and security["currentInterest"]==15,security
+        if vote==79:
+            statement = result["reporting"]["corporationStatement"]
+            category = "recognized" if recognized_discount else "other"
+            expected = dict(marketValue=140,adjustedBasis=opening)
+            if category=="other":
+                expected = dict(marketValue=240,adjustedBasis=opening+40)
+            assert statement["property"][category]==expected,statement
+        else:
+            assert result["reporting"]["corporationStatement"] is None,result
+
+    # The owner may also exchange independently traced equipment entirely
+    # for actual shares. Neither issue bears the other's opening basis.
+    machine_holder = party(1,[lot(35,100,25)],stockValue=100,accruedInterest=60,
+        issuedClasses=[dict(stockClass=0,shares=10,value=100)],issuerDebtFacts=borrower["issuerDebtFacts"])
+    for votes in (773,774):
+        cap = [holding(0,votes),holding(1,26),holding(3,974-votes)]
+        result = run([founder,machine_holder],cap)
+        assert gain(result,0) == (0 if votes==774 else 60),result
+        assert gain(result,1) == (0 if votes==774 else 75),result
+        credit = next(r for r in result["postings"] if r["owner"]==1)
+        assert credit["issuerDebt"]["marketDiscount"]["ordinaryInterestRecognized"]==30,credit
+        assert credit["issuerDebt"]["security"]["propertyStockBasis"]==(70 if votes==774 else 140),credit
+
+
+    separate_purchase = dict(borrower,lots=[lot(36,20,15)],cash=20,
+        operatingPurchaseDebt=dict(recourseAssumed=0,nonrecourseSubjectTo=0,purchasedLots=[36]))
+    traded = run([founder,separate_purchase],[holding(0,79),holding(1,1),holding(3,20)])
+    assert traded["status"]=="operatingAssetPurchase",traded
+    sale, = traded["purchases"]
+    assert sale["assetResults"]==[dict(lot=36,recognized=5,corporateBasis=20)],sale
+    assert gain(traded["companion"],0)==0,traded
+    credit = next(r for r in traded["companion"]["postings"] if r["owner"]==1)["issuerDebt"]
+    assert credit["marketDiscount"]["ordinaryInterestRecognized"]==30,credit
+
+    coupon_only = dict(simple_bond,principal="outstanding",
+                       marketDiscount={"marketDiscount":discount_record})
+    continuing = dict(simple_borrower,issuerDebtFacts=dict(
+                      datedSecurity=coupon_only,interestPreviouslyIncluded=5))
+    coupon_result = run([founder,continuing],[holding(0,79),holding(1,1),holding(3,20)])
+    credit = next(r for r in coupon_result["postings"] if r["owner"]==1)["issuerDebt"]
+    assert gain(coupon_result,0)==60 and credit["currentInterestIncome"]==15,credit
+    assert credit["security"]["remainingBondBasis"]==40 and credit["marketDiscount"]["ordinaryInterestRecognized"]==0,credit
+    coupon_without_discount_amount = dict(coupon_only,marketDiscount={"marketDiscount":dict(discount_record,accrued=None)})
+    continuing["issuerDebtFacts"] = dict(datedSecurity=coupon_without_discount_amount,interestPreviouslyIncluded=5)
+    bounded = run([founder,continuing],[holding(0,79),holding(1,1),holding(3,20)])
+    credit = next(r for r in bounded["postings"] if r["owner"]==1)["issuerDebt"]
+    assert gain(bounded,0)==60 and credit["currentInterestIncome"]==15 and credit["security"]["remainingBondBasis"]==40,credit
+
+    excess_arrears = dict(borrower,issuerDebtFacts=dict(
+        datedSecurity=dict(mixed_bond,openingBasis=39),interestPreviouslyIncluded=5))
+    missing_arrears_discount = dict(borrower,issuerDebtFacts=dict(
+        datedSecurity=dict(mixed_bond,marketDiscount={"marketDiscount":dict(discount_record,accrued=None)}),
+        interestPreviouslyIncluded=5))
+    for borrower_case, code, kind in ((excess_arrears,"marketDiscountBond","gap"),
+                                      (missing_arrears_discount,"marketDiscountEvidence","missing"),
+                                      (simple_borrower,"marketDiscountEvidence","missing")):
+        for vote in (78,79):
+            cap = [holding(0,vote),holding(1,1),holding(3,99-vote)]
+            outcome = run([founder,borrower_case],cap,audit=True)
+            assert outcome["review"]["code"] == code and outcome["review"]["kind"] == kind
+            assert outcome["bonds"][0]["currentInterest"] == 15
+            assert gain(outcome["companion"],0) == (0 if vote == 79 else 60)
+            with_filing = run([founder,borrower_case],cap,audit=True,reporting=filing)
+            statements = with_filing.pop("reporting")
+            assert with_filing == outcome
+            assert statements["corporationStatement"] is None
+            assert len(statements["transferorStatements"]) == (1 if vote == 79 else 0)
+            assert statements["actualReview"]["code"] == code
+            stranger = dict(filing,transferors=filing["transferors"] + [
+                dict(owner=3,taxpayer=dict(name="Outside shareholder",ownReturn=13))])
+            assert run([founder,borrower_case],cap,reporting=stranger)["reporting"]["code"] == "reportIdentity"
+
+    # The completed issue preceded the corporate founder’s distribution. Physical
+    # delivery to the creditor does not turn those shares into payment for the bond.
+    for recipient, kind in product((1,3), ("evidencedBySecurity", "independentNonsecurityDebt")):
+        physical = [holding(0,785), holding(1,10 + (5 if recipient == 1 else 0)),
+                    holding(3,200 + (5 if recipient == 3 else 0))]
+        delivery = [dict(corporateTransferor=0, shareholder=recipient, stockClass=0, shares=5)]
+        paid = add_finding(coupon, acquired_finding(coupon, kind))
+        result = run([same_price, paid], physical, audit=True, distributions=delivery)
+        assert result["baseControl"]["holdings"] == pivotal_cap
+        assert gain(result["companion"], 0) == (0 if kind == "evidencedBySecurity" else 60)
+        assert result["claims"][0]["currentInterest"] == 60
+        pending = run([same_price, coupon], physical, audit=True, distributions=delivery)
+        assert gain(pending["ifHolderDoesNotCount"], 0) == 60
+        assert gain(pending["ifHolderCounts"], 0) == 0
+    excessive = [dict(delivery[0], shareholder=3, shares=6), dict(delivery[0], shareholder=1, shares=5)]
+    assert run([same_price, coupon], physical, distributions=excessive)["code"] == "distributedIssueShares"
+
+    # Kuper, 533 F.2d 152, III–IV and n. 19. The Tax Court record gives
+    # the common share counts and the two litigants' Enterprises bases.
+    # Use cents and replay the relative dates in the public CLI's 2025 year.
+    # A unit represents each brother's one-third interest in Enterprises.
+    cap = [holding(i, 1850) for i in range(3)] + [holding(3, 200)]
+    blocks = [dict(owner=i, lot=i, shares=1, basis=668666 if i < 2 else None,
+                   redeemedSharesReceived=925 if i < 2 else 0) for i in range(3)]
+    dividends = [dict(owner=i, amount=1417118, adjudicated=(i < 2)) for i in range(3)]
+    conduit = dict(character="shareholderExchange", acquirer=4, stockClass=0, sourceIssuer=5,
+                   sourceIssue=0, sourceSharesOutstanding=3, departing=2, redeemedBlock=10,
+                   redeemedShares=1850, redemptionDate=20250301, blocks=blocks,
+                   equalizingCash=4251354, constructiveDividends=dividends)
+    historical = run([], cap, date=20250228, stockConduitRedemption=conduit)
+    assert historical["status"] == "stockConduitRedemption", historical
+    swap = historical["shareholderExchange"]
+    assert swap["treatment"] == "taxableStockExchange"
+    assert swap["exchangedBlocks"] == blocks[:2] and swap["returnedBlock"] == blocks[2], swap
+    assert swap["constructiveDividends"] == dividends and swap["equalizingCash"] == 4251354
+    assert historical["separateFormation"] is None
+    check_filing(historical, [], cap, date=20250228, stockConduitRedemption=conduit)
+    invalid_conduit = dict(conduit, redeemedShares=1849)
+    assert run([], cap, date=20250228, stockConduitRedemption=invalid_conduit)["code"] == "stockConduitTrace"
+
+    # Independent counterfactual with actual earlier stock issues. The facts
+    # in the decided case do not establish these prices or new share issues.
+    independent = dict(conduit, character="separateSteps", equalizingCash=0, constructiveDividends=None)
+    issues = [party(i, [dict(lot(i, 1000000, 668666), acquired=20240101,
+                            exposure={"security": dict(issuer=5, issue=0)})],
+                    stockValue=1000000, issuedClasses=[dict(stockClass=0, shares=1850, value=1000000)])
+              for i in range(3)]
+    for reverse, character in product((False, True), ("separateSteps", "unresolved")):
+        facts = dict(independent, character=character)
+        result = run(issues[::-1] if reverse else issues, cap, date=20250228, stockConduitRedemption=facts)
+        assert result["status"] == "stockConduitRedemption", result
+        assert [gain(result["separateFormation"], i) for i in range(3)] == [0, 0, 0]
+        assert (result["shareholderExchange"] is None) == (character == "separateSteps")
+    missing = run([], cap, date=20250228, stockConduitRedemption=dict(conduit, character="unresolved"))
+    assert missing["separateFormation"]["code"] == "independentRedemptionIssue"
+
+    print("V1 connected transfers passed through the public CLI")
+
+
+if __name__ == "__main__":
+    check_v1_transfers(Path(sys.argv[1]))

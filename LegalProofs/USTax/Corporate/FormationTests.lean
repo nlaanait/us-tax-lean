@@ -1,0 +1,2041 @@
+import LegalProofs.USTax.Corporate.FormationSpec
+import LegalProofs.USTax.Corporate.FormationReporting
+
+namespace Legal.USTax.Corporate.FormationTests
+def asset (i value basis : Nat) : Lot := ⟨i,.operating i,value,basis,true,20200101⟩
+def founder (i value basis : Nat) : Transferor :=
+  { id := i, lots := [asset i value basis], stockValue := value }
+def caseOf (ps : List Transferor) (hs : List Holding := [⟨0,0,100,1⟩]) : Exchange :=
+  {date := 20250630, parties := ps, holdings := hs}
+
+def postings (x : Exchange) : Option (List Settlement) := do
+  let .qualified entries ← (form x).toOption | none
+  return entries
+
+def listedReporting (pct : Nat) : Option Bool := significantOwner 0
+  [⟨0,0,pct,1⟩,⟨1,0,100-pct,1⟩] [⟨0,1,.registeredExchange⟩]
+#guard listedReporting 5 == some true
+#guard listedReporting 4 == some false
+#guard significantOwner 0 [⟨0,0,1,0⟩,⟨1,1,99,1⟩]
+  [⟨0,1,.neither⟩,⟨1,1,.registeredExchange⟩] == some true
+
+def historicalStatement : Option Statement351 := do
+  let x := caseOf [founder 0 100 40, founder 1 90 120] [⟨0,0,80,1⟩,⟨1,0,20,1⟩]
+  let taxpayer (n : Nat) : ReportTaxpayer := ⟨toString n,none,some n,none⟩
+  let facts : ReportingFacts := ⟨⟨taxpayer 2,[⟨0,taxpayer 0,none⟩,⟨1,taxpayer 1,none⟩],
+    [⟨0,1,.neither⟩],[],[],true⟩,none,none,none,none⟩
+  let result ← (assessFormation x).toOption
+  (← (formationFiling x result facts).toOption).corporationStatement
+#guard historicalStatement.any (fun s => s.property.isNone && s.grandfatheredProperty == some ⟨190,160⟩)
+
+def blocks (x : Exchange) : Option (List (Nat × Int × Nat)) := do
+  let ps ← postings x
+  return (ps.flatMap (·.lots)).map fun r => (r.recognized, r.stockBasis, r.corporateBasis)
+
+-- Reg. §1.351-1(a)(2) examples 1–3: two contributors, 78%, mixed property/services and 80%.
+#guard (postings (caseOf [founder 0 25000 10000, founder 1 75000 30000]
+  [⟨0,0,25,1⟩,⟨1,0,75,1⟩])).isSome
+#guard (postings (caseOf [founder 0 200000 50000] [⟨0,0,78,1⟩,⟨1,0,22,1⟩])).isNone
+def servicesExample := caseOf [{founder 0 18000 10000 with services := 2000}]
+  [⟨0,0,400,1⟩,⟨1,0,100,1⟩]
+#guard (postings servicesExample).map (·.map (·.serviceIncome)) == some [2000]
+#guard blocks servicesExample == some [(0,10000,10000)]
+#guard (postings (caseOf [founder 0 100 40] [⟨0,0,79,1⟩,⟨1,0,21,1⟩])).isNone
+#guard (postings (caseOf [founder 0 100 40]
+  [⟨0,0,80,2⟩,⟨1,0,20,2⟩,⟨0,1,79,0⟩,⟨1,1,21,0⟩])).isNone
+#guard (postings (caseOf [founder 0 100 40]
+  [⟨0,0,80,2⟩,⟨1,0,20,2⟩,⟨0,1,80,0⟩,⟨1,1,20,0⟩])).isSome
+#guard (postings (caseOf [founder 0 100 40, {id := 1, lots := [], stockValue := 0, services := 30}]
+  [⟨0,0,75,1⟩,⟨1,0,25,1⟩])).isNone
+def boot := { founder 0 100 40 with stockValue := 80, cash := 20 }
+#guard blocks (caseOf [boot]) == some [(20,40,60)]
+#guard blocks (caseOf [{boot with lots := [asset 0 100 120]}]) == some [(0,100,100)]
+#guard blocks (caseOf [{boot with lots := [asset 0 100 120], reduceStock := true}]) == some [(0,80,120)]
+#guard blocks (caseOf [{boot with cash := 0, nonqualifiedPreferred := 20}]) == some [(20,40,60)]
+#guard blocks (caseOf [{boot with cash := 0, debt := 20}]) == some [(0,20,40)]
+#guard blocks (caseOf [{boot with cash := 0, stockValue := 50, debt := 50}]) == some [(10,0,50)]
+#guard blocks (caseOf [{boot with cash := 0, debt := 20, avoidance := true}]) == some [(20,40,60)]
+#guard blocks (caseOf [{boot with cash := 0, deductibleDebt := 20}]) == some [(0,40,40)]
+#guard blocks (caseOf [{boot with lots := [asset 1 100 40, asset 2 100 120], cash := 40, stockValue := 160}])
+  == some [(20,40,60),(0,100,120)]
+#guard ((postings (caseOf [{boot with cash := 0, otherBoot := 20, bootBasisToCorporation := some 7}])).map
+  (·.map (·.corporateBootGain))) == some [some 13]
+
+-- §351(f) applies §311 to each item of property given by the corporation.
+def twoBootAssets := {boot with
+  cash := 0, otherBoot := 20, distributedAssets := some [⟨10,12,4⟩,⟨11,8,18⟩]}
+#guard ((postings (caseOf [twoBootAssets])).map (·.map (·.corporateBootGain))) == some [some 8]
+#guard (match form (caseOf [twoBootAssets] [⟨0,0,79,1⟩,⟨1,0,21,1⟩]) with
+  | .ok (.taxable _ [p]) => p.corporateBootRealized == some (-2) &&
+      p.distributedAssetPostings.map (·.corporateRealized) == [8,-10]
+  | _ => false)
+
+def stock (owner issuer issue value : Nat) : Position := ⟨owner,.security issuer issue,value⟩
+def testInvestment (ps : List Position) (f : InvestmentFacts := {}) :=
+  (investmentCompany ps ps f).toOption
+def identical := [stock 0 0 0 100, stock 1 0 0 100]
+def different := [stock 0 0 0 100, stock 1 1 0 100]
+#guard testInvestment identical == some false
+#guard testInvestment identical.reverse == some false
+#guard testInvestment different == some true
+#guard testInvestment different.reverse == some true
+#guard testInvestment identical {laterDiversification := true} == some true
+-- Reg. §1.351-1(c)(7) Example 1: the insignificant contributor is a collective finding.
+#guard testInvestment [stock 0 0 0 10000, stock 1 0 0 10000, stock 2 1 0 200]
+  {insignificant := [2]} == some false
+-- Example 2: fifty small positions collectively equal the large position.
+#guard testInvestment (stock 0 0 0 10000 :: (List.range 50).map (fun i => stock (i+1) (i+1) 0 200)) == some true
+def portfolios := (List.range 10).flatMap fun i => [stock 0 i 0 10, stock 1 (10+i) 0 10]
+#guard testInvestment portfolios == some false
+#guard testInvestment [stock 0 0 0 80, ⟨1,.operating 1,20⟩] == some false
+
+-- Reg. §1.357-1(b): FMV 15,000, basis 10,000, cash 3,000, debt 4,000.
+#guard blocks (caseOf [{founder 0 15000 10000 with stockValue := 8000, cash := 3000, debt := 4000}])
+  == some [(3000,6000,13000)]
+-- §357(c) tests liabilities per person across the exchange; two equally valued/costed lots.
+#guard blocks (caseOf [{boot with lots := [asset 1 100 20,asset 2 100 20], cash := 0, debt := 60,
+                                  stockValue := 140}]) == some [(10,0,30),(10,0,30)]
+#guard ((postings (caseOf [{boot with issuedClasses := [⟨0,60,60⟩,⟨1,20,20⟩]}]
+  [⟨0,0,60,1⟩,⟨0,1,20,0⟩])).map (·.map (·.stockClasses))) == some [[(0,60,30),(1,20,10)]]
+#guard nonqualifiedPreferred true true false false [⟨true,false,true,false,false,false⟩]
+#guard !(nonqualifiedPreferred true true false false [⟨true,false,false,false,false,false⟩])
+#guard !(nonqualifiedPreferred true true false false [⟨true,false,true,false,true,false⟩])
+#guard nonqualifiedPreferred true true true false []
+
+private def judgment (x : Exchange) := match form x with
+  | .ok (.qualified _) => "qualified"
+  | .ok (.qualifiedGainPending ..) => "qualifiedGainPending"
+  | .ok (.contingentRightValueRange ..) => "contingentRightValueRange"
+  | .ok (.noncorporatePoolAlternatives ..) => "noncorporatePoolAlternatives"
+  | .ok (.pendingOrdinary355Control ..) => "pendingOrdinary355Control"
+  | .ok (.pendingCourtGControlGroup ..) => "pendingCourtGControlGroup"
+  | .ok (.awardAndPropertyIssue ..) => "awardAndPropertyIssue"
+  | .ok (.pendingIndependentAward ..) => "pendingIndependentAward"
+  | .ok (.stockConduitRedemption ..) => "stockConduitRedemption"
+  | .ok (.pendingPurchasedArrears ..) => "pendingPurchasedArrears"
+  | .ok (.pendingPurchasedClaims ..) => "pendingPurchasedClaims"
+  | .ok (.pendingMarketDiscount ..) => "pendingMarketDiscount"
+  | .ok (.forwardTriangular ..) => "forwardTriangular"
+  | .ok (.separateForeignAsset ..) => "separateForeignAsset"
+  | .ok (.shareSurrender ..) => "shareSurrender"
+  | .ok (.abandonedProperty ..) => "abandonedProperty"
+  | .ok (.operatingAssetPurchase ..) => "operatingAssetPurchase"
+  | .ok (.stocklessOperatingTransfer ..) => "stocklessOperatingTransfer"
+  | .ok (.stocklessReferral ..) => "pendingStocklessDisposition"
+  | .ok (.propertyBarters ..) => "propertyBarters"
+  | .ok (.inKindRedemption ..) => "inKindRedemption"
+  | .ok (.fixedSeniorAddition ..) => "fixedSeniorContribution"
+  | .ok (.soleOwnerAddition ..) => "soleOwner"
+  | .ok (.stockSaleSeries _) => "stockSaleSeries"
+  | .ok (.cashDebtInstrumentPurchase ..) => "cashDebtInstrumentPurchase"
+  | .ok (.cashNoncorporateInterestPurchase ..) => "cashNoncorporateInterestPurchase"
+  | .ok (.mixed _ _) => "mixed"
+  | .ok (.stockPurchaseWithFormation ..) => "combined"
+  | .ok (.principalUnderwriting ..) => "principal"
+  | .ok (.courtPlan ..) | .ok (.courtAttributeReductions ..) => "courtPlan"
+  | .ok (.directReorganization ..) => "merger"
+  | .ok (.foreignBranchTransfer ..) => "foreignBranch"
+  | .ok (.undeterminedLeg _) | .ok (.cashSalesPendingFormation ..) => "review"
+  | .ok (.relatedRedemption _) => "relatedRedemption"
+  | .ok (.pendingZeroControlViews ..) | .ok (.pendingFounderFormation ..) | .ok (.pendingZeroOwners ..) | .ok (.pendingOutboundBasis ..) => "pending"
+  | .ok (.qualifiedPending ..) | .ok (.pendingDebtAllocation ..) | .ok (.pendingNoteSources ..) | .ok (.pendingRedemptionBasis ..) | .ok (.pendingJointRedemption ..) => "pending"
+  | .ok (.taxable _ _) => "taxable"
+  | .ok (.otherTreatment _) => "other"
+  | .error _ => "review"
+
+/-- The same owner sells parcel 1 at full price and takes shares for parcel 0. -/
+def separatelyBoughtParcel (owned cash : Nat) : Exchange :=
+  let p := {founder 0 80 40 with
+    lots := [asset 0 80 40,asset 1 100 30],cash,debt := 100-cash,
+    operatingPurchaseDebt := some {recourseAssumed := 100-cash,nonrecourseSubjectTo := 0,purchasedLots := some [1]}}
+  caseOf [p] ([⟨0,0,owned,1⟩,⟨1,0,100-owned,1⟩].filter (fun h : Holding => h.shares > 0))
+
+def separateParcelResults (owned cash : Nat) : Option (List (Nat × Int × Nat)) := do
+  let .operatingAssetPurchase [sale] issue ← (assessFormation (separatelyBoughtParcel owned cash)).toOption | none
+  let other ← match issue with
+    | .qualified [row] => some (row.lots.map fun r => (r.lot,(r.recognized : Int),r.corporateBasis))
+    | .taxable _ [row] => some row.assetResults
+    | _ => none
+  return sale.assetResults ++ other
+
+#guard separateParcelResults 80 20 == some [(1,70,100),(0,0,40)]
+#guard separateParcelResults 79 0 == some [(1,70,100),(0,40,80)]
+
+/-- AM 2020-005, Situation 2, illustrated using $99 of contributed value.
+The former block and the portion attributable to the new property keep distinct dates. -/
+def soleOwnerProperty : Exchange := {
+  date := 20250801
+  parties := [{id := 0, stockValue := 0, lots := [⟨7,.operating 7,99,30,true,20250301⟩]}]
+  holdings := [⟨0,0,10,1⟩]
+  soleOwnerContribution := some ⟨0,0,true,some [⟨3,10,1,1,20250101⟩],none,none⟩}
+
+def soleOwnerTracedDebt : Option (List Nat) := do
+  let debtor : Transferor := {
+    id := 0,stockValue := 0,debt := 40,
+    lots := [asset 7 90 40,asset 8 30 5],debtAllocation := [(7,35),(8,5)]}
+  let x := {soleOwnerProperty with
+    parties := [debtor],soleOwnerContribution := soleOwnerProperty.soleOwnerContribution.map fun f =>
+      {f with equityByLot := some [(7,55),(8,25)]}}
+  let .soleOwnerAddition _ (some [b]) ← (assessFormation x).toOption | none
+  return b.addedPeriods.map (·.value)
+
+#guard soleOwnerTracedDebt == some [55,25]
+
+#guard match assessFormation soleOwnerProperty with
+  | .ok (.soleOwnerAddition q (some [b])) => q.lots.map (·.recognized) == [0] &&
+    q.lots.map (·.corporateBasis) == [30] && b.finalBasis == 31 && b.prior.shares == 10 &&
+    b.prior.acquired == 20250101 && b.addedPeriods == [⟨7,99,20250301⟩]
+  | _ => false
+
+def existingPool (issuer : Nat) (finding : Option Bool := none) : Exchange :=
+  {caseOf [{founder 0 400 140 with lots := [{asset 0 400 140 with exposure := .security 4 0}]}]
+    [⟨0,0,80,1⟩,⟨1,0,20,1⟩] with
+    existingAssets := [stock 1 issuer 0 100]
+    investment := {existingPoolDiversifies := finding}}
+#guard judgment (existingPool 4) == "qualified"
+#guard (match assessFormation (existingPool 5) with | .error r => r.code | _ => "") == "poolExposureChange"
+#guard blocks (existingPool 5 (some false)) == some [(0,140,140)]
+#guard ((form (existingPool 5 (some true))).toOption.map (fun
+  | .taxable _ ps => ps.flatMap (·.assetResults) | _ => [])) == some [(0,260,400)]
+#guard judgment {(existingPool 4) with investment := {laterDiversification := true}} == "taxable"
+#guard judgment (existingPool 4 (some true)) == "review"
+#guard (assessExistingPool portfolios (portfolios ++ [stock 42 42 0 100]) {}).toOption == some false
+
+-- A binding taxable sale that leaves the property transferor below 80%.
+#guard judgment {caseOf [founder 0 100 40] [⟨0,0,60,1⟩,⟨1,0,40,1⟩] with
+    integration := .bindingSale, agreementDate := some 20250601} == "taxable"
+#guard judgment {caseOf [founder 0 100 40] with integration := .unresolved} == "review"
+-- Rev. Rul. 2003-51: W to Z, W and X to Y together, then Y to Z. All four
+-- contributions qualify under the ruling's established integration finding.
+def ruling (x : Exchange) : Exchange :=
+  {x with integration := .qualifiedSuccessive, agreementDate := some 20250501}
+#guard judgment (ruling (caseOf [founder 0 40 25])) == "qualified"
+def secondAndThird : Exchange := {
+  (caseOf [{founder 0 40 25 with lots := [⟨0,.security 2 0,40,25,true,20250501⟩]},
+           {founder 1 30 30 with lots := [⟨1,.money,30,30,false,20250630⟩]}]
+          [⟨0,0,40,1⟩,⟨1,0,60,1⟩]) with
+  existingAssets := [⟨1,.operating 5,30⟩]
+  postLookThrough := some [⟨0,.operating 4,40⟩,⟨1,.operating 5,30⟩,⟨1,.money,30⟩] }
+#guard judgment (ruling secondAndThird) == "qualified"
+#guard judgment (ruling (caseOf [{founder 0 60 50 with
+  lots := [asset 0 30 20,⟨1,.money,30,30,false,20250630⟩]}])) == "qualified"
+
+-- §351(c)(1) corporate transferor distributed all newly issued stock to its shareholder.
+#guard judgment {caseOf [founder 0 100 40] [⟨1,0,100,1⟩] with
+  distributions := [⟨0,1,0,100⟩]} == "qualified"
+#guard judgment {caseOf [founder 0 100 40] with bankruptcyStockForDebt := true} == "review"
+#guard judgment {caseOf [founder 0 100 40] with foreignParty := true} == "review"
+#guard judgment {caseOf [founder 0 100 40] with date := 20250230} == "review"
+
+#guard judgment {caseOf [founder 0 100 40] with bankruptcyStockForDebt := true, bankruptcyStockUsed := some 100} == "review"
+#guard judgment {caseOf [founder 0 100 40] with bankruptcyStockForDebt := true, bankruptcyStockUsed := some 0} == "qualified"
+#guard blocks (caseOf [{founder 0 100 100 with stockValue := 80, deductibleDebt := 20, transferredBusinessException := some false}]) == some [(0,80,100)]
+#guard ((form (caseOf [founder 0 200000 50000] [⟨0,0,78,1⟩,⟨1,0,22,1⟩])).toOption.map
+  (fun | .taxable _ ps => ps.flatMap (·.assetResults) | _ => [])) == some [(0,150000,200000)]
+
+-- Multiasset §362(e)(2) election preserves inside bases, with a shareholder-level FMV cap.
+def netLossElection := caseOf [{boot with lots := [asset 0 100 160,asset 1 100 80], stockValue := 200, cash := 0, reduceStock := true}]
+#guard (postings netLossElection).map (·.map (·.aggregateStockBasis)) == some [200]
+#guard (postings netLossElection).map (fun ps => (ps.flatMap (·.lots)).map (·.corporateBasis)) == some [160,80]
+-- A supported heterogeneous debt allocation, matched to each transferred lot.
+#guard blocks (caseOf [{boot with lots := [asset 0 100 80,asset 1 100 40], stockValue := 170, cash := 0,
+                                  debt := 30, debtAllocation := [(0,20),(1,10)]}]) == some [(0,60,80),(0,30,40)]
+
+#guard judgment (caseOf [{founder 0 100 40 with stockValue := 0, nonqualifiedPreferred := 100}]) == "taxable"
+#guard testInvestment different {insignificant := [0,1]} == none
+
+-- Reg. §1.351-1(b)(2), Example 1. The regulation gives FMVs and shares.
+-- These illustrative tax bases let the tests distinguish a gift from payment for services.
+def fatherAndSon (purpose : FounderTransferPurpose) (fatherBasis : Nat := 4000) : Exchange :=
+  {caseOf [{founder 0 8000 fatherBasis with stockValue := 2000},
+           {founder 1 2000 1500 with stockValue := 8000}] [⟨0,0,20,1⟩, ⟨1,0,80,1⟩] with
+   founderTransfers := [{payer := 0, recipient := 1, shares := 60, purpose := purpose}]}
+
+def corporateFounderAward : Exchange :=
+  {fatherAndSon .compensation with founderTransfers := [{
+    payer := 0, recipient := 1, shares := 60, purpose := .compensation,
+    serviceFacts := some {serviceRecipient := .issuer, expense := some .ordinaryCurrent}}]}
+
+def corporateFounderAmounts : Option (Int × Nat × Option Nat × Nat × Nat) := do
+  let [father, son] ← postings corporateFounderAward | none
+  let [payment] := father.outgoingFounderTransfers | none
+  let [service] := father.founderServices | none
+  return (payment.payerRealizedGain, father.aggregateStockBasis, service.issuerDeduction,
+    son.founderCompensationIncome, son.aggregateStockBasis)
+
+theorem corporateFounderAward_amounts :
+    corporateFounderAmounts = some (0,4000,some 6000,6000,7500) := by decide +kernel
+
+def restrictedFounder (elect : Bool) : Exchange :=
+  {corporateFounderAward with founderTransfers := corporateFounderAward.founderTransfers.map fun t =>
+    {t with serviceFacts := t.serviceFacts.map fun f => {f with restrictedIssuerAward := some {
+      validElection := elect, firstEvent := some (.vest 20260630 9000),
+      providerYearEndMonth := some 12, issuerYearEndMonth := some 12}}}}
+
+def restrictedFounderAmounts (elect : Bool) : Option (Nat × Nat × Option Nat × Option Nat × Option Nat) := do
+  let [father, son] ← postings (restrictedFounder elect) | none
+  let [service] := father.founderServices | none
+  let award ← service.restrictedAward
+  return (father.aggregateStockBasis, son.aggregateStockBasis, service.issuerDeduction,
+    award.eventIssuerDeduction, award.issuerDeductionTaxYearEnd)
+
+#guard restrictedFounderAmounts true == some (4000,7500,some 6000,some 0,some 202512)
+#guard restrictedFounderAmounts false == some (4000,1500,some 0,some 9000,some 202612)
+#guard (founderIssueHoldings (restrictedFounder false)).toOption == some [⟨0,0,80,1⟩,⟨1,0,20,1⟩]
+
+def paidFounderCash (paid : Nat) : Option (Nat × Nat × Nat × Option Nat) := do
+  let full : Fraction304 := ⟨1,1⟩
+  let facts : PayerCashFacts := {
+    availableEP := some paid
+    ownership := some ⟨full,full,full,full,true,false,some false⟩ }
+  let x := restrictedFounder true
+  let ts := x.founderTransfers.map fun t => {t with serviceFacts := t.serviceFacts.map fun f => {f with
+    restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+      amountPaidToPayingFounder := paid, payerCashFacts := if paid == 0 then none else some facts}}}
+  let [father,son] ← postings {x with founderTransfers := ts} | none
+  let [svc] := father.founderServices | none
+  let award ← svc.restrictedAward
+  return (father.aggregateStockBasis,son.aggregateStockBasis,son.founderCompensationIncome,award.payerCash.bind (·.dividend))
+
+#guard paidFounderCash 0 == some (4000,7500,6000,none)
+#guard paidFounderCash 1000 == some (4000,7500,5000,some 1000)
+
+/-- The same $1,000 price may include cash and an at-cost or separately
+taxable investment asset. The corporation distributes the entire price once. -/
+def founderPriceInKind (cash value basis : Nat) : Option (Nat × Nat × Nat × Int × Nat) := do
+  let full : Fraction304 := ⟨1,1⟩
+  let x := restrictedFounder true
+  let facts : PayerCashFacts := {
+    availableEP := some (cash+value)
+    ownership := some ⟨full,full,full,full,true,false,some false⟩}
+  let ts := x.founderTransfers.map fun t => {t with serviceFacts := t.serviceFacts.map fun f => {f with
+    restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+      amountPaidToPayingFounder := cash, payerCashFacts := some facts
+      priceProperties := [⟨17,value,basis,some true,none,none⟩]}}}
+  let [father,son] ← postings {x with founderTransfers := ts} | none
+  let [svc] := father.founderServices | none
+  let award ← svc.restrictedAward
+  let [item] := award.priceProperties | none
+  let dividend ← award.payerDistribution.bind (·.dividend)
+  return (son.founderCompensationIncome,son.aggregateStockBasis,dividend,item.employeeRealization,item.founderReceiptBasis)
+
+#guard founderPriceInKind 0 1000 1000 == some (5000,7500,1000,0,1000)
+#guard founderPriceInKind 250 750 200 == some (5000,7500,1000,550,750)
+
+def twoAwardPriceParcels (barred : Bool) : Option (Nat × Nat × Nat × Nat) := do
+  let full : Fraction304 := ⟨1,1⟩
+  let x := restrictedFounder true
+  let facts : PayerCashFacts := {ownership := some ⟨full,full,full,full,true,false,some false⟩, availableEP := some 1000}
+  let gold : FounderPriceProperty := {asset := 17, marketValue := 700, employeeBasis := 300, separateTaxableDisposition := some true}
+  let silver : FounderPriceProperty := {asset := 23, marketValue := 300, employeeBasis := 700, separateTaxableDisposition := some true}
+  let ts := x.founderTransfers.map fun t => {t with serviceFacts := t.serviceFacts.map fun f => {f with
+    restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+      payerCashFacts := some facts, priceProperties := [gold,silver], priceLossDisallowed267 := some barred}}}
+  let [father,son] ← postings {x with founderTransfers := ts} | none
+  let [svc] := father.founderServices | none
+  let award ← svc.restrictedAward
+  let dist ← award.payerDistribution
+  let losses ← award.priceProperties.mapM (·.employeeLossAfter267)
+  return (son.founderCompensationIncome,dist.distribution,(award.priceProperties.map (·.employeeRecognizedGain)).sum,losses.sum)
+
+#guard twoAwardPriceParcels true == some (5000,1000,400,0)
+#guard twoAwardPriceParcels false == some (5000,1000,400,400)
+
+/-- §1.1032-3(e), Example 9. A supplies ten $10 X shares for B's
+services. X received A's Y stock in the original formation. -/
+def subsidiaryServiceAward (recipient : FounderServiceRecipient) (trace : Bool) : Exchange :=
+  let a := {founder 0 800 400 with stockValue := 700, lots := [⟨0,.security 5 0,800,400,true,20200101⟩]}
+  let b := {founder 1 200 150 with stockValue := 300}
+  let facts : FounderServiceFacts := {
+    serviceRecipient := recipient, expense := some .ordinaryCurrent,
+    subsidiaryLots := if trace then some [⟨0,0,80,100⟩] else none}
+  {caseOf [a,b] [⟨0,0,70,1⟩,⟨1,0,30,1⟩] with founderTransfers := [{
+    payer := 0, recipient := 1, shares := 10, purpose := .compensation, serviceFacts := some facts}]}
+
+def directEmployer : FounderServiceRecipient := .controlledSubsidiary 4 5 [⟨4,0,80,1⟩,⟨8,0,20,1⟩]
+
+def employerAwardAmounts : Option (Nat × Nat × Nat × Nat × Option Nat × Nat) := do
+  let [a,b] ← postings (subsidiaryServiceAward directEmployer true) | none
+  let [service] := a.founderServices | none
+  let y ← service.subsidiary
+  return (a.aggregateStockBasis,b.aggregateStockBasis,service.compensationIncome,
+    y.parentBasisIncreaseInEmployer,y.employerDeduction,y.employerRecognizedOnParentStock)
+
+#guard employerAwardAmounts == some (400,250,100,100,some 100,0)
+
+private def fatherSonMatches (purpose : FounderTransferPurpose) (sonIncome sonBasis : Nat)
+    (fatherGain : Int) : Bool := Id.run do
+  let some [father, son] := postings (fatherAndSon purpose) | return false
+  let [event] := father.outgoingFounderTransfers | return false
+  return father.owner == 0 && son.owner == 1 && son.outgoingFounderTransfers.isEmpty &&
+    event.toFounderShareTransfer == {payer := 0, recipient := 1, shares := 60, purpose := purpose} && event.value == 6000 &&
+    event.payerBasis == 3000 && event.payerRealizedGain == fatherGain &&
+    event.recipientGainBasis == sonBasis - 1500 && event.recipientLossBasis == sonBasis - 1500 &&
+    father.stockClasses == [(0,20,1000)] && son.stockClasses == [(0,80,sonBasis)] &&
+    father.aggregateStockBasis == 1000 && son.aggregateStockBasis == sonBasis &&
+    father.founderCompensationIncome == 0 && son.founderCompensationIncome == sonIncome &&
+    father.serviceIncome == 0 && son.serviceIncome == 0 &&
+    (father.lots ++ son.lots).map (fun l => (l.recognized,l.stockBasis,l.corporateBasis)) ==
+      [(0,4000,4000),(0,1500,1500)]
+
+def fatherGiftAboveExclusion (prior : Nat) : Option MoneyBounds := do
+  let some (father::_) := postings {(fatherAndSon .gift) with
+    ordinaryGiftHistories := some [⟨0,1,1,prior,[0]⟩]} | none
+  let [gift] := father.outgoingFounderTransfers | none
+  return (← gift.annualGiftExclusion).aboveExclusion
+
+#guard fatherGiftAboveExclusion 0 == some ⟨0,0⟩
+#guard fatherGiftAboveExclusion 17000 == some ⟨4000,4000⟩
+#guard fatherGiftAboveExclusion 19000 == some ⟨6000,6000⟩
+
+theorem fatherSonGift : fatherSonMatches .gift 0 4500 0 = true := by decide +kernel
+theorem fatherSonCompensation : fatherSonMatches .compensation 6000 7500 3000 = true := by decide +kernel
+
+#guard ((form (fatherAndSon .unresolved)).toOption.map (fun
+  | .qualifiedPending ps _ => ps.map (·.stockClasses)
+  | _ => [])) == some [[(0,80,4000)],[(0,20,1500)]]
+#guard judgment {(fatherAndSon .gift) with founderTransfers := []} == "review"
+#guard judgment {(fatherAndSon .gift) with
+  founderTransfers := [{payer := 0, recipient := 1, shares := 59, purpose := .gift}]} == "review"
+#guard ((postings (fatherAndSon .gift 12000)).map (fun ps => (ps.flatMap (·.outgoingFounderTransfers)).map
+  (fun t => (t.payerRealizedGain,t.recipientGainBasis,t.recipientLossBasis)))) == some [(0,9000,6000)]
+#guard ((postings (fatherAndSon .compensation 12000)).map (fun ps => (ps.flatMap (·.outgoingFounderTransfers)).map
+  (·.payerRealizedGain))) == some [-3000]
+
+def fatherDebt (basis : Option Nat) : Exchange :=
+  {fatherAndSon .debtPayment with founderTransfers :=
+    [{payer := 0, recipient := 1, shares := 60, purpose := .debtPayment,
+      principalDischarged := some 6000, creditorBasis := basis}]}
+
+#guard ((postings (fatherDebt (some 6000))).map (fun ps => (ps.flatMap (·.outgoingFounderTransfers)).map
+  (fun t => (t.payerRealizedGain,t.creditorRealizedGain,t.recipientGainBasis)))) == some [(3000,some 0,6000)]
+#guard judgment (fatherDebt none) == "pending"
+#guard ((postings (fatherDebt (some 6000))).map (·.map (fun s => (s.founderCompensationIncome,s.aggregateStockBasis)))) ==
+  some [(0,1000),(0,7500)]
+
+def founderTwoNotes : Exchange := {fatherAndSon .debtPayment with
+  founderTransfers := [{payer := 0, recipient := 1, shares := 60, purpose := .debtPayment, notePayments := some [
+    {claimId := 11, retirement := .recourse 3000 none, shareValue := 3500, interestPaid := 300, priorInterestIncome := 80,
+     holderBasis := some 2900, accruedMarketDiscount := some 120, residualCapital := some true, deductiblePremium := some 120},
+    {claimId := 12, retirement := .recourse 3100 (some 200), shareValue := 2500, interestPaid := 0,
+     priorInterestIncome := 0, holderBasis := some 2700, accruedMarketDiscount := some 90, residualCapital := some true}]}]}
+#guard match postings founderTwoNotes with
+  | some [father,son] => father.outgoingFounderTransfers.any fun e =>
+    son.aggregateStockBasis == 7500 && e.creditorRealizedGain == some 100 && e.taxableDebtCancellation == some 400 &&
+    (e.notePostings.getD []).map (·.capitalResidual) == [some 180,some (-200)]
+  | _ => false
+
+-- Reg. §1.1001-2(c), Examples 7 and 8, applied to the same $6,000 stock block.
+def discountedFounderDebt (terms : FounderDebtTerms) := Id.run do
+  let x := fatherDebt (some 7500)
+  return ({x with founderTransfers := x.founderTransfers.map fun t =>
+    {t with principalDischarged := some 7500, debtTerms := some terms}} : Exchange)
+def discountedAmounts (terms : FounderDebtTerms) := (postings (discountedFounderDebt terms)).map fun ps =>
+  (ps.flatMap (·.outgoingFounderTransfers)).map fun e =>
+    (e.payerRealizedGain,e.grossDebtCancellation,e.taxableDebtCancellation,e.creditorRealizedGain,e.recipientGainBasis)
+#guard discountedAmounts (.recourse (some 500)) == some [(3000,1500,some 1000,some (-1500),6000)]
+#guard discountedAmounts (.recourse none) == some [(3000,1500,none,some (-1500),6000)]
+#guard discountedAmounts .nonrecourseCollateral == some [(4500,0,some 0,some (-1500),6000)]
+#guard judgment (discountedFounderDebt (.recourse (some 1501))) == "review"
+
+def bargainSettlement (fatherBasis : Nat) := {(fatherAndSon .debtPayment fatherBasis) with
+  founderTransfers := [{
+    payer := 0, recipient := 1, shares := 60, purpose := .debtPayment
+    principalDischarged := some 4500, creditorBasis := some 4500, debtAllocation := some {gift := 1500}}]}
+private def bargainAmounts (b : Nat) := (postings (bargainSettlement b)).map fun ps =>
+  (ps.flatMap (·.outgoingFounderTransfers)).map fun e =>
+    (e.payerRealizedGain,e.recipientGainBasis,e.recipientLossBasis,e.grossGift,e.creditorRealizedGain)
+#guard bargainAmounts 4000 == some [(1500,4500,4500,1500,some 0)]
+#guard bargainAmounts 8000 == some [(0,6000,6000,1500,some 0)]
+#guard bargainAmounts 12000 == some [(0,9000,6000,1500,some 0)]
+
+-- The second disposition identifies the gift block by its zero-based transfer index.
+def founderChain (forward : Nat := 30) (basis : Nat := 4000) : Exchange :=
+  {caseOf [{founder 0 8000 basis with stockValue := 2000},
+           {founder 1 2000 1500 with stockValue := (80-forward)*100},
+           {founder 2 1000 700 with stockValue := (10+forward)*100}]
+    [⟨0,0,20,1⟩,⟨1,0,80-forward,1⟩,⟨2,0,10+forward,1⟩] with
+    founderTransfers := [{payer := 0, recipient := 1, shares := 60, purpose := .gift},
+      {payer := 1, recipient := 2, shares := forward, purpose := .compensation, sourceTransfer := some 0}]}
+
+#guard (postings (founderChain)).map (·.map (fun p => (p.aggregateStockBasis,p.founderCompensationIncome))) ==
+  some [(1000,0),(3000,0),(3700,3000)]
+#guard (postings (founderChain 30 12000)).map (fun ps => (ps.flatMap (·.outgoingFounderTransfers)).map
+  (fun t => (t.payerBasis,t.payerLossBasis,t.payerRealizedGain))) == some [(9000,9000,0),(4500,3000,0)]
+
+def founderTwoClasses := {caseOf [
+  {founder 0 10000 5000 with stockValue := 4000, issuedClasses := [⟨0,20,2000⟩,⟨1,10,2000⟩]},
+  {founder 1 4000 2000 with stockValue := 10000, services := 500, issuedClasses := [⟨0,80,8000⟩,⟨1,10,2000⟩]}]
+  [⟨0,0,20,1⟩,⟨0,1,10,0⟩,⟨1,0,85,1⟩,⟨1,1,10,0⟩,⟨2,0,10,1⟩] with
+  founderTransfers := [{payer := 0,recipient := 1,shares := 60,purpose := .gift,stockClass := some 0}]}
+#guard (postings founderTwoClasses).map (·.map (fun p => (p.stockClasses,p.serviceIncome))) ==
+  some [([(0,20,1000),(1,10,1000)],0), ([(0,80,4000),(1,10,1000)],500)]
+
+#guard (match assessFormation {founderTwoClasses with
+    founderTransfers := founderTwoClasses.founderTransfers.map (fun t => {t with stockClass := none})} with
+  | .error r => r.code | _ => "") == "founderTransferClass"
+#guard (match assessFormation {founderTwoClasses with
+    parties := founderTwoClasses.parties.map (fun p => {p with issuedClasses := []})} with
+  | .error r => r.code | _ => "") == "founderIssueBlocks"
+
+-- Different legal control views under §351(c)(2). Previously issued outside stock
+-- remains in both tables. Only the distributor qualifies on the special view.
+def mixedFounderGift : Exchange :=
+  {fatherAndSon .gift with
+    parties := [{founder 0 8000 4000 with stockValue := 2000, issuedClasses := [⟨0,20,2000⟩]},
+                {founder 1 2000 1500 with stockValue := 8000, issuedClasses := [⟨0,80,8000⟩]}]
+    qualified355ControlTable := some [⟨0,0,80,1⟩,⟨1,0,20,1⟩,⟨2,0,25,1⟩]
+    distributor355 := some 0
+    ordinary355ControlTable := some [⟨0,0,79,1⟩,⟨1,0,20,1⟩,⟨2,0,26,1⟩]}
+#guard (match form mixedFounderGift with
+  | .ok (.mixed [a] [b]) =>
+    a.aggregateStockBasis == 1000 && b.assetResults == [(1,500,2000)] &&
+    b.finalPropertyStockClasses == [(0,80,5000)]
+  | _ => false)
+
+def taxableFounderGift (purpose : FounderTransferPurpose) : Exchange := Id.run do
+  let x := fatherAndSon purpose
+  return {x with parties := x.parties.map fun p =>
+    {p with lots := p.lots.map fun l => {l with exposure := .security p.id 0}}}
+#guard ((form (taxableFounderGift .gift)).toOption.map (fun
+  | .taxable _ ps => ps.map fun p => (p.stockCost,p.finalPropertyStockClasses,p.assetResults)
+  | _ => [])) == some [(8000,[(0,20,2000)],[(0,4000,8000)]),(2000,[(0,80,8000)],[(1,500,2000)])]
+#guard ((form (taxableFounderGift .unresolved)).toOption.map (fun
+  | .pendingFounderFormation [] ps [] => ps.map (·.stockCost) | _ => [])) == some [8000,2000]
+
+-- A $1 cost allocated across three equally valuable shares. One goes to class 1.
+def thirds := caseOf [{founder 0 3 1 with issuedClasses := [⟨0,2,2⟩,⟨1,1,1⟩]}]
+  [⟨0,0,2,1⟩,⟨0,1,1,0⟩]
+#guard ((assessExact thirds).toOption.map (fun r => (r.denominator, match r.result with
+  | .qualified ps => ps.flatMap (·.stockClasses) | _ => []))) == some (3,[(0,2,2),(1,1,1)])
+
+-- Reg. §1.351-1(b)(2), Example 2: services performed for the corporation itself.
+def issuerServices := caseOf [founder 0 4500 2000, founder 1 4500 3000,
+  {id := 2, lots := [], stockValue := 0, services := 1000}]
+  [⟨0,0,45,1⟩,⟨1,0,45,1⟩,⟨2,0,10,1⟩]
+#guard ((postings issuerServices).map (fun ps => ps.map (fun s => (s.serviceIncome,(s.lots.map (·.recognized)).sum)))) ==
+  some [(0,0),(0,0),(1000,0)]
+
+-- Only the distributor can disregard the later issuance under §351(c)(2).
+def splitControl := {caseOf [founder 0 60 30, founder 1 20 6] [⟨0,0,60,1⟩,⟨1,0,20,1⟩,⟨2,0,30,1⟩] with
+  distributor355 := some 0, ordinary355ControlTable := some [⟨0,0,60,1⟩,⟨1,0,20,1⟩,⟨2,0,30,1⟩],
+  qualified355ControlTable := some [⟨0,0,60,1⟩,⟨1,0,20,1⟩,⟨2,0,20,1⟩]}
+#guard ((form splitControl).toOption.map (fun
+  | .mixed [a] [b] => (a.owner,a.aggregateStockBasis,b.owner,b.assetResults)
+  | _ => (9,0,9,[]))) == some (0,30,1,[(1,14,20)])
+
+def underwriting (agent transitory : Bool) :=
+  {caseOf [founder 0 78 40] [⟨0,0,78,1⟩,⟨1,0,22,1⟩] with
+   cashUnderwritings := [⟨1,9,1,22,0,22,agent,transitory,none⟩]}
+#guard (postings (underwriting true false)).map (·.map (·.aggregateStockBasis)) == some [40,22]
+#guard (postings (underwriting false true)).map (·.map (·.aggregateStockBasis)) == some [40,22]
+#guard judgment (underwriting false false) == "review"
+
+def principalPlacement (bound : Bool) : Exchange := Id.run do
+  let x := underwriting false false
+  return {x with
+    holdings := [⟨0,0,78,1⟩,⟨if bound then 1 else 9,0,22,1⟩]
+    integration := if bound then .bindingSale else .independent
+    agreementDate := if bound then some 20250601 else none
+    cashUnderwritings := x.cashUnderwritings.map fun u => {u with
+      cash := 30, principalResale := some ⟨22,20250801,1,some 2,some 1⟩}}
+#guard (match form (principalPlacement false) with
+  | .ok (.principalUnderwriting (.qualified [a,b]) [r]) =>
+    a.aggregateStockBasis == 40 && b.owner == 9 && b.aggregateStockBasis == 22 &&
+    (r.proceeds,r.originalBasis,r.adjustedBasis,r.realized,r.purchaserBasis) == (28,some 22,some 23,some 5,31)
+  | _ => false)
+#guard (match form (principalPlacement true) with
+  | .ok (.principalUnderwriting (.taxable _ [a,b]) [r]) =>
+    a.assetResults == [(0,38,78)] && b.owner == 9 && r.realized == some 5
+  | _ => false)
+
+-- With ordinary cash excluded, a concentrated stock portfolio stays concentrated.
+#guard testInvestment [stock 0 0 0 10, ⟨0,.money,90⟩,stock 1 1 0 10,⟨1,.money,90⟩] == some true
+#guard testInvestment (portfolios ++ [⟨0,.money,90⟩,⟨1,.money,90⟩]) == some false
+
+def preferredForProperty (indexed : Bool) :=
+  let issue : PreferredIssue := {
+    stockClass := 1, shares := 20, value := 20, limitedPreferred := true,
+    noMeaningfulGrowth := true, indexedRate := indexed, acquiredOrRelinquishedIssuerTradable := false,
+    plannedTradability := false, rights := []}
+  let p := {founder 0 100 40 with stockValue := 80, issuedClasses := [⟨0,80,80⟩], preferredIssues := [issue]}
+  caseOf [p] [⟨0,0,80,1⟩,⟨0,1,20,0⟩]
+#guard blocks (preferredForProperty true) == some [(20,40,60)]
+#guard blocks (preferredForProperty false) == some [(0,40,40)]
+
+def datedPreferred (date : Nat) : Exchange :=
+  let x := preferredForProperty false
+  let right : DatedPreferredRight := ⟨.holderPut,.related267b,date,false,[],none,false,none⟩
+  let parties := x.parties.map fun p =>
+    let issues := p.preferredIssues.map fun i => {i with datedRights := some [right]}
+    {p with preferredIssues := issues}
+  {x with parties}
+
+#guard blocks (datedPreferred ((preferredForProperty false).date + 200000 - 1)) == some [(20,40,60)]
+#guard blocks (datedPreferred ((preferredForProperty false).date + 200000)) == some [(0,40,40)]
+
+def replacementPreferred (similar : Bool) : Exchange :=
+  let x := datedPreferred 20250630
+  let separation := [PurchaseEvent.separation .issuer]
+  let history : ServiceStockExchange := ⟨0,.issuer,true,separation,[⟨20150630,similar,separation⟩],true,none⟩
+  {x with parties := x.parties.map fun p =>
+    {p with lots := p.lots.map fun l => {l with exposure := .security 6 0}
+            preferredIssues := p.preferredIssues.map fun issue => {issue with
+              datedRights := issue.datedRights.map fun rs => rs.map fun r =>
+                {r with events := separation, replacement := some history}}}}
+#guard blocks (replacementPreferred true) == some [(0,40,40)]
+#guard blocks (replacementPreferred false) == some [(20,40,60)]
+
+#guard blocks {preferredForProperty true with preferredTransition := some (.rulingRequest 19970608)} == some [(0,40,40)]
+#guard blocks {preferredForProperty true with preferredTransition := some (.rulingRequest 19970609)} == some [(20,40,60)]
+
+/-- JCT 1997 §1014 example: B's class counts in group control although B's
+own received shares are all nonqualified. The founders have different bases. -/
+def preferredOnlySecond (basis : Nat) : Exchange :=
+  let a := founder 0 90 30
+  let b := {founder 1 10 basis with stockValue := 0, nonqualifiedPreferred := 10, allowableLossLots := [1]}
+  caseOf [a,b] [⟨0,0,90,1⟩,⟨1,1,10,0⟩]
+#guard match assessFormation (preferredOnlySecond 4) with
+  | .ok (.mixed [a] [b]) => a.aggregateStockBasis == 30 && b.assetResults == [(1,6,10)]
+  | _ => false
+
+-- Government securities count only in the concentration denominator unless acquired
+-- for the test. In both variants there are nonidentical contributions to a new company.
+def govPortfolio (forTest : Bool) := (List.range 2).flatMap fun i =>
+  [stock i i 0 20, (⟨i,.governmentSecurity i forTest,80⟩ : Position)]
+#guard testInvestment (govPortfolio false) == some false
+#guard testInvestment (govPortfolio true) == some true
+
+-- With control at 79%, exchange of a corporation's appreciated boot asset is taxable.
+def taxedCorporateBoot := caseOf [{boot with cash := 0, otherBoot := 20, bootBasisToCorporation := some 7}]
+  [⟨0,0,79,1⟩,⟨1,0,21,1⟩]
+#guard (match form taxedCorporateBoot with
+  | .ok (.taxable _ [p]) => some (p.assetResults,p.stockCost,p.bootPropertyBasis,p.corporateBootRealized)
+  | _ => none) == some ([(0,60,100)],80,some 20,some 13)
+
+def taxedCorporateBootUnknownBasis := caseOf [{boot with cash := 0, otherBoot := 20}]
+  [⟨0,0,79,1⟩,⟨1,0,21,1⟩]
+def taxableBootBasisIsolated : Bool := match assessFormation taxedCorporateBootUnknownBasis with
+  | .ok (.taxable _ [p]) => p.assetResults == [(0,60,100)] && p.bootPropertyBasis == some 20 &&
+      p.corporateBootRealized.isNone && (p.corporateBootRealizedReview.map (·.code)) == some "taxableBootBasis"
+  | _ => false
+#guard taxableBootBasisIsolated
+
+-- An existing founder buys through an agent twice, once in each stock class.
+def combinedPlacement := {caseOf [{founder 0 60 30 with issuedClasses := [⟨0,60,60⟩]}]
+    [⟨0,0,70,1⟩,⟨0,1,30,0⟩] with
+  cashUnderwritings := [⟨0,9,1,10,0,10,true,false,none⟩,⟨0,9,2,30,1,30,true,false,none⟩]}
+#guard (postings combinedPlacement).map (·.map (·.stockClasses)) == some [[(0,70,49),(1,30,21)]]
+
+-- Treas. Reg. §1.304-2(c), Example 1 (2025 law). The seller's constructive
+-- ownership after the sale is 85/200, so the 80% reduction test fails.
+def stake304 (vote value : Nat) : Control304 := ⟨⟨vote,100⟩,⟨value,100⟩⟩
+def sale304Facts : RelatedAcquisition := {
+  owner := 0, lot := 0, issuer := 4, acquirer := 5,
+  issuerInAcquirer := stake304 0 0, sellersInIssuer := stake304 50 50, sellersInAcquirer := stake304 50 50,
+  debts := [], acquiringAvailableEP := some 35000, issuingAvailableEP := some 15000,
+  redemption := some ⟨⟨100,200⟩,⟨85,200⟩,⟨100,200⟩,⟨85,200⟩,true,false,some false,none,none⟩}
+/-- Treasury's Smith equipment facts with the $5,000 boot financed by the
+corporation. The $4,000 recapture is immediate and the residual $1,000 follows
+the selected proposed installment method. -/
+def smithNote : Exchange :=
+  let financed : FinancedLot := ⟨0,5000,0,0,0,4000,.eligible,[⟨20270630,5000,0⟩],none⟩
+  caseOf [{founder 0 10000 4000 with
+    stockValue := 5000, otherBoot := 5000, purchaseNote := some ⟨20270630,true,[financed],some true⟩}]
+#guard match assessFormation smithNote with
+  | .ok (.qualified [q]) => q.installment.any (fun p => p.closingGain == 4000 &&
+      p.issueNoteBasis == 4000 && p.years.map (·.gain) == [4000,1000])
+  | _ => false
+
+def stockSale304 (a : RelatedAcquisition) :=
+  {caseOf [{id := 0, lots := [⟨0,.security 4 0,50000,10000,true,20200101⟩], stockValue := 0, cash := 50000}] with
+   relatedAcquisition := some a}
+/-- Both sellers together hold exactly half of each corporation. The first
+seller retains 32.25% of the issuer after attribution. The second retains 5.25%. -/
+def pairedStockSale : Exchange :=
+  let first := {sale304Facts with
+    sellersInIssuer := stake304 25 25, sellersInAcquirer := stake304 49 49,
+    acquiringAvailableEP := none, issuingAvailableEP := none,
+    redemption := some ⟨⟨25,100⟩,⟨3225,10000⟩,⟨25,100⟩,⟨3225,10000⟩,true,false,some false,none,none⟩}
+  let second := {first with
+    owner := 1, lot := 1, sellersInAcquirer := stake304 1 1,
+    redemption := some ⟨⟨25,100⟩,⟨525,10000⟩,⟨25,100⟩,⟨525,10000⟩,true,false,some false,none,none⟩}
+  {date := 20250801, holdings := [⟨0,0,49,1⟩,⟨1,0,1,1⟩,⟨2,0,50,1⟩],
+   parties := [{id := 0, stockValue := 0, cash := 5000, lots := [⟨0,.security 4 0,5000,1000,true,20200101⟩]},
+               {id := 1, stockValue := 0, cash := 20000, lots := [⟨1,.security 4 0,20000,8000,true,20200101⟩]}],
+   stockSaleSeries := some {
+     sales := [first,second], relatedSales := some true,
+     issuerBlocks := [⟨0,25,25,[0]⟩,⟨1,25,25,[1]⟩,⟨2,50,50,[]⟩],
+     acquirerBlocks := [⟨0,49,49,[0]⟩,⟨1,1,1,[1]⟩,⟨2,50,50,[]⟩],
+     acquiringDividendBudget := 3000, issuingDividendBudget := 2000, currentYearOnly := some true}}
+
+#guard match assessFormation pairedStockSale with
+  | .ok (.stockSaleSeries [(0,.redemption a),(1,.redemption b)]) =>
+    a.acquiringDividend == some 3000 && a.issuingDividend == some 2000 &&
+    b.exchangeTreatment == some true && b.sellerRealizedGain == some 12000
+  | _ => false
+
+/-- The same 40/10/50 target-stock exchange under §1.304-5(b).
+The sole variable is who holds one preexisting acquirer share. -/
+def proprietarySeries304 (retain : Bool) : Exchange :=
+  let n := if retain then 1 else 0
+  let seller := fun owner price basis =>
+    ({id := owner, stockValue := 0, cash := price,
+      lots := [⟨owner,.security 4 0,price,basis,true,20200101⟩]} : Transferor)
+  let offer := fun owner price held => {sale304Facts with
+    owner, lot := owner, sellersInIssuer := stake304 price price, sellersInAcquirer := stake304 held held,
+    acquiringAvailableEP := some 0, issuingAvailableEP := some 0,
+    redemption := some ⟨⟨price,100⟩,⟨held,100⟩,⟨price,100⟩,⟨held,100⟩,held > 0,false,some false,none,none⟩}
+  {date := 20250801, parties := [
+      {id := 0, stockValue := 40, lots := [⟨0,.security 4 0,40,8,true,20200101⟩],issuedClasses := [⟨0,80,40⟩]},
+      seller 1 10 4,seller 2 50 12],
+   holdings := [⟨0,0,80,1⟩,⟨8,0,20-n,1⟩] ++ (if retain then [⟨1,0,1,1⟩] else []),
+   stockSaleSeries := some {
+     sales := [offer 1 10 n,offer 2 50 0],relatedSales := some true,
+     issuerBlocks := [⟨0,40,40,[0]⟩,⟨1,10,10,[1]⟩,⟨2,50,50,[2]⟩],
+     acquirerBlocks := [⟨0,80,80,[0]⟩,⟨8,20-n,20-n,[]⟩] ++ (if retain then [⟨1,1,1,[1]⟩] else []),
+     proprietaryOwners := some (if retain then [0,1] else [0]),
+     acquiringDividendBudget := 0,issuingDividendBudget := 0}}
+
+def proprietarySeriesRoute (retain : Bool) : Option AcquisitionRoute := do
+  let .stockPurchaseWithFormation (.stockSaleSeries [(1,b),(2,.ordinarySale _)]) (.qualified [a]) ←
+      (assessFormation (proprietarySeries304 retain)).toOption | none
+  guard (a.owner == 0 && a.aggregateStockBasis == 8)
+  match b with
+  | .redemption r => if r.exchangeTreatment == some true then some r.priority.route else none
+  | .ordinarySale _ => some .ordinary
+  | .pending _ => none
+
+#guard proprietarySeriesRoute true == some .brotherSister
+#guard proprietarySeriesRoute false == some .ordinary
+
+/-- Once the public input has reconciled the lot schedule, replacing that
+schedule preserves §304(c) group control for every seller and both tables. -/
+theorem proprietaryControl_lotSchedule (g : ProprietaryGroup304) (seller : Nat)
+    (lots : List (Nat × Nat)) :
+    ({g with stockTransfers := lots} : ProprietaryGroup304).controlsFor seller = g.controlsFor seller := rfl
+
+/-- Two separately acquired lots of the same target stock count as one
+proprietary owner. The corporation keeps the individual carryover bases. -/
+def splitTargetBases : Option (List Nat) := do
+  let x := proprietarySeries304 true
+  let parties := x.parties.map fun p => if p.id != 0 then p else
+    {p with lots := [⟨0,.security 4 0,16,3,true,20200101⟩,⟨3,.security 4 0,24,5,true,20210101⟩]}
+  let .stockPurchaseWithFormation (.stockSaleSeries [(1,.redemption b),(2,.ordinarySale _)]) (.qualified [a]) ←
+      (assessFormation {x with parties}).toOption | none
+  guard (b.exchangeTreatment == some true && b.sellerRealizedGain == some 6)
+  return a.lots.map (·.corporateBasis)
+
+#guard splitTargetBases == some [3,5]
+
+/-- Equal stock consideration for two packages. Only a cofounder who
+transfers T shares can enter the extended §304 group with cash seller B. -/
+def mixedTargetRoute (target : Bool) : Option AcquisitionRoute := do
+  let x := proprietarySeries304 true
+  let asset := if target then Exposure.security 4 0 else .operating 7
+  let parties := x.parties.map fun p => if p.id != 0 then p else
+    {p with
+      stockValue := 64, issuedClasses := [⟨0,80,64⟩],
+      lots := [⟨0,asset,40,8,true,20200101⟩,⟨3,.operating 8,24,5,true,20200101⟩]}
+  let series := x.stockSaleSeries.map fun s => {s with
+    proprietaryOwners := some (if target then [0,1] else [1])}
+  let .stockPurchaseWithFormation (.stockSaleSeries [(1,b),(2,.ordinarySale _)]) (.qualified [a]) ←
+      (assessFormation {x with parties, stockSaleSeries := series, existingAssets := [⟨8,.operating 20,1⟩]}).toOption | none
+  guard (a.aggregateStockBasis == 13)
+  match b with
+  | .redemption r => return r.priority.route
+  | .ordinarySale _ => return .ordinary
+  | .pending _ => none
+
+#guard mixedTargetRoute true == some .brotherSister
+#guard mixedTargetRoute false == some .ordinary
+
+/-- A exchanges $40 of target stock for n P shares. B's $10 distribution
+deems n/4 shares issued to B before redemption. B keeps ten old P shares. -/
+def jointSeriesBoundary (n : Nat) : Exchange :=
+  let x := proprietarySeries304 true
+  {x with
+    holdings := [⟨0,0,n,1⟩,⟨1,0,10,1⟩,⟨8,0,90-n,1⟩],
+    parties := x.parties.map fun p => if p.id == 0 then {p with issuedClasses := [⟨0,n,40⟩]} else p,
+    stockSaleSeries := x.stockSaleSeries.map fun s => {s with
+      jointFormationIssue := some (.atIssuePrice 0),
+      acquirerBlocks := [⟨0,n,n,[0]⟩,⟨1,10,10,[1]⟩,⟨8,90-n,90-n,[]⟩],
+      sales := s.sales.map fun a => if a.owner != 1 then a else {a with
+        sellersInAcquirer := stake304 10 10,
+        redemption := some ⟨⟨10,100⟩,⟨10,100⟩,⟨10,100⟩,⟨10,100⟩,true,false,some false,none,none⟩}}}
+
+def jointSeriesGain (n : Nat) : Option Int := do
+  let .stockPurchaseWithFormation (.stockSaleSeries [(1,.redemption b),(2,.ordinarySale _)]) actual ←
+      (assessFormation (jointSeriesBoundary n)).toOption | none
+  guard (b.exchangeTreatment == some false && b.acquiredLotBasis == some 4)
+  match actual with
+  | .qualified [a] => return Int.ofNat (← a.lots.head?).recognized
+  | .taxable _ [a] => return (← a.assetResults.head?).2.1
+  | _ => none
+
+#guard jointSeriesGain 66 == some 32
+#guard jointSeriesGain 67 == some 0
+
+/-- Two §304 cash sellers. A later adds equipment after the cash purchases.
+His preexisting 49 shares still count toward his §351 control. -/
+def equipmentAfterCashSeries (n : Nat) : Exchange := {pairedStockSale with
+  holdings := [⟨0,0,49+n,1⟩,⟨1,0,1,1⟩,⟨2,0,50,1⟩],
+  parties := pairedStockSale.parties.map fun p => if p.id != 0 then p else
+    {p with
+      lots := p.lots ++ [⟨93,.operating 93,n*1000,40000,true,20200101⟩],
+      stockValue := n*1000, issuedClasses := [⟨0,n,n*1000⟩]},
+  stockSaleSeries := pairedStockSale.stockSaleSeries.map fun s => {s with
+    purchasesBeforeCompanion := some true,
+    sales := s.sales.map fun a => if a.owner == 0 then {a with separateCashPrice := some 5000} else a}}
+
+#guard match assessFormation (equipmentAfterCashSeries 155) with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [(_, .redemption a), (_, .redemption b)])
+      (.qualified [q])) => a.acquiringDividend == some 3000 && b.sellerRealizedGain == some 12000 &&
+        q.owner == 0 && q.aggregateStockBasis == 40000 && q.lots.map (·.lot) == [93]
+  | _ => false
+
+def awardAfterCashSeries (elect : Bool) : Exchange :=
+  let x := equipmentAfterCashSeries 155
+  let award : ServiceAward83 := ⟨42,1000,elect,none,0,1⟩
+  let employee : Transferor := {
+    id := 8, lots := [], stockValue := 0, services := 1000, restrictedServiceAwards := some [award]}
+  {x with
+    parties := x.parties ++ [employee],
+    holdings := x.holdings ++ (if elect then [⟨8,0,1,1⟩] else [])}
+
+#guard (courtOpeningHoldings (awardAfterCashSeries true)).toOption ==
+  some [⟨0,0,49,1⟩,⟨1,0,1,1⟩,⟨2,0,50,1⟩]
+#guard (courtOpeningHoldings (awardAfterCashSeries false)).toOption ==
+  (courtOpeningHoldings (awardAfterCashSeries true)).toOption
+
+def preferenceAfterCashSeries (indexedRate : Bool) : Exchange :=
+  let x := equipmentAfterCashSeries 155
+  let pref : PreferredIssue := {
+    stockClass := 1, shares := 1, value := 1000, limitedPreferred := true, noMeaningfulGrowth := true,
+    indexedRate, plannedTradability := false, acquiredOrRelinquishedIssuerTradable := false, rights := []}
+  {x with holdings := x.holdings ++ [⟨0,1,1,0⟩], parties := x.parties.map fun p =>
+    if p.id != 0 then p else {p with
+      preferredIssues := [pref], lots := p.lots.map fun l => if l.id == 93 then {l with value := 156000} else l}}
+
+#guard (courtOpeningHoldings (preferenceAfterCashSeries true)).toOption ==
+  some [⟨0,0,49,1⟩,⟨1,0,1,1⟩,⟨2,0,50,1⟩]
+#guard match assessExact (preferenceAfterCashSeries true) with
+  | .ok ⟨u,.stockPurchaseWithFormation (.stockSaleSeries [(_, .redemption a), (_, .redemption b)])
+      (.qualified [q]),_⟩ => a.acquiringDividend == some (3000*u) && b.sellerRealizedGain == some (12000*u) &&
+        q.lots.map (·.recognized) == [1000*u]
+  | _ => false
+
+/-- Only the combined group controls the intermediate company by vote.
+It in turn controls the acquirer by value. -/
+def indirectSeries304 : Exchange := {pairedStockSale with
+  holdings := [⟨2,0,100,1⟩,⟨8,1,100,0⟩],
+  stockSaleSeries := pairedStockSale.stockSaleSeries.map fun s => {s with
+    acquirerBlocks := [⟨0,100,100,[]⟩],
+    sales := s.sales.map fun a => {a with sellersInAcquirer := stake304 0 0},
+    intermediaryBlocks := some [(8,[⟨0,25,1,[0]⟩,⟨1,25,1,[1]⟩,⟨2,50,98,[]⟩])],
+    corporateLinks := some [⟨8,5,stake304 0 50⟩]}}
+def indirectSeriesRoutes : List AcquisitionRoute := match assessFormation indirectSeries304 with
+  | .ok (.stockSaleSeries [(_, .redemption a), (_, .redemption b)]) => [a.priority.route,b.priority.route]
+  | _ => []
+#guard indirectSeriesRoutes == [.brotherSister,.brotherSister]
+
+def pairedDividends304 : Exchange := {pairedStockSale with
+  stockSaleSeries := pairedStockSale.stockSaleSeries.map fun s => {s with
+    acquiringDividendBudget := 1000, issuingDividendBudget := 2000,
+    sales := s.sales.map fun a => {a with
+      redemption := a.redemption.map fun r => {r with disqualifyingSeries := true}}}}
+
+#guard match assessFormation pairedDividends304 with
+  | .ok (.stockSaleSeries [(0,.redemption a),(1,.redemption b)]) =>
+    (a.acquiringDividend,b.acquiringDividend,a.issuingDividend,b.issuingDividend) ==
+      (some 200,some 800,some 400,some 1600)
+  | _ => false
+
+/-- Only the first year's acquirer and the second year's issuer have earnings.
+The related sales share the §304 control test across the year boundary. -/
+def datedSaleDividends : Option (List (Nat × Nat)) := do
+  let x := pairedDividends304
+  let s ← x.stockSaleSeries
+  let atSale := fun (owner date : Nat) =>
+    (⟨owner,date,s.issuerBlocks,s.acquirerBlocks,x.holdings⟩ : SaleSnapshot304)
+  let dated : SaleTimeline304 := {
+    snapshots := [atSale 0 20241230,atSale 1 20250103],
+    finalIssuer := s.issuerBlocks, finalAcquirer := s.acquirerBlocks,
+    years := [⟨2024,1000,0⟩,⟨2025,0,2000⟩]}
+  let .stockSaleSeries rows ← (assessFormation {x with stockSaleSeries := some {s with timeline := some dated}}).toOption | none
+  rows.mapM fun (_,r) => do
+    let .redemption post := r | none
+    return (← post.acquiringDividend, ← post.issuingDividend)
+
+#guard datedSaleDividends == some [(1000,0),(0,2000)]
+
+/-- The acquiring corporation's calendar-year pool funds A in full.
+The issuing corporation's overlapping June year can then fund only B. -/
+def fiscalSourceDividends : Option (List (Nat × Nat)) := do
+  let x := pairedDividends304
+  let s ← x.stockSaleSeries
+  let snap := fun (owner date : Nat) => (⟨owner,date,s.issuerBlocks,s.acquirerBlocks,x.holdings⟩ : SaleSnapshot304)
+  let t : SaleTimeline304 := {
+    snapshots := [snap 0 20241230,snap 1 20250103], finalIssuer := s.issuerBlocks, finalAcquirer := s.acquirerBlocks
+    years := [], sourcePeriods := some {
+      acquiring := [⟨20240101,20241231,5000⟩,⟨20250101,20251231,0⟩], issuing := [⟨20240701,20250630,6000⟩]}}
+  let group := {s with timeline := some t, acquiringDividendBudget := 5000, issuingDividendBudget := 6000}
+  let .stockSaleSeries rows ← (assessFormation {x with stockSaleSeries := some group}).toOption | none
+  rows.mapM fun (_,r) => do
+    let .redemption p := r | none
+    return (← p.acquiringDividend, ← p.issuingDividend)
+
+#guard fiscalSourceDividends == some [(5000,0),(0,6000)]
+
+/-- Ten dollars of stock have already been purchased. Fifty more dollars of
+stock can close before the equipment issuance or independently afterward. -/
+def interleavedEquipmentGain (later : Bool) : Option Int := do
+  let template := proprietarySeries304 false
+  let series ← template.stockSaleSeries
+  let original : List Holding := [⟨8,0,20,1⟩]
+  let cap := (⟨0,0,80,1⟩ : Holding) :: original
+  let issuer : List ControlBlock304 := [⟨0,10,10,[1]⟩,⟨1,50,50,[2]⟩,⟨2,40,40,[]⟩]
+  let afterB : List ControlBlock304 := [⟨0,50,50,[2]⟩,⟨1,50,50,[]⟩]
+  let buyer : List ControlBlock304 := [⟨0,20,20,[]⟩]
+  let secondCap := if later then cap else original
+  let secondBuyer : List ControlBlock304 := [⟨0,if later then 100 else 20,if later then 100 else 20,[]⟩]
+  let timeline : SaleTimeline304 := {
+    snapshots := [⟨1,20250601,issuer,buyer,original⟩,
+                  ⟨2,if later then 20250901 else 20250701,afterB,secondBuyer,secondCap⟩]
+    finalIssuer := [⟨0,100,100,[]⟩], finalAcquirer := secondBuyer, years := [⟨2025,0,0⟩]
+    salesAfterIndependentIssue := some (if later then [2] else [])}
+  let s := {series with
+    proprietaryOwners := none, relatedSales := some false,
+    issuerBlocks := issuer, acquirerBlocks := buyer, timeline := some timeline}
+  let p := {founder 0 10 8 with issuedClasses := [⟨0,80,10⟩]}
+  let x := {template with
+    stockSaleSeries := some s, holdings := cap,
+    parties := p :: template.parties.filter (fun t => t.id != 0), investment := {existingPoolDiversifies := some true}}
+  let .stockPurchaseWithFormation (.stockSaleSeries _) actual ← (assessFormation x).toOption | none
+  match actual with
+  | .qualified [q] => return (← q.lots.head?).recognized
+  | .taxable _ [t] => return (← t.assetResults.head?).2.1
+  | _ => none
+
+#guard interleavedEquipmentGain false == some 2
+#guard interleavedEquipmentGain true == some 0
+
+/-- On a constructive-control stock sale the seller has no physical shares of
+the acquirer. Its single deemed share hits the public 5% threshold at 1/20. -/
+def deemedFiling (existing : Nat) : Option StatementSet351 := do
+  let x := {stockSale304 sale304Facts with holdings := [⟨2,0,existing,1⟩]}
+  let d : Deemed304StatementFacts := ⟨none,[⟨0,0,1,1⟩],[⟨0,50000,.registeredExchange⟩],1,none,[],[],false⟩
+  let owner : ReportOwner := ⟨0,⟨"seller",none,some 1,none⟩,none⟩
+  let f : ReportingFacts := ⟨⟨⟨"buyer",none,some 2,none⟩,[owner],[],[],[],false⟩,none,some d,none,none⟩
+  let settlement ← (assessFormation x).toOption
+  (← (formationFiling x settlement f).toOption).deemedContribution
+#guard (deemedFiling 19).any (fun r => r.transferorStatements.length == 1 &&
+  r.corporationStatement.any (fun c => c.property.any (fun p => p.other == ⟨50000,10000⟩)))
+#guard (deemedFiling 20).any (fun r => r.transferorStatements.isEmpty && r.corporationStatement.isSome)
+
+/-- Each purchase is a separate deemed exchange. Its corporation statement
+contains only the issuer stock contributed in that exchange. -/
+def separateClosingPrices : Option (List Nat) := do
+  let x := {pairedDividends304 with stockSaleSeries := pairedDividends304.stockSaleSeries.map fun s =>
+    {s with simultaneousDeemedIssue := some false}}
+  let taxpayer (i : Nat) : ReportTaxpayer := ⟨toString i,none,some i,none⟩
+  let schedule (i n : Nat) : SaleClosing304 :=
+    ⟨[i],some ⟨none,[⟨i,0,n,1⟩],[⟨0,1000,.neither⟩],1,none,[],[],false⟩,none⟩
+  let f : ReportingFacts := {
+    acquirer := taxpayer 9, transferors := [⟨0,taxpayer 0,none⟩,⟨1,taxpayer 1,none⟩],
+    classes := [], rulings := [], completeAttachmentsOn := [], grandfatheredAgreement := false,
+    saleClosings304 := some [schedule 0 5,schedule 1 20]}
+  let settlement ← (assessFormation x).toOption
+  let closings ← (← (formationFiling x settlement f).toOption).saleClosings
+  closings.mapM fun c => do
+    let statement ← (← c.statements).corporationStatement
+    return (← statement.property).other.marketValue
+#guard separateClosingPrices == some [5000,20000]
+
+def rightsForStock (cash warrants : Nat) := {stockSale304 sale304Facts with
+  parties := [{
+    id := 0, lots := [⟨0,.security 4 0,100,40,true,20200101⟩],
+    stockValue := 100 - cash - warrants, cash, issuerPurchaseRights := some ⟨0,warrants⟩}]}
+
+#guard match assessFormation (rightsForStock 0 20) with
+  | .ok (.qualified [p]) => p.lots.map (·.recognized) == [20] && p.corporateBootGain == some 0 &&
+      p.bootPropertyBasis == 20 && p.aggregateStockBasis == 40
+  | _ => false
+#guard match assessFormation (rightsForStock 0 100) with
+  | .ok (.taxable _ [p]) => p.assetResults == [(0,60,100)] && p.bootPropertyBasis == some 100
+  | _ => false
+#guard match assessFormation (rightsForStock 10 20) with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption p) (.undeterminedLeg i)) =>
+    p.priority.redemptionProperty == 10 && p.acquiringDividend == some 10 && i.code == "combinedRelatedAcquisition"
+  | _ => false
+
+def relatedPreferredPrice (cash : Nat) : Exchange :=
+  let x := rightsForStock cash 20
+  {x with
+    holdings := [⟨0,0,100,1⟩,⟨0,1,1,0⟩]
+    parties := x.parties.map fun p => {p with nonqualifiedPreferred := 20,issuerPurchaseRights := none}}
+#guard match assessFormation (relatedPreferredPrice 0) with
+  | .ok (.qualified [p]) => p.lots.map (·.recognized) == [20] && p.bootPropertyBasis == 20
+  | _ => false
+#guard match assessFormation (relatedPreferredPrice 10) with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) _) =>
+    r.priority.redemptionProperty == 10 && r.acquiringDividend == some 10
+  | _ => false
+
+def individualRightsDividend : Exchange :=
+  let x := rightsForStock 10 20
+  {x with
+    relatedAcquisition := some {sale304Facts with individualSeller := some true}
+    parties := x.parties.map fun p => {p with issuedClasses := [⟨0,100,70⟩]}}
+#guard match assessFormation individualRightsDividend with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.qualified [p])) =>
+      r.acquiringDividend == some 10 && r.acquiredLotBasis == some 60 && r.beforeRedemptionBasis == some 40 &&
+      p.lots.map (·.recognized) == [20] && p.aggregateStockBasis == 40 && p.bootPropertyBasis == 20
+  | _ => false
+
+def subsidiaryRecovery : Exchange :=
+  let a := {sale304Facts with
+    issuerInAcquirer := stake304 100 100, individualSeller := some true
+    acquiringAvailableEP := some 10000, issuingAvailableEP := some 5000
+    retainedParentBasis := some 7000, subsidiaryStockAcquisitionCosts := some 250,
+    redemptionSchedule := some (.identified [⟨1,10000,9000,10000⟩,⟨2,40000,1000,40000⟩])}
+  stockSale304 a
+#guard match assessFormation subsidiaryRecovery with
+  | .ok (.relatedRedemption p) =>
+    p.returnedBasis == some 8000 && p.gainAboveBasis == some 27000 && p.remainingParentBasis == some 9000 &&
+    p.acquiredLotBasis == some 50250 && p.sellerBasisAddedToAcquirerStock.isNone && p.directDeemedBasisBounds.isNone
+  | _ => false
+
+def estateWaiver : EntityWaiver302 := {
+  kind := .estate, entityConditions := ⟨true,true,true,some false,false,false,false,none⟩
+  attribution := [⟨7,1,20,20⟩,⟨8,2,5,5⟩,⟨9,3,2,0⟩], completeAttribution := true
+  agreements := [⟨1,true,true,some true,some false,false,false,none⟩,
+                 ⟨2,true,true,some true,some false,false,false,none⟩]}
+#guard estateWaiver.qualifies == some true
+#guard {estateWaiver with agreements := estateWaiver.agreements.take 1}.qualifies == none
+#guard {estateWaiver with agreements := estateWaiver.agreements.map (fun (p : RelatedWaiver302) =>
+  ({p with jointlyAndSeverallyLiable := some (p.person != 2)} : RelatedWaiver302))}.qualifies == some false
+
+def corporateExtraordinary : Exchange :=
+  let a := {sale304Facts with
+    individualSeller := some false, corporateDividend := some ⟨20250630,[⟨1,50000,some 10000,some 50000,some 25000⟩]⟩}
+  stockSale304 a
+#guard match assessFormation corporateExtraordinary with
+  | .ok (.relatedRedemption r) =>
+    r.corporateDividendBlocks.any (fun rs => rs.any (fun b => b.extraordinaryGain == some 15000 &&
+      b.basisReduction == some 10000)) && r.sellerBasisAddedToAcquirerStock == some 0 &&
+      r.acquiredLotBasis == some 10000
+  | _ => false
+
+def posting304 (x : Exchange) := match form x with
+  | .ok (.relatedRedemption p) => some p | _ => none
+#guard (posting304 (stockSale304 sale304Facts)).map (fun p =>
+  (p.redeemedCorporation,p.priority.redemptionProperty,p.acquiringDividend,p.issuingDividend,p.acquiredLotBasis)) ==
+  some (5,50000,some 35000,some 15000,some 10000)
+#guard (posting304 (stockSale304 {sale304Facts with issuerInAcquirer := stake304 0 50})).map
+  (fun p => (p.priority.route,p.redeemedCorporation)) == some (.subsidiary,4)
+#guard judgment (stockSale304 {sale304Facts with sellersInIssuer := stake304 49 49}) == "taxable"
+
+private def dividendFunding (purpose : Option Bool) : DividendSource304 := {
+  corporation := 6, foreignCorporation := false, control := stake304 100 100,
+  connectedStep := some true, principalAvoidancePurpose := purpose, availableEP := some 50000}
+
+def sourced304 (purpose : Option Bool) :=
+  posting304 (stockSale304 {sale304Facts with
+    acquiringAvailableEP := some 0,
+    issuingAvailableEP := some 50000, potentialAcquiringSource := some (dividendFunding purpose)})
+
+#guard (sourced304 (some true)).map (fun r => (r.redeemedCorporation,r.acquiringDividend,r.issuingDividend)) ==
+  some (5,some 50000,some 0)
+#guard (sourced304 (some false)).map (fun r => (r.acquiringDividend,r.issuingDividend)) == some (some 0,some 50000)
+#guard (sourced304 none).map (fun r => (r.acquiringDividend,r.issuingDividend,r.excessOverEP,
+  r.dividendSources.map (List.map (·.acquiringSource)))) == some (none,none,some 0,some [5,6])
+
+-- Reg. §1.362-4(h), Example 7: actual and deemed holdings must retain different bases.
+def lossSale304 (elect : Bool) : Exchange := {
+  date := 20250630, holdings := [⟨0,0,100,1⟩]
+  parties := [{id := 0, lots := [⟨0,.security 4 0,60,90,true,20200101⟩], stockValue := 0, cash := 60}]
+  relatedAcquisition := some {sale304Facts with
+    sellersInAcquirer := stake304 100 100, sellersInIssuer := stake304 100 100, reduceDeemedStock := some elect
+    acquiringAvailableEP := some 0, issuingAvailableEP := some 0, distributionStockBasis := some 0
+    redemption := some ⟨⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,true,false,some false,none,none⟩}}
+#guard (posting304 (lossSale304 false)).map (fun r => (r.acquiredLotBasis,r.sellerBasisAddedToAcquirerStock)) ==
+  some (some 60,some 30)
+#guard (posting304 (lossSale304 true)).map (fun r => (r.acquiredLotBasis,r.sellerBasisAddedToAcquirerStock)) ==
+  some (some 90,some 0)
+
+-- The same seller contracts to sell issuing stock for $50,000 and separately
+-- exchanges equipment worth $100,000 for $80,000 buyer stock plus $20,000.
+def combinedCashAcquisition : Exchange := {
+  date := 20250630, holdings := [⟨0,0,80,1⟩,⟨2,0,20,1⟩]
+  parties := [{id := 0, lots := [⟨0,.security 4 0,50000,10000,true,20200101⟩,
+                                  asset 1 100000 40000], stockValue := 80000, cash := 70000}]
+  relatedAcquisition := some {sale304Facts with separateCashPrice := some 50000}}
+#guard (match form combinedCashAcquisition with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.qualified [p])) =>
+    r.priority.redemptionProperty == 50000 && r.acquiringDividend == some 35000 &&
+    r.issuingDividend == some 15000 && r.acquiredLotBasis == some 10000 &&
+    p.aggregateStockBasis == 40000 && p.lots.map (fun l => (l.lot,l.recognized,l.corporateBasis)) == [(1,20000,60000)]
+  | _ => false)
+#guard (match form {combinedCashAcquisition with holdings := [⟨0,0,79,1⟩,⟨2,0,21,1⟩]} with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.taxable _ [p])) =>
+    r.priority.redemptionProperty == 50000 && p.assetResults == [(1,60000,100000)]
+  | _ => false)
+#guard (match form {combinedCashAcquisition with
+    relatedAcquisition := some {sale304Facts with separateCashPrice := some 50000, sellersInIssuer := stake304 49 49}} with
+  | .ok (.stockPurchaseWithFormation (.taxable _ [p]) (.qualified [q])) =>
+    p.assetResults == [(0,40000,50000)] && q.aggregateStockBasis == 40000
+  | _ => false)
+
+-- Isolate protected acquisition debt from cash received on a qualifying exchange.
+def debt304 (related refi : Bool) := {
+  caseOf [{id := 0, lots := [⟨0,.security 4 0,100,50,true,20200101⟩],
+           stockValue := 70, debt := 20, cash := 10}] with
+  relatedAcquisition := some {sale304Facts with debts := [⟨20,refi,related,false⟩]}}
+#guard (posting304 (debt304 false true)).map (·.priority) == some ⟨.brotherSister,10,20,0⟩
+#guard (posting304 (debt304 true true)).map (·.priority) == some ⟨.brotherSister,30,0,0⟩
+#guard (posting304 (debt304 false false)).map (·.priority) == some ⟨.brotherSister,30,0,0⟩
+-- Two actual property contributors count together. Only the seller's $20
+-- acquisition debt is protected when the group reaches exactly 80% control.
+def groupDebt304 (otherShares : Nat) : Exchange := Id.run do
+  let x := debt304 false true
+  return {x with
+    parties := x.parties ++ [founder 1 100 40]
+    holdings := [⟨0,0,40,1⟩,⟨1,0,otherShares,1⟩,⟨2,0,60-otherShares,1⟩]}
+#guard (match form (groupDebt304 40) with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.qualified [p])) =>
+    r.priority == ⟨.brotherSister,10,20,0⟩ && p.owner == 1 && p.aggregateStockBasis == 40
+  | _ => false)
+#guard (match form (groupDebt304 39) with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.taxable _ [p])) =>
+    r.priority == ⟨.brotherSister,30,0,0⟩ && p.assetResults == [(1,60,100)]
+  | _ => false)
+
+def bank304 : BankFormation304 := ⟨20230630,true,true,true,stake304 49 49,⟨9,100⟩,10⟩
+#guard bank304.exceptionApplies 20250630
+#guard !(bank304.exceptionApplies 20250701)
+#guard !({bank304 with sellerInHoldingCompany := ⟨10,100⟩}.exceptionApplies 20250630)
+
+-- One encumbered lot contributes -30 to outside basis, the second contributes +80.
+def crossLot := caseOf [{id := 0, lots := [asset 0 100 20, asset 1 100 80], stockValue := 150,
+                         debt := 50, debtAllocation := [(0,50),(1,0)]}]
+#guard blocks crossLot == some [(0,-30,20),(0,80,80)]
+#guard (postings crossLot).map (·.map (·.aggregateStockBasis)) == some [50]
+-- §358(h) caps the owner's basis reduction at the excess over stock FMV and
+-- allows different obligations to have different business-transfer findings.
+def deductibleLots (nonexcepted : Nat) :=
+  caseOf [{id := 0, lots := [asset 0 100 90, asset 1 100 100], stockValue := 160,
+           deductibleDebt := 40, nonexcepted358hAmount := some nonexcepted}]
+#guard (postings (deductibleLots 20)).map (·.map (fun p => (p.aggregateStockBasis,p.reduction358h))) == some [(170,20)]
+#guard (postings (deductibleLots 40)).map (·.map (fun p => (p.aggregateStockBasis,p.reduction358h))) == some [(160,30)]
+#guard judgment (deductibleLots 41) == "review"
+#guard blocks (caseOf [{founder 0 100 40 with stockValue := 50, debt := 30, deductibleDebt := 20, avoidance := true}])
+  == some [(50,40,90)]
+
+def nominal (coreShares : Nat) := caseOf [founder 0 100 40,
+  {founder 1 5 2 with nominalForQualification := true}] [⟨0,0,coreShares,1⟩,⟨1,0,100-coreShares,1⟩]
+#guard (match form (nominal 80) with
+  | .ok (.mixed [p] [q]) => some (p.owner,p.aggregateStockBasis,q.owner,q.assetResults)
+  | _ => none) == some (0,40,1,[(1,3,5)])
+#guard judgment (nominal 79) == "taxable"
+
+-- A parent controls the buyer through an intermediate subsidiary. An unconnected
+-- cycle in the graph must not create another route.
+#guard ({sale304Facts with indirectOwnership := some [⟨4,8,stake304 50 0⟩,⟨8,5,stake304 0 50⟩]}).route == .subsidiary
+#guard ({sale304Facts with sellersInIssuer := stake304 0 0, indirectOwnership := some [⟨8,7,stake304 100 100⟩,⟨7,8,stake304 100 100⟩]}).route == .ordinary
+#guard (posting304 (stockSale304 {sale304Facts with acquiringAvailableEP := some 3000, issuingAvailableEP := some 2000, distributionStockBasis := some 5000})).map
+  (fun p => (p.returnedBasis,p.gainAboveBasis)) == some (some 15000,some 30000)
+
+def zeroLotOwner : Transferor := {
+  id := 0, stockValue := 100, lots := [asset 0 100 80, asset 1 0 50],
+  zeroValueFacts := some [⟨1,.conveyed,none⟩]}
+
+private def zeroSnapshot (p : Transferor) : Option (Nat × List (Nat × Nat × Nat)) := do
+  let [owner] ← postings (caseOf [p]) | none
+  return (owner.aggregateStockBasis, owner.lots.map (fun l => (l.lot,l.recognized,l.corporateBasis)))
+
+#guard zeroSnapshot zeroLotOwner == some (130,[(0,0,80),(1,0,20)])
+#guard zeroSnapshot {zeroLotOwner with reduceStock := true} == some (100,[(0,0,80),(1,0,50)])
+#guard zeroSnapshot {zeroLotOwner with lots := [asset 0 100 40, asset 1 0 50]} ==
+  some (90,[(0,0,40),(1,0,50)])
+
+def priorWriteoff : PriorLotLoss := ⟨20241231,50,50,none⟩
+def oldRight (title : ZeroValueTitle) : Transferor := {
+  zeroLotOwner with
+  lots := [asset 0 100 80, asset 1 0 0],
+  zeroValueFacts := some [⟨1,title,some priorWriteoff⟩]}
+#guard zeroSnapshot (oldRight .conveyed) == some (80,[(0,0,80),(1,0,0)])
+#guard zeroSnapshot (oldRight (.extinguished 20241231)) == some (80,[(0,0,80)])
+#guard judgment (caseOf [{(oldRight (.extinguished 20241231)) with lots := [asset 1 0 0], stockValue := 0}]) == "other"
+private def zeroIssue (p : Transferor) := match assessFormation (caseOf [p]) with
+  | .error r => r.code | _ => ""
+#guard zeroIssue {zeroLotOwner with zeroValueFacts := none} == "zeroValueTitle"
+#guard zeroIssue {zeroLotOwner with zeroValueFacts := some [⟨1,.conveyed,some priorWriteoff⟩]} == "priorLossBasis"
+#guard zeroIssue {zeroLotOwner with stockValue := 0, lots := [asset 1 0 50]} == "zeroExchangeEvidence"
+#guard zeroIssue (oldRight (.extinguished 20250631)) == "zeroValueDates"
+
+def zeroFounderControl (votes : Nat) := caseOf [founder 0 100 40,
+  {founder 1 0 50 with zeroValueFacts := some [⟨1,.conveyed,none⟩]}]
+  [⟨0,0,votes,1⟩,⟨1,0,1,1⟩,⟨2,0,99-votes,1⟩]
+
+#guard match assessFormation (zeroFounderControl 79) with
+  | .ok (.pendingZeroOwners [1] _ (.taxable _ [t]) (some (.qualified [q]))) =>
+    t.assetResults == [(0,60,100)] && q.aggregateStockBasis == 40
+  | _ => false
+def twoTracedZeroRights (otherClass : Nat) (elect : Bool) : Transferor :=
+  { founder 1 0 50 with
+    lots := [asset 1 0 50, asset 3 0 20]
+    reduceStock := elect
+    zeroValueFacts := some [⟨1,.exchangedForStock 1 1,none⟩,⟨3,.exchangedForStock otherClass 1,none⟩] }
+
+#guard match assessFormation (caseOf [founder 0 100 40, twoTracedZeroRights 2 false]
+    [⟨0,0,78,1⟩,⟨1,1,1,1⟩,⟨1,2,1,1⟩,⟨2,0,20,1⟩]) with
+  | .ok (.qualified [a,b]) => a.lots.map (·.recognized) == [0] &&
+      b.aggregateStockBasis == 70 && b.lots.map (·.corporateBasis) == [0,0] &&
+      b.zeroValueClassBasisReview.any (·.code == "zeroValueClassBasis")
+  | _ => false
+
+#guard match assessFormation (caseOf [twoTracedZeroRights 1 true] [⟨1,1,2,1⟩]) with
+  | .ok (.qualified [b]) => b.aggregateStockBasis == 0 &&
+      b.lots.map (·.corporateBasis) == [50,20] && b.stockClasses == [(1,2,0)]
+  | _ => false
+
+#guard match assessFormation (caseOf [twoTracedZeroRights 1 true] [⟨1,1,1,1⟩]) with
+  | .error r => r.code == "zeroValueStockTrace"
+  | _ => false
+
+#guard match assessFormation (caseOf [{twoTracedZeroRights 1 false with
+    zeroValueFacts := some [⟨1,.exchangedForStockAsPackage [1,3] [(1,1)],none⟩,⟨3,.conveyed,none⟩]}]
+    [⟨1,1,1,1⟩]) with
+  | .ok (.qualified [b]) => b.aggregateStockBasis == 70 && b.stockClasses == [(1,1,70)]
+  | _ => false
+
+def corporateDistributionZeroCompanion (post voteDistribution : Nat) : Option (List Int) := do
+  let x := zeroFounderControl post
+  let ds := if voteDistribution == 0 then [] else [⟨0,2,0,voteDistribution⟩]
+  let .pendingZeroOwners [1] _ low high ← (assessFormation {x with distributions := ds}).toOption | none
+  let gain := fun (r : FormationResult) => match r with
+    | .taxable _ [t] => t.assetResults.head?.map fun (_,g,_) => g
+    | .qualified [q] => q.lots.head?.map fun b => Int.ofNat b.recognized
+    | _ => none
+  (low :: high.toList).mapM gain
+
+#guard corporateDistributionZeroCompanion 77 0 == some [60]
+#guard corporateDistributionZeroCompanion 77 2 == some [60,0]
+#guard corporateDistributionZeroCompanion 78 2 == some [0]
+
+/-- Additional shares issued to owner 2 count only in the ordinary view.
+The two positive-value corporations have 78 shares between them. -/
+def zeroOwner355Cases (later : Nat) : Option (List (Bool × Bool)) := do
+  let table := fun n => [⟨0,0,40,1⟩,⟨1,0,2,1⟩,⟨2,0,1+n,1⟩,⟨3,0,38,1⟩,⟨4,0,19,1⟩]
+  let zero := fun id => {founder id 0 50 with zeroValueFacts := some [⟨id,.conveyed,none⟩]}
+  let x := caseOf [founder 0 40 10,zero 1,zero 2,founder 3 38 18] (table later)
+  let .pendingZeroControlViews _ _ _ _ _ rows ← (assessFormation {x with
+    distributor355 := some 0, qualified355ControlTable := some (table 0),
+    ordinary355ControlTable := some (table later)}).toOption | none
+  return rows.map fun (ordinary,special,_,_) => (ordinary,special)
+
+#guard zeroOwner355Cases 0 == some [(false,false),(true,true)]
+#guard zeroOwner355Cases 10 == some [(false,false),(false,true),(true,false),(true,true)]
+
+def zeroWithCashSeller : Exchange :=
+  let x := zeroFounderControl 79
+  {x with parties := x.parties ++ [{founder 2 20 8 with stockValue := 0,cash := 20}]}
+#guard match assessFormation zeroWithCashSeller with
+  | .ok (.pendingZeroOwners [1] _ (.taxable _ [_,s]) (some (.mixed [q] [t]))) =>
+    s.assetResults == [(2,12,20)] && t.assetResults == s.assetResults && q.aggregateStockBasis == 40
+  | _ => false
+#guard match assessFormation (zeroFounderControl 80) with
+  | .ok (.pendingZeroOwners [1] _ (.qualified [q]) none) => q.aggregateStockBasis == 40
+  | _ => false
+#guard match assessFormation (zeroFounderControl 78) with
+  | .ok (.pendingZeroOwners [1] _ (.taxable _ [t]) none) => t.assetResults == [(0,60,100)]
+  | _ => false
+
+def debtCreditor : Transferor := {
+  id := 1, stockValue := 0, lots := [], nonsecurityClaim := 16, accruedInterest := 5,
+  issuerDebtFacts := some {
+    adjustedIssuePrice := some 20, creditorBasis := some 19
+    interestPreviouslyIncluded := some 2, excludedCancellation := some 1}}
+def debtAt (n : Nat) := caseOf [founder 0 100 40,debtCreditor] [⟨0,0,n,1⟩,⟨1,0,100-n,1⟩]
+def debtExpected : IssuerDebtPosting := ⟨16,5,some (-3),some 3,some 4,some 3,none,none,none⟩
+#guard match form (debtAt 79) with
+  | .ok (.taxable _ [p,c]) => p.assetResults == [(0,60,100)] && c.stockCost == 21 && c.issuerDebt == some debtExpected
+  | _ => false
+#guard match form (debtAt 80) with
+  | .ok (.qualified [p,c]) => p.aggregateStockBasis == 40 && c.issuerDebt == some debtExpected
+  | _ => false
+
+def premiumExchange := {(fatherDebt (some 5700)) with founderTransfers := [{
+  payer := 0, recipient := 1, shares := 60, purpose := .debtPayment,
+  principalDischarged := some 5900, creditorBasis := some 5700, repurchase := some ⟨5800,some 100⟩}]}
+#guard match postings premiumExchange with
+  | some (p :: _) => p.outgoingFounderTransfers.any fun e =>
+    e.repurchasePremium == 200 && e.currentlyDeductiblePremium == some 100 &&
+    e.creditorRealizedGain == some 300 && e.payerRealizedGain == 3000
+  | _ => false
+
+def jointRelatedExchange (owned debt : Nat) (acquisitionDebt : Bool) : Exchange := {
+  date := 20250630
+  holdings := [⟨0,0,owned,1⟩,⟨1,0,100-owned,1⟩]
+  parties := [{
+    id := 0, stockValue := 150-debt, debt, debtAllocation := [(0,debt),(1,0)]
+    lots := [⟨0,.security 8 0,50,30,true,20200101⟩,asset 1 100 40]}]
+  relatedAcquisition := some {
+    owner := 0, lot := 0, issuer := 8, acquirer := 9
+    issuerInAcquirer := stake304 0 0, sellersInIssuer := stake304 60 60, sellersInAcquirer := stake304 owned owned
+    debts := if debt == 0 then [] else [⟨debt,acquisitionDebt,false,false⟩]}}
+#guard blocks (jointRelatedExchange 80 0 false) == some [(0,30,30),(0,40,40)]
+#guard judgment (jointRelatedExchange 79 0 false) == "taxable"
+#guard blocks (jointRelatedExchange 80 20 true) == some [(0,10,30),(0,40,40)]
+private def jointDebtPriority (n : Nat) (acquisitionDebt : Bool) :=
+  match assessFormation (jointRelatedExchange n 20 acquisitionDebt) with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption p) (.undeterminedLeg r)) =>
+    some (p.priority.redemptionProperty, p.priority.acquisitionDebtOutside304, r.code)
+  | _ => none
+#guard jointDebtPriority 79 true == some (20,0,"combinedRelatedAcquisition")
+#guard jointDebtPriority 80 false == some (20,0,"combinedRelatedAcquisition")
+
+def ratableCash304 : Exchange := {
+  date := 20250630, holdings := [⟨0,0,80,1⟩,⟨2,0,20,1⟩]
+  parties := [{id := 0, stockValue := 120, cash := 30, issuedClasses := [⟨0,80,120⟩]
+               lots := [⟨0,.security 4 0,50,10,true,20200101⟩, asset 1 100 95]}]
+  relatedAcquisition := some {sale304Facts with
+    ratableCashExchange := true, individualSeller := some true
+    sellersInIssuer := stake304 100 100, sellersInAcquirer := stake304 80 80
+    redemption := some ⟨⟨100,100⟩,⟨80,100⟩,⟨100,100⟩,⟨80,100⟩,true,false,some false,none,none⟩}}
+#guard match form ratableCash304 with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption p) (.qualified [q])) =>
+    p.acquiringDividend == some 10 && q.lots.map (·.recognized) == [0,5] &&
+    q.lots.map (·.corporateBasis) == [10,100] && q.stockClasses == [(0,80,90)]
+  | _ => false
+
+private def pendingJointCorporate304 (votes : Nat) (sellerType : Option Bool) (ep : Option Nat) :
+    Exchange := {ratableCash304 with
+  holdings := [⟨0,0,votes,1⟩,⟨2,0,100-votes,1⟩]
+  parties := ratableCash304.parties.map fun p => {p with issuedClasses := [⟨0,votes,120⟩]}
+  relatedAcquisition := ratableCash304.relatedAcquisition.map fun a => {a with
+    individualSeller := sellerType, acquiringAvailableEP := ep, issuingAvailableEP := some 0}}
+
+#guard ([(some false,some 10),(none,none),(some false,some 0)] :
+    List (Option Bool × Option Nat)).all fun (seller,ep) =>
+  match assessExact {pendingJointCorporate304 80 seller ep with auditSection351 := some true} with
+  | .ok ⟨1,.stockPurchaseWithFormation (.relatedRedemption r)
+      (.pendingRedemptionBasis [q] 0 80 90 issue []),_⟩ =>
+    r.acquiringDividend == ep && r.beforeRedemptionBasis == some 90 &&
+    r.returnedBasis == (if ep == some 10 then some 0 else none) &&
+    issue.code == "jointRedemptionBasis304" && q.exchangeGain.any (·.section351b == 5) &&
+    q.section351Trace.any (fun t => t.cash == 20 && t.control.passes) && q.lots.map (·.corporateBasis) == [10,100]
+  | _ => false
+
+#guard match assessExact (pendingJointCorporate304 79 (some false) (some 10)) with
+  | .ok ⟨1,.stockPurchaseWithFormation (.relatedRedemption r)
+      (.pendingJointRedemption 0 [(1,5,100)] issue),_⟩ =>
+    r.acquiringDividend == some 10 && r.acquiredLotBasis.isNone &&
+    issue.code == "jointRedemptionBasis304"
+  | _ => false
+
+/-- The related-stock seller holds one common block. Only the other founder
+receives nonqualified preferred. Its taxable posting survives the redemption. -/
+def mixedRatable304 : Exchange := {ratableCash304 with
+  relatedAcquisition := ratableCash304.relatedAcquisition.map fun (a : RelatedAcquisition) => {a with sellersInAcquirer := stake304 80 75}
+  holdings := ratableCash304.holdings ++ [⟨1,1,10,0⟩]
+  parties := ratableCash304.parties ++ [{(founder 1 10 4) with lots := [asset 2 10 4], stockValue := 0, nonqualifiedPreferred := 10}]}
+
+#guard match assessFormation mixedRatable304 with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.mixed [seller] [other])) =>
+    r.acquiringDividend == some 10 && seller.aggregateStockBasis == 90 &&
+    other.assetResults == [(2,6,10)]
+  | _ => false
+
+-- Same aggregate basis, two redeemed blocks of equal value. One has zero basis.
+def twoRedemptionBlocks : Exchange := {ratableCash304 with
+  relatedAcquisition := ratableCash304.relatedAcquisition.map fun (a : RelatedAcquisition) => {a with
+    acquiringAvailableEP := some 2, issuingAvailableEP := some 3
+    redemptionSchedule := some (.identified [⟨7,5,0,5⟩,⟨8,5,5,5⟩,⟨9,120,85,0⟩])}}
+#guard match assessExact twoRedemptionBlocks with
+  | .ok ⟨d,.stockPurchaseWithFormation (.relatedRedemption p) (.qualified [q]),_⟩ =>
+    d == 2 && p.returnedBasis == some 5 && p.gainAboveBasis == some 5 &&
+      q.aggregateStockBasis == 175 && q.lots.map (·.corporateBasis) == [20,200]
+  | _ => false
+
+def courtPayment (n b : Nat) : CourtPayment := {
+  claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := n,
+  assets := [⟨0,n,b⟩], claim := some ⟨n+10,n+5,false,true,none,some true⟩}
+def courtExchange (n b : Nat) := {
+  caseOf [{founder 0 100 40 with issuedClasses := [⟨0,100,100⟩]},founder 1 20 15]
+    [⟨0,0,100-n,1⟩,⟨1,0,20,1⟩,⟨2,0,n,1⟩] with
+  bankruptcyStockForDebt := true, courtPayments := some [courtPayment n b]}
+/-- A transitory underwriter introduces a $20 cash subscriber in the retained
+court exchange. One share transferred to the creditor moves control below 80%. -/
+def courtTransitorySubscriberBoundary : Bool := Id.run do
+  let transaction := fun paid =>
+    let base := courtExchange paid 10
+    {base with
+      parties := base.parties.take 1
+      cashUnderwritings := [⟨1,9,8,20,0,20,false,true,none⟩]}
+  let .ok (.courtPlan (some false) [first] (.qualified [debtor,buyer])) :=
+    assessFormation (transaction 24) | return false
+  let .ok (.courtPlan (some false) [second] (.taxable _ [taxed,cash])) :=
+    assessFormation (transaction 25) | return false
+  return first.assets.map (·.recognized) == [some 14] &&
+    second.assets.map (·.recognized) == [some 15] &&
+    debtor.aggregateStockBasis == 30 && buyer.aggregateStockBasis == 20 &&
+    taxed.assetResults == [(0,45,75)] && cash.assetResults == [(8,0,20)]
+#guard courtTransitorySubscriberBoundary
+
+-- 96/120 shares belong to the two remaining property transferors.
+#guard match form (courtExchange 24 10) with
+  | .ok (.courtPlan (some false) [c] (.qualified [a,b])) =>
+    c.stockValue == 24 && c.assets.map (·.recognized) == [some 14] &&
+    c.creditorRecognized == some (-5) && c.creditorStockBasis == some 24 &&
+    c.grossDischarge == some 10 && c.taxableDischarge == some 0 &&
+    a.aggregateStockBasis == 30 && b.aggregateStockBasis == 15
+  | _ => false
+#guard match form (courtExchange 25 10) with
+  | .ok (.courtPlan (some false) [c] (.taxable _ [a,b])) =>
+    c.assets.map (·.corporateBasis) == [some 25] && a.assetResults == [(0,45,75)] &&
+    b.assetResults == [(1,5,20)]
+  | _ => false
+
+/-- A new outsider vote dilutes the property contributors from 96/120 to
+96/121. Only the distributing debtor is entitled to ignore that issue. -/
+def court355MixedAmounts : Bool := Id.run do
+  let base := courtExchange 24 10
+  let ordinary := base.holdings ++ [⟨3,0,1,1⟩]
+  let facts := {base with
+    holdings := ordinary, distributor355 := some 0
+    qualified355ControlTable := some base.holdings, ordinary355ControlTable := some ordinary}
+  let .ok (.courtPlan (some false) [payment] (.mixed [debtor] [founder])) := assessFormation facts
+    | return false
+  return payment.assets.map (·.recognized) == [some 14] &&
+    debtor.owner == 0 && debtor.lots.map (·.recognized) == [0] &&
+    debtor.aggregateStockBasis == 30 && founder.owner == 1 && founder.assetResults == [(1,5,20)]
+
+#guard court355MixedAmounts
+
+/-- A founder's unresolved loss on the ordinary view leaves the distributor's
+retained exchange and the cost of the founder's machine determined. -/
+def court355SeparateLoss : Bool := Id.run do
+  let base := courtExchange 24 10
+  let ordinary := base.holdings ++ [⟨3,0,1,1⟩]
+  let facts := {base with
+    holdings := ordinary, distributor355 := some 0
+    qualified355ControlTable := some base.holdings, ordinary355ControlTable := some ordinary
+    parties := base.parties.map fun p =>
+      if p.id == 1 then {p with lots := [asset 1 20 30], allowableLossLots := []} else p}
+  let .ok (.courtPlan (some false) [payment] (.mixed [debtor] [founder])) := assessFormation facts
+    | return false
+  let [loss] := founder.assetLossReviews | return false
+  return payment.assets.map (·.recognized) == [some 14] &&
+    debtor.owner == 0 && debtor.lots.map (·.recognized) == [0] &&
+    debtor.aggregateStockBasis == 30 && founder.owner == 1 && founder.assetResults.isEmpty &&
+    loss.lot == 1 && loss.realized == -10 && loss.corporateBasis == 20 &&
+    loss.lossReview.code == "allowableLoss"
+
+#guard court355SeparateLoss
+
+def courtRetainedNote (paid : Nat) : Exchange :=
+  let note : FinancedLot := ⟨3,20,0,0,0,0,.eligible,[⟨20270630,20,2⟩],none⟩
+  let debtor := {founder 0 paid 8 with
+    lots := [asset 0 paid 8,asset 3 100 40],
+    stockValue := 80+paid, issuedClasses := [⟨0,80+paid,80+paid⟩], otherBoot := 20,
+    purchaseNote := some ⟨20270630,true,[FinancedLot.unfinanced 0,note],none⟩}
+  {caseOf [debtor] [⟨0,0,80,1⟩,⟨2,0,paid,1⟩] with
+   bankruptcyStockForDebt := true, courtPayments := some [courtPayment paid 8], courtRetainedConsideration := some [0]}
+#guard match assessFormation (courtRetainedNote 21) with
+  | .ok (.courtPlan (some false) [c] (.taxable _ [r])) =>
+    c.assets.map (·.recognized) == [some 13] && r.installment.map (·.lot) == [3] &&
+    r.installment.any (fun n => n.closingGain == 48 && n.years.map (·.gain) == [48,12])
+  | _ => false
+
+def fullCourt (g : Bool) : Exchange := {
+  date := 20250630, parties := [{founder 0 100 40 with issuedClasses := [⟨0,100,100⟩]}],
+  holdings := [⟨2,0,100,1⟩], bankruptcyStockForDebt := true, bankruptcyStockUsed := some 100,
+  reorganizationPlan := g, courtG := if g then some ⟨true,true,true,true,none⟩ else none,
+  courtPayments := some [{courtPayment 100 40 with claim := some ⟨110,90,true,true,none,none⟩}]}
+#guard match form (fullCourt true) with
+  | .ok (.courtPlan (some true) [c] _) => c.assets.map (·.recognized) == [some 0] &&
+    c.assets.map (·.corporateBasis) == [some 40] && c.creditorRealized == some 10 &&
+    c.creditorRecognized == some 0 && c.creditorStockBasis == some 90
+  | _ => false
+#guard match form (fullCourt false) with
+  | .ok (.courtPlan (some false) [c] _) => c.assets.map (·.recognized) == [some 60] &&
+    c.assets.map (·.corporateBasis) == [some 100] && c.creditorRecognized == some 10 &&
+    c.creditorStockBasis == some 100
+  | _ => false
+
+def courtWarrantExchange (g : Bool) : Exchange :=
+  let debtor := {founder 0 100 40 with
+    stockValue := 80, issuedClasses := [⟨0,80,80⟩], issuerPurchaseRights := some ⟨0,20⟩}
+  let pay := {courtPayment 80 32 with
+    commonWarrantAssets := some [⟨0,20,8⟩], claim := some ⟨110,60,true,true,none,none⟩}
+  {fullCourt g with
+    parties := [debtor], holdings := [⟨2,0,80,1⟩], bankruptcyStockUsed := some 80, courtPayments := some [pay]}
+
+def courtWarrantOutcome : Bool :=
+  match assessFormation (courtWarrantExchange true), assessFormation (courtWarrantExchange false) with
+  | .ok (.courtPlan (some true) [g] _), .ok (.courtPlan (some false) [c] (.taxable _ [r])) =>
+    g.creditorRecognized == some 0 && g.creditorStockBasis == some 48 &&
+    g.creditorWarrantBasis == some 12 && g.grossDischarge == some 10 &&
+    c.creditorRecognized == some 40 && c.assets.map (·.recognized) == [some 48] &&
+    r.assetResults == [(0,12,20)]
+  | _,_ => false
+
+#guard courtWarrantOutcome
+
+def metalTransfer (v : Nat) (active : Option Bool) : Exchange := {
+  caseOf [{founder 0 v 20 with lots := [{asset 0 v 20 with exposure := .preciousMetal 79 active}]},
+          founder 1 (100-v) 10] [⟨0,0,v,1⟩,⟨1,0,100-v,1⟩] with
+  investment := {laterDiversification := true}}
+/-- The father transfers investment metal under a fixed-amount contract. The other
+transferor contributes operating property after the statutory cutoff. -/
+def protectedMetal : Exchange := Id.run do
+  let x := metalTransfer 81 (some false)
+  let c : InvestmentContract := ⟨19970608,true,true,true,true⟩
+  return {x with parties := x.parties.map fun p => if p.id == 0 then {p with investmentContract := some c} else p}
+#guard match assessFormation protectedMetal with
+  | .ok (.mixed [deferred] [sold]) => deferred.owner == 0 && deferred.aggregateStockBasis == 20 &&
+    sold.owner == 1 && sold.assetResults == [(1,9,19)]
+  | _ => false
+/-- One share and $6 cash buy $81 of covered metal and $19 of uncovered
+equipment. The contract assigns $2 of the cash to the metal. -/
+def mixedContractBlock : Exchange := {
+  date := 20250630, holdings := [⟨0,0,1,1⟩],
+  parties := [{
+    id := 0, stockValue := 94, cash := 6, issuedClasses := [⟨0,1,94⟩],
+    lots := [⟨0,.preciousMetal 79 (some false),81,20,true,20200101⟩,asset 1 19 10],
+    investmentContract := some ⟨19970608,true,true,true,true⟩, investmentContractLots := some [0],
+    investmentContractPrice := some {cash := some 2}}],
+  investment := {laterDiversification := true}}
+#guard match assessFormation mixedContractBlock with
+  | .ok (.mixed [q] [t]) => q.owner == t.owner && q.lots.map (·.recognized) == [2] &&
+    q.contractStockBlocks == [⟨0,79,94,79,20⟩] && t.contractStockBlocks == [⟨0,15,94,15,15⟩] &&
+    t.assetResults == [(1,9,19)]
+  | _ => false
+
+/-- Same $99 of stock and $1 warrant in both transfers. The contract
+assigns the warrant to one of the two specifically identified parcels. -/
+def contractWarrantResult (covered : Nat) : Option (Nat × Nat × Nat × Nat × Nat) := do
+  let x := {mixedContractBlock with parties := mixedContractBlock.parties.map fun p => {p with
+    stockValue := 99, cash := 0, issuedClasses := [⟨0,1,99⟩], issuerPurchaseRights := some ⟨0,1⟩,
+    investmentContractPrice := some {coveredRights := some ⟨0,covered⟩}}}
+  let .mixed [q] [t] ← (assessFormation x).toOption | none
+  let [lot] := q.lots | none
+  return (lot.recognized,lot.corporateBasis,q.bootPropertyBasis,← t.bootPropertyBasis,t.stockCost)
+#guard contractWarrantResult 1 == some (1,21,1,0,19)
+#guard contractWarrantResult 0 == some (0,20,0,1,18)
+
+/-- The indexed preference costs $1 and either comes from the old written
+agreement or from the independent equipment purchase. Report its qualified
+stock value on the metal exchange in the evaluator's exact monetary unit. -/
+def contractPreferredValue (old : Bool) : Option Nat := do
+  let n := if old then 1 else 0
+  let issue : PreferredIssue := {
+    stockClass := 1, shares := 1, value := 1,
+    limitedPreferred := true, noMeaningfulGrowth := true, indexedRate := true,
+    acquiredOrRelinquishedIssuerTradable := false, plannedTradability := false,
+    rights := [], bindingContractShares := some n}
+  let x := {mixedContractBlock with
+    holdings := [⟨0,0,99,1⟩,⟨0,1,1,0⟩],
+    parties := mixedContractBlock.parties.map fun p => {p with
+      stockValue := 99, cash := 0, issuedClasses := [⟨0,99,99⟩], preferredIssues := [issue],
+      investmentContractPrice := some {classShares := some ([(0,81-n)] ++ (if old then [(1,1)] else []))}}}
+  let r ← (assessExact x).toOption
+  let .mixed [q] [_] := r.result | none
+  return ((q.contractStockBlocks.find? (·.stockClass == 1)).elim 0 (·.value))/r.denominator
+
+#guard contractPreferredValue false == some 0
+#guard contractPreferredValue true == some 1
+
+#guard judgment (metalTransfer 80 (some false)) == "qualified"
+#guard judgment (metalTransfer 81 (some false)) == "taxable"
+#guard judgment (metalTransfer 81 (some true)) == "qualified"
+#guard judgment (metalTransfer 80 none) == "qualified"
+#guard judgment (metalTransfer 81 none) == "review"
+
+def poolPortfolio (owner : Nat) := (⟨owner,.interest owner 0 .ric,100⟩ : Position)
+def fundProfile (i : Nat) : PortfolioProfile := {
+  exposure := (poolPortfolio i).exposure, referenceValue := 100,
+  parts := (List.range 10).map fun j => ⟨.issuer (i*10+j),10⟩}
+def investmentPools := [poolPortfolio 0,poolPortfolio 1]
+#guard testInvestment investmentPools == none
+#guard testInvestment investmentPools {portfolioProfiles := some [fundProfile 0,fundProfile 1]} == some false
+#guard testInvestment investmentPools {
+    portfolioProfiles := some [fundProfile 0,fundProfile 1], issuerGroups := some [(0,7),(1,7)]} == some true
+#guard testInvestment [stock 0 0 0 100,poolPortfolio 1] == some true
+
+def subBalance : EntityAssets := ⟨2,[⟨.operating 0,100⟩]⟩
+def subStake (votes : Nat) : SubsidiaryStake := ⟨1,2,⟨votes,100⟩,⟨40,100⟩,⟨40,100⟩⟩
+def subsidiaryTest (votes : Nat) : Exchange := {
+  caseOf [{founder 0 82 35 with lots := [⟨0,.security 2 0,82,35,true,20200101⟩]},
+          founder 1 18 10] [⟨0,0,82,1⟩,⟨1,0,18,1⟩] with
+  investment := {subsidiaryStructure := some ⟨1,[subBalance],[subStake votes]⟩}}
+#guard judgment (subsidiaryTest 49) == "taxable"
+#guard judgment (subsidiaryTest 50) == "qualified"
+
+-- Explicit corporate shares enter §304. A note from the same issuer cannot.
+private def saleInstrument (k : InstrumentKind) := Id.run do
+  let x := stockSale304 sale304Facts
+  return {x with parties := x.parties.map fun p =>
+    {p with lots := p.lots.map fun l => {l with exposure := .instrument k 4 0 .investment}} : Exchange}
+#guard judgment (saleInstrument .corporateStock) == "relatedRedemption"
+#guard (match assessFormation (saleInstrument .debt) with | .error r => r.code | _ => "") == "relatedIssuer"
+
+def businessExpense : AssumedExpense := {
+  id := 4, price := 20, expense := 20, previouslyDeducted := 0, sellerPrice := .closing,
+  sellerMethod := .accrual (.dated 20250101) .afterReport,
+  buyerMethod := .accrualPaymentLiability (.dated 20250101), payment := .dated 20250930,
+  expresslyAssumed := true, businessExpense := true}
+
+def expenseExchange (shares : Nat) : Exchange := {
+  date := 20250630, parties := [{
+    id := 0, stockValue := 80, deductibleDebt := 20,
+    lots := [⟨0,.operating 0,100,40,true,20200101⟩],
+    expenseSchedule := some ⟨20251231,true,false,.relativeValues,[businessExpense]⟩}],
+  holdings := [⟨0,0,shares,1⟩,⟨1,0,100-shares,1⟩]}
+
+#guard match form (expenseExchange 79) with
+  | .ok (.taxable _ [p]) =>
+    p.assetResults == [(0,60,80)] &&
+    (p.expenseAssets.bind (·.head?)).map (·.throughReport.corporateBasis) == some ⟨100,100⟩ &&
+    (p.expensePostings.bind (·.head?)).map (·.closing.sellerDeduction) == some ⟨20,20⟩
+  | _ => false
+#guard match form (expenseExchange 80) with
+  | .ok (.qualified [p]) => p.lots.map (fun l => (l.recognized,l.corporateBasis)) == [(0,40)]
+  | _ => false
+
+def mortgageSale : Exchange := {
+  date := 20250630
+  parties := [{
+    id := 0, stockValue := 0, otherBoot := 3000, debt := 6000,
+    lots := [⟨0,.operating 0,9000,4400,true,20200101⟩],
+    purchaseNote := some ⟨20280630,false,[⟨0,3000,6000,0,600,0,.eligible,[⟨20260630,1000,240⟩],none⟩],none⟩}]
+  holdings := [⟨1,0,100,1⟩]}
+
+#guard match assessFormation mortgageSale with
+  | .ok (.taxable _ [p]) => p.assetResults == [(0,1000,9000)] &&
+    (p.installment.head?.map (fun r => (r.contractPrice,r.years.map (·.gain)))) == some (4000,[1000,1000])
+  | _ => false
+
+def domesticAndInboundNote : Exchange :=
+  let x := smithNote
+  let imported := founder 1 25 35
+  {x with
+    parties := x.parties ++ [imported]
+    holdings := [⟨0,0,80,1⟩, ⟨1,0,20,1⟩]
+    international := some {
+      foreignAcquirer := false, additionalRegime := false
+      owners := [⟨0,true,[⟨0,true,true,.noOutboundTransfer,none,none⟩],false⟩,
+                 ⟨1,false,[⟨1,false,true,.noOutboundTransfer,none,none⟩],false⟩]}}
+#guard match assessFormation domesticAndInboundNote with
+  | .ok (.qualified [d,f]) => d.installment.any (fun n => n.closingGain == 4000) &&
+      d.lots.map (·.corporateBasis) == [8000] && f.lots.map (·.corporateBasis) == [25] &&
+      f.aggregateStockBasis == 35
+  | _ => false
+
+/-- Reg. §1.362-3(f), Example 6(iii)–(iv), one parcel throughout. -/
+def exemptParcel (elect : Bool) : Exchange :=
+  let parcel : InternationalLot := {
+    lot := 0, subjectBefore := false, subjectAfter := true, rule := .noOutboundTransfer,
+    debtFinancedBefore := some ⟨40,200,200,true⟩}
+  {date := 20251231
+   parties := [{(founder 0 150 200) with reduceStock := elect}]
+   holdings := [⟨0,0,150,1⟩]
+   international := some {
+     foreignAcquirer := false, additionalRegime := false
+     owners := [⟨0,true,[parcel],false⟩]}}
+
+#guard [false,true].all fun elect => match assessFormation (exemptParcel elect) with
+  | .ok (.qualified [q]) => q.lots.map (·.corporateBasis) == [if elect then 160 else 150] &&
+    q.aggregateStockBasis == (if elect then 190 else 200) && q.lossDuplicationLots == [0] &&
+    q.internationalLots.map (·.importationAmounts) == [⟨160,160,120⟩]
+  | _ => false
+
+def importedExchange : Exchange := {
+  date := 20250630
+  parties := [{
+    id := 0, lots := [⟨0,.operating 0,150,40,true,20200101⟩,⟨1,.operating 1,30,120,true,20200101⟩],
+    stockValue := 180, reduceStock := true},
+    {id := 1, lots := [⟨2,.operating 2,20,140,true,20200101⟩], stockValue := 20}]
+  holdings := [⟨0,0,90,1⟩,⟨1,0,10,1⟩]
+  international := some {
+    foreignAcquirer := false, additionalRegime := false
+    owners := [⟨0,false,[⟨0,false,true,.noOutboundTransfer,none,none⟩,⟨1,true,true,.noOutboundTransfer,none,none⟩],false⟩,
+               ⟨1,false,[⟨2,false,true,.noOutboundTransfer,none,none⟩],false⟩]}}
+
+#guard match assessFormation importedExchange with
+  | .ok (.qualified [a,b]) => a.aggregateStockBasis == 70 && b.aggregateStockBasis == 140 &&
+    a.lots.map (·.corporateBasis) == [150,120] && b.lots.map (·.corporateBasis) == [20]
+  | _ => false
+
+-- Treasury Reg. §1.362-4(h), Example 3. Y's shareholders take
+-- exchanged bases in X. Y's $40 inside loss survives the merger.
+def mergerWithContributor : Exchange := {
+  date := 20250630, parties := [founder 0 130 120, founder 1 210 250],
+  holdings := [⟨0,0,130,1⟩,⟨2,0,210,1⟩], reorganizationPlan := true,
+  assetPlan := some {
+    target := 1, acquirer := 3, stockClass := 0, statutoryMerger := some true, commonRequirements := some true,
+    shareholders := [⟨2,210,0,[],[],[⟨5,210,150,none⟩],some false,none⟩]}}
+
+#guard match assessFormation mergerWithContributor with
+  | .ok (.directReorganization r (some (.qualified [a]))) =>
+    r.acquiredAssets == [⟨1,250⟩] && (r.shareholders.flatMap (·.blocks)).map (·.replacementBasis) == [150] &&
+    a.aggregateStockBasis == 120 && a.lots.map (·.corporateBasis) == [120]
+  | _ => false
+
+/-- Treasury Reg. §15a.453-1(c)(3)(ii), Example 2, in thousands. -/
+def lowFirstHarvest : Earnout := {
+  lot := 0, rightValue := some 6000, qualifyingDebt := 0, sellingCosts := 0, recapture := 0,
+  terms := .fixedTerm 2025 [1,1,1,1,1], ended := false,
+  years := [⟨2025,900,0,none⟩,⟨2026,1500,0,none⟩]}
+
+#guard match postEarnout lowFirstHarvest 2025 6000 5000 with
+  | .ok p => p.years.map (·.basisRecovered) == [900,1100] && p.years.map (·.gain) == [0,400]
+  | _ => false
+
+def noteRedemption : Exchange :=
+  let x := stockSale304 sale304Facts
+  let terms : FinancedLot := ⟨0,30000,0,0,0,0,.eligible,[⟨20270630,30000,1500⟩],none⟩
+  {x with parties := x.parties.map fun p =>
+    {p with cash := 20000, otherBoot := 30000, purchaseNote := some ⟨20270630,false,[terms],none⟩}}
+
+#guard match assessFormation noteRedemption with
+  | .ok (.relatedRedemption r) => r.acquiringDividend == some 35000 &&
+    r.redemptionNote.any (fun n => n.issueNoteBasis == 30000 && n.years.map (·.gain) == [0,0])
+  | _ => false
+
+def courtWithProperty : Exchange :=
+  let x := fullCourt true
+  let p : Transferor := {founder 0 120 40 with
+    stockValue := 100, otherBoot := 20, issuedClasses := [⟨0,100,100⟩], distributedAssets := some [⟨51,20,8⟩]}
+  let c : CourtPayment := {courtPayment 100 40 with
+    assets := [⟨0,120,40⟩], propertyLots := some [51], claim := some ⟨130,110,true,true,none,none⟩}
+  {x with parties := [p], courtPayments := some [c]}
+
+#guard match assessFormation courtWithProperty with
+  | .ok (.courtPlan (some true) [c] _) =>
+    c.stockValue == 100 && c.creditorStockBasis == some 100 && c.creditorRecognized == some 10 &&
+    c.creditorProperty.map (·.corporateRealized) == [12]
+  | _ => false
+
+def directCompanionOrdinaryBoot (outsidePlan : Option Bool) : Exchange :=
+  let subscriber := {founder 0 100 40 with
+    stockValue := 80
+    otherBoot := 20
+    issuedClasses := [⟨0,8,80⟩]
+    distributedAssets := some [⟨32,20,6⟩]}
+  let target := {founder 1 210 100 with issuedClasses := [⟨0,21,210⟩]}
+  let holder : MergerShareholder := {
+    owner := 2, sharesReceived := 21, cash := 0, acquirerLots := [],
+    targetProperty := [], blocks := [⟨1,210,150,none⟩]}
+  let x := caseOf [subscriber,target] [⟨0,0,59,1⟩,⟨2,0,21,1⟩,⟨8,0,20,1⟩]
+  let plan : DirectAssetPlan := {
+    target := 1
+    acquirer := 9
+    stockClass := 0
+    statutoryMerger := some true
+    commonRequirements := some true
+    shareholders := [holder]
+    companionBootOutsidePlan := outsidePlan.map fun flag => [(0,flag)]
+  }
+  {x with reorganizationPlan := true, assetPlan := some plan}
+
+#guard match assessFormation (directCompanionOrdinaryBoot none),
+    assessFormation (directCompanionOrdinaryBoot (some true)) with
+  | .ok (.directReorganization _ (some (.qualified [pending]))),
+    .ok (.directReorganization _ (some (.qualified [known]))) =>
+    pending.corporateBootGain == none && known.corporateBootGain == some 14 &&
+      pending.lots == known.lots && pending.lots.map (·.recognized) == [20] &&
+      pending.lots.map (·.corporateBasis) == [60] && pending.aggregateStockBasis == 40
+  | _, _ => false
+
+/-- The nonsecurity creditor receives $40 of shares and $8 of separate debtor
+collateral. Distributing the other $60 of stock to an old shareholder supplies
+the qualifying exchange for the G reorganization. -/
+def creditorAndEquityG : Exchange :=
+  let x := fullCourt true
+  let payment := {courtPayment 40 16 with
+    claim := some ⟨58,30,false,true,none,none⟩, debtorCollateral := some [⟨⟨81,8,2⟩,none⟩]}
+  let h : MergerShareholder := {
+    owner := 4, sharesReceived := 60, cash := 0,
+    acquirerLots := [], targetProperty := [], blocks := [⟨3,60,20,none⟩]}
+  {x with bankruptcyStockUsed := some 40, courtPayments := some [payment], holdings := [⟨2,0,40,1⟩,⟨4,0,60,1⟩],
+          assetPlan := some {target := 0, acquirer := 9, stockClass := 0,
+                             statutoryMerger := none, commonRequirements := none, shareholders := [h]}}
+
+#guard match assessFormation creditorAndEquityG with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m none)) =>
+    c.creditorRecognized == some 18 && c.grossDischarge == some 10 &&
+    c.debtorCollateral.map (·.debtorRecognized) == [some 6] && m.reorganizationType == "G" &&
+    m.acquiredAssets.map (·.basis) == [24] && m.shareholders.map (·.recognized) == [some 0]
+  | _ => false
+
+def courtSuccessorYear : Exchange :=
+  {creditorAndEquityG with courtTaxYears := some [{
+    debtor := 0, attributes := [], electedBasisFirst := 0, eligibleDepreciableBasis := 0,
+    additionalDischarges := [], ordinaryBasisRegister := some {
+      adjustedBasisAndMoneyAfterDischarge := 100, liabilitiesAfterDischarge := 0, property := [],
+      passiveLoss := 0, passiveCredit := 0, foreignCredits := []},
+    successorRegister := some ⟨9,[⟨0,.otherBusinessOrInvestment,none,-4,none⟩]⟩}]}
+
+#guard match assessFormation courtSuccessorYear with
+  | .ok (.courtAttributeReductions _ [y] []) =>
+    y.successorBases == [⟨0,9,40,-4,0,36,some 26⟩]
+  | _ => false
+
+def cashSalesBeforeCourt : Exchange :=
+  let x := pairedStockSale
+  let p := {founder 3 500000 50000 with issuedClasses := [⟨0,500,500000⟩]}
+  let claim := {courtPayment 20 10 with
+    debtor := 3, creditor := 0, assets := [⟨3,20000,10000⟩],
+    claim := some ⟨23000,15000,false,true,none,none⟩}
+  {x with
+    parties := x.parties ++ [p], holdings := [⟨0,0,69,1⟩,⟨1,0,1,1⟩,⟨2,0,50,1⟩,⟨3,0,480,1⟩],
+    bankruptcyStockForDebt := true, courtPayments := some [claim],
+    stockSaleSeries := x.stockSaleSeries.map fun s => {s with purchasesBeforeCompanion := some true}}
+
+#guard (courtOpeningHoldings cashSalesBeforeCourt).toOption == some pairedStockSale.holdings
+#guard match assessFormation cashSalesBeforeCourt with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [(_, .redemption a), (_, .redemption b)])
+      (.courtPlan (some false) [c] (.qualified [r]))) =>
+    a.acquiringDividend == some 3000 && b.sellerRealizedGain == some 12000 &&
+    c.stockValue == 20000 && r.aggregateStockBasis == 40000
+  | _ => false
+
+def title11CreditYear : Exchange :=
+  let x := fullCourt true
+  {x with courtTaxYears := some [{
+    debtor := 0, electedBasisFirst := 0, eligibleDepreciableBasis := 0,
+    additionalDischarges := [], attributes := [⟨7,.businessCredit,2025,2,some 1⟩]}]}
+
+#guard match assessFormation title11CreditYear with
+  | .ok (.courtAttributeReductions (.courtPlan (some true) [_] _) [y] []) =>
+    y.totalExcluded == 10 && y.reductions.map (·.reduction) == [2] &&
+    y.remainingForBasisAndLaterAttributes == 4 && y.byDebt.map (·.appliedBeforeOrdinaryBasis) == [6]
+  | _ => false
+
+/-- The maximum on the secured personal property occurs at the $9 realty
+breakpoint, strictly inside the feasible $0–12 allocation to the first claim. -/
+def courtInteriorCap : CourtTaxYear := {
+  debtor := 1, attributes := [], electedBasisFirst := 0, eligibleDepreciableBasis := 0,
+  additionalDischarges := [], ordinaryBasisRegister := some {
+    adjustedBasisAndMoneyAfterDischarge := 200, liabilitiesAfterDischarge := 170,
+    property := [⟨60,.securedReal,3,some 1⟩,⟨61,.securedReal,6,some 1⟩,
+      ⟨62,.securedPersonal,20,some 1⟩,⟨63,.securedReal,8,some 9⟩,⟨64,.otherBusinessOrInvestment,48,none⟩],
+    passiveLoss := 0, passiveCredit := 0, foreignCredits := []}}
+def courtInteriorMaximum : Option Nat := do
+  let unit := 1547
+  let y ← ((courtInteriorCap.scale unit).post 2025 [(1,12*unit),(9,48*unit)]).toOption
+  let result ← y.laterAttributes
+  let lot ← result.parcelBounds.find? (·.lot == 62)
+  return lot.remaining.maximum
+#guard courtInteriorMaximum == some (275*91)
+
+def commonBuildingRemaining : Option Nat := do
+  let old ← courtInteriorCap.ordinaryBasisRegister
+  let register : CourtBasisRegister := {old with
+    property := [⟨60,.securedReal,40,some 1⟩,⟨61,.otherBusinessOrInvestment,60,none⟩],
+    additionalLiens := some [(60,9)]}
+  let year : CourtTaxYear := {courtInteriorCap with ordinaryBasisRegister := some register}
+  let posting ← (year.post 2025 [(1,12),(9,48)]).toOption
+  let attributes ← posting.laterAttributes
+  let rows ← attributes.property
+  return (← rows.find? (·.lot == 60)).remaining
+#guard commonBuildingRemaining == some 10
+
+#guard courtOrdinaryBasisLimit 100 10 70 == 20
+
+def conditionalEquipment : Exchange :=
+  let obligation := {businessExpense with
+    sellerPrice := .contingentWhenFixed (.dated 20260701), installmentPriceEvent := some (.received 20270801),
+    buyerMethod := .cashPayment, payment := .dated 20280901}
+  let terms : FinancedLot := ⟨0,40,0,20,0,0,.eligible,[⟨20260630,20,3⟩,⟨20270630,20,2⟩],none⟩
+  let p : Transferor := {founder 0 100 40 with
+    stockValue := 0, cash := 40, otherBoot := 40, deductibleDebt := 20,
+    purchaseNote := some ⟨20300630,false,[terms],none⟩,
+    expenseSchedule := some ⟨20281231,true,false,.relativeValues,[obligation]⟩}
+  caseOf [p] [⟨0,0,79,1⟩,⟨1,0,21,1⟩]
+
+#guard match assessFormation conditionalEquipment with
+  | .ok (.taxable _ [p]) => p.assetResults == [(0,24,80)] &&
+      p.contingentSales.any (fun c => c.years.map (·.gain) == [24,12,24,0])
+  | _ => false
+
+def splitStatement (x : Exchange) (f : ReportingFacts) : Option ReportTotals := do
+  let exact ← (assessExact x).toOption
+  let filing ← (formationFiling x exact.result f exact.denominator).toOption
+  (← filing.corporationStatement).property
+
+def ordinaryRecords : ReportingFacts := {
+  acquirer := ⟨"buyer",none,some 2,none⟩
+  transferors := [⟨0,⟨"seller",none,some 0,none⟩,none⟩,⟨1,⟨"founder",none,some 1,none⟩,none⟩]
+  classes := [⟨0,1,.registeredExchange⟩], rulings := [], completeAttachmentsOn := [], grandfatheredAgreement := false}
+
+def blockSaleFiling : Option ReportTotals :=
+  let x := {ratableCash304 with relatedAcquisition := ratableCash304.relatedAcquisition.map fun a => {a with
+    redemption := a.redemption.map fun r => {r with otherExchangeGround := some true}
+    issuerSaleSchedule := some (.identified [⟨1,10,4,10⟩,⟨2,40,6,0⟩])}}
+  splitStatement x {ordinaryRecords with transferors := ordinaryRecords.transferors.take 1}
+#guard blockSaleFiling.any (fun p => p.other == ⟨40,6⟩ && p.recognized == ⟨100,95⟩)
+#guard (splitStatement (courtExchange 24 10) ordinaryRecords).any (fun p => p.other == ⟨96,45⟩)
+
+def equipmentSeller (shares : Nat) (denied : Bool := false) : Exchange :=
+  let seller := {founder 1 100 130 with
+    stockValue := 0, cash := 100, section267CashLossLots := if denied then some [1] else none}
+  caseOf [founder 0 80 40, seller] [⟨0,0,shares,1⟩,⟨1,0,100-shares,1⟩]
+
+#guard match assessFormation (equipmentSeller 80) with
+  | .ok (.mixed [q] [s]) => q.aggregateStockBasis == 40 && s.assetResults.isEmpty &&
+      s.cashSaleLosses.any (fun l => l.realized == -30 && l.corporateBasis == some 100 && l.deductibleLoss.isNone)
+  | _ => false
+#guard match assessFormation (equipmentSeller 79 true) with
+  | .ok (.taxable _ [q,s]) => q.assetResults == [(0,40,80)] && s.assetResults == [(1,0,100)]
+  | _ => false
+
+/-- Returning IP with $100 FMV, $50 cash and qualifying stock. Each
+adjusted basis belongs to a specified owner at a specified transfer date. -/
+def returnedIP (former foreignBasis : Nat) : Exchange :=
+  let facts : IPReturnFacts := {
+    foreignOwner := 6, recipient := ⟨8,.domesticCorporation,true⟩, withinUsefulLife := true,
+    reporting := some ⟨true,false,false,false⟩, dispositionEP := some 50}
+  let rule := ForeignAssetRule.returningIntangible ⟨0,20220101,former⟩ facts
+  {caseOf [{founder 6 100 foreignBasis with cash := 50, stockValue := 50}]
+    [⟨6,0,80,1⟩,⟨19,0,20,1⟩] with foreignParty := true, international := some {
+      foreignAcquirer := false, additionalRegime := false,
+      owners := [⟨6,false,[⟨6,true,true,rule,some true,none⟩],false⟩]}}
+
+def returnAmounts (former foreignBasis : Nat) : Option (Nat × Nat × Nat × Nat) := do
+  let .qualified [p] ← (assessFormation (returnedIP former foreignBasis)).toOption | none
+  let [row] := p.internationalLots | none
+  let r ← row.ipDisposition
+  let [b] := p.lots | none
+  return (r.foreignDispositionGain,r.usDispositionGain,b.corporateBasis,p.aggregateStockBasis)
+
+#guard returnAmounts 0 0 == some (50,50,50,0)
+#guard returnAmounts 90 10 == some (50,10,60,10)
+#guard returnAmounts 10 90 == some (10,50,60,50)
+
+def encumberedPatent (former foreignBasis debt : Nat) : Exchange :=
+  let x := returnedIP former foreignBasis
+  {x with parties := x.parties.map fun p => {p with stockValue := 100-debt, cash := 0, debt}}
+
+def patentDebtGains (former foreignBasis debt : Nat) : Option (Nat × Nat × Nat × Nat) := do
+  let .qualified [q] ← (assessFormation (encumberedPatent former foreignBasis debt)).toOption | none
+  let [b] := q.lots | none
+  let [r] := q.internationalLots | none
+  let d ← r.ipDisposition
+  return (d.foreignDispositionGain,d.usDispositionGain,b.corporateBasis,q.aggregateStockBasis)
+
+#guard patentDebtGains 10 80 40 == some (0,30,40,40)
+#guard patentDebtGains 80 10 40 == some (30,0,40,0)
+
+/-- The machine has basis 30. A loan of 40 equals the aggregate basis
+with the former patent basis of 10, while the foreign patent has basis 80. -/
+def returnWithMachineDebt (debt : Nat) :=
+  let x := returnedIP 10 80
+  let parties := x.parties.map fun p => {p with
+    lots := p.lots ++ [⟨7,.operating 7,130,30,true,20200101⟩],
+    stockValue := 230-debt, cash := 0, debt, debtAllocation := [(6,0),(7,debt)]}
+  let international := x.international.map fun f => {f with owners := f.owners.map fun o =>
+    {o with lots := o.lots ++ [⟨7,true,true,.noOutboundTransfer,some true,none⟩]}}
+  {x with parties, international}
+
+def machineDebtBoundary : Bool :=
+  match assessFormation (returnWithMachineDebt 40), assessFormation (returnWithMachineDebt 41) with
+  | .ok (.qualified [q]), .error issue =>
+    q.aggregateStockBasis == 70 && q.lots.map (·.corporateBasis) == [10,30] && issue.code == "foreignExchange"
+  | _,_ => false
+#guard machineDebtBoundary
+
+/-- Gross transfer gain is 45, including 10 attributed to §904(f)(3).
+The separate §91(c) offset is 35 before the TCJA transition rule. -/
+def foreignBranchExchange (legacy : Nat) : Exchange :=
+  let years : List BranchTaxYear := [
+    ⟨20200101,20201231,[⟨20200401,100,100⟩],0⟩, ⟨20230101,20231231,[],20⟩]
+  let b : BranchTransfer := {
+    owner := 0, branch := 4, lots := [0], domesticCorporation := true,
+    substantiallyAll := true, ownershipAfter := ⟨⟨100,100⟩,⟨100,100⟩⟩, otherDomesticUSShareholder := false,
+    shareholderPFIC := false, controlledForeignCorporation := true, years := some years,
+    recapture904 := some 10, overlap904 := some 10, legacyRecapture := some legacy}
+  {caseOf [founder 0 100 55] with foreignParty := true, international := some {
+    foreignAcquirer := true, owners := [⟨0,true,[⟨0,true,false,.tangible,none,none⟩],false⟩],
+    additionalRegime := false, branchTransfers := some [b]}}
+
+def branchAmounts (legacy : Nat) : Option (Nat × Nat × Nat) := do
+  let .foreignBranchTransfer (.qualified [q]) [row] ← (assessFormation (foreignBranchExchange legacy)).toOption | none
+  let [l] := q.lots | none
+  return (l.recognized,← row.gainAfterTransition,← row.usSourceIncome91)
+
+#guard branchAmounts 0 == some (45,35,35)
+#guard branchAmounts 15 == some (45,20,50)
+#guard branchAmounts 45 == some (45,0,70)
+
+/-- Coyle's share counts and price under the pinned law. The basis of
+the deemed shares is known even though the father holds no actual buyer shares. -/
+def coylePurchase (ep : Nat) : Exchange :=
+  let ctl : Control304 := ⟨⟨658,688⟩,⟨658,688⟩⟩
+  let a := {sale304Facts with
+    sellersInIssuer := ctl, sellersInAcquirer := stake304 100 100,
+    individualSeller := some true, acquiringAvailableEP := some ep, issuingAvailableEP := some 0,
+    redemption := some ⟨ctl.votes,ctl.votes,ctl.value,ctl.value,true,false,some false,none,none⟩}
+  {caseOf [{id := 0,lots := [⟨0,.security 4 0,19800,9900,true,20200101⟩],stockValue := 0,cash := 19800}]
+    [⟨1,0,125,1⟩,⟨2,0,125,1⟩,⟨3,0,125,1⟩] with relatedAcquisition := some a}
+
+#guard match posting304 (coylePurchase 19800) with
+  | some r => r.acquiringDividend == some 19800 && r.beforeRedemptionBasis == some 9900 &&
+    r.sellerBasisAddedToAcquirerStock == some 0 && r.constructiveOwnershipBasis.any fun b =>
+      b.residualBasis == ⟨9900,9900⟩ && b.allocationIssue.isSome
+  | _ => false
+#guard match posting304 (coylePurchase 0) with
+  | some r => r.returnedBasis == some 9900 && r.gainAboveBasis == some 9900 &&
+    r.constructiveOwnershipBasis.any fun b => b.residualBasis == ⟨0,0⟩ && b.allocationIssue.isNone
+  | _ => false
+
+def coyleDirectPartial (prior : Option Nat) : Exchange :=
+  let x := coylePurchase 12000
+  {x with holdings := [⟨0,0,1,1⟩,⟨1,0,124,1⟩,⟨2,0,125,1⟩,⟨3,0,125,1⟩]
+          relatedAcquisition := x.relatedAcquisition.map fun a => {a with distributionStockBasis := prior}}
+
+#guard match posting304 (coyleDirectPartial (some 0)) with
+  | some r => r.returnedBasis == some 7800 && r.sellerBasisAddedToAcquirerStock == some 2100 &&
+    r.directDeemedBasisBounds.any (· == ⟨2100,2100⟩)
+  | _ => false
+#guard match posting304 (coyleDirectPartial (some 1)) with
+  | some r => r.returnedBasis == some 7800 && r.sellerBasisAddedToAcquirerStock.isNone &&
+    r.directDeemedBasisBounds.any (· == ⟨2100,2101⟩)
+  | _ => false
+
+def coyleDirectDividend (individual : Option Bool) : Exchange :=
+  let x := coyleDirectPartial none
+  {x with relatedAcquisition := x.relatedAcquisition.map fun a => {
+    a with individualSeller := individual, acquiringAvailableEP := some 19800}}
+
+#guard match posting304 (coyleDirectDividend none) with
+  | some r => r.returnedBasis == some 0 && r.sellerBasisAddedToAcquirerStock.isNone &&
+    r.directDeemedBasisBounds.any (· == ⟨0,9900⟩)
+  | _ => false
+#guard match posting304 (coyleDirectDividend (some true)) with
+  | some r => r.sellerBasisAddedToAcquirerStock == some 9900 &&
+    r.directDeemedBasisBounds.any (· == ⟨9900,9900⟩)
+  | _ => false
+
+def awardIncomeAtClosing (elect : Bool) : Option Nat := do
+  let award : ServiceAward83 := ⟨83,60,elect,some (.vest 20260630 90),0,4⟩
+  let [p] ← postings (caseOf [{founder 0 100 40 with services := 60, restrictedServiceAwards := some [award]}]) | none
+  return p.serviceIncome
+
+#guard [awardIncomeAtClosing true,awardIncomeAtClosing false] == [some 60,some 0]
+
+private def datedBond (first : Nat) : DatedIssuerSecurity := {
+  issuer := 9, instrument := 7, purchasedOn := 20250101, holdingPeriodStart := 20250102
+  openingBasis := 700, principal := .surrendered 800 1000 false
+  accruals := [⟨first,40⟩,⟨20250601,60⟩]}
+
+#guard [(datedBond 20250101).excludedInterest,(datedBond 20250102).excludedInterest] == [60,100]
+#guard ((datedBond 20250101).post true (some 15)).currentInterest == some 45
+#guard ((datedBond 20250102).post true (some 15)).currentInterest == some 85
+#guard [firstBondHoldingDay 20240228, firstBondHoldingDay 20240229, firstBondHoldingDay 20241231] ==
+       [20240229,20240301,20250101]
+
+end Legal.USTax.Corporate.FormationTests

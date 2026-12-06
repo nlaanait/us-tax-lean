@@ -1,0 +1,602 @@
+import Lean.Data.Json
+import Std.Data.TreeMap.Raw.Lemmas
+import LegalProofs.USTax.Corporate.FormationReporting
+
+namespace Legal.USTax.Corporate
+open Lean
+
+deriving instance FromJson, ToJson for CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
+deriving instance ToJson for CourtAttributeCut, CourtDebtBalance, CourtLotCut, CourtSuccessorBasis, CourtCreditCut, CourtAttributeRange, CourtParcelRange
+
+deriving instance FromJson, ToJson for SurrenderParcel, RetainedParcel, SurrenderFinding, SurrenderHolder, ShareSurrender
+deriving instance FromJson, ToJson for BarterKind, BarterUse, BarterFacts
+deriving instance ToJson for BarterAmounts, BarterSide, BarterPosting
+
+deriving instance FromJson, ToJson for CouponAccrual, BondPrincipal, BondMarketDiscount, DatedIssuerSecurity, ContinuingCouponPayment
+deriving instance ToJson for BondTreatment, BondPosting, MarketDiscountPosting, BondSurrenderBounds, PendingMarketDiscount
+deriving instance FromJson, ToJson for AwardEvent83, ServiceAward83
+deriving instance ToJson for AwardPosting83, PayerCashPosting, FounderPricePropertyPosting
+deriving instance FromJson, ToJson for RedemptionCharacter, InKindRedemption
+deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleOwnerFacts
+deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
+deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, ReportingFacts
+deriving instance ToJson for ReportAmount, ReportTotals, Statement351, StatementSet351
+deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
+deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio, AwardPriceExchange, RestrictedFounderAward
+deriving instance FromJson, ToJson for DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
+deriving instance ToJson for BranchYearPosting, BranchScheduleI, BranchAssetDisclosure, Branch926, BranchPosting
+deriving instance ToJson for ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
+deriving instance FromJson, ToJson for NoteReceipt, InstallmentMethod, RelatedBuyer453, FinancedLot, PurchaseNote
+deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledContingentFacts, Earnout
+deriving instance ToJson for EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
+deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, BlockRecovery304, ForeignRedemptionPosting, ParentBasisRange
+deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
+deriving instance ToJson for ReviewKind, FormationReview, TargetPurchaseAmount304, DeemedTargetBlock304
+deriving instance ToJson for RestrictedFounderPosting
+deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
+deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, StockConduitRedemption
+deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
+  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase, Exchange
+instance : ToJson IssuerDebtPosting where
+  toJson p := Json.mkObj ([
+    ("claimStockValue",toJson p.claimStockValue),("interestStockValue",toJson p.interestStockValue),
+    ("creditorRealized",toJson p.creditorRealized),("currentInterestIncome",toJson p.currentInterestIncome),
+    ("issuerGrossCancellation",toJson p.issuerGrossCancellation),("issuerTaxableCancellation",toJson p.issuerTaxableCancellation)] ++
+    p.security.toList.map (fun b => ("security",toJson b)) ++
+    p.securities.toList.map (fun bs => ("securities",toJson bs)) ++
+    p.marketDiscount.toList.map (fun md => ("marketDiscount",toJson md)))
+
+deriving instance ToJson for QualifiedExchangeGain, PurchasedCouponRecordNeed, PurchasedCouponControlBounds
+deriving instance ToJson for Section351Route, Section351Control, Section351Trace, RelatedSaleYearCash
+deriving instance ToJson for RelatedContingentCollectionYear
+private def reviewJson (issue : FormationReview) : Json :=
+  Json.mkObj [("status","review"),("reason",toJson issue.message),("code",toJson issue.code),
+              ("kind",toJson issue.kind),("authority",toJson issue.authority)]
+
+private def taxablePurchasedClaimJson (p : TaxablePurchasedClaimPosting) : Json :=
+  Json.mkObj [("obligation",toJson p.obligation),("asOf",toJson p.asOf),("stockFMV",toJson p.stockFMV),
+    ("claimAdjustedBasis",toJson p.claimAdjustedBasis),("remainingBondAdjustedBasis",toJson p.remainingBondAdjustedBasis),
+    ("realizedGain",toJson p.realizedGain),("recognizedGain",toJson p.recognizedGain),
+    ("characterReview",toJson (p.characterReview.map reviewJson))]
+
+instance : ToJson PendingPurchasedClaim where
+  toJson c := Json.mkObj ([("owner",toJson c.owner),("instrument",toJson c.instrument),
+    ("purchasedArrears",toJson c.purchasedArrears),("excludedInterestStock",toJson c.excludedInterestStock),
+    ("currentInterest",toJson c.currentInterest)] ++ c.finding.toList.map (fun f => ("finding",toJson f)) ++
+      c.taxableDisposition.toList.map (fun p => ("taxableDisposition",taxablePurchasedClaimJson p)))
+
+instance : ToJson TaxableAssetLossReview where
+  toJson l := Json.mkObj [("lot",toJson l.lot),("realized",toJson l.realized),
+    ("corporateBasis",toJson l.corporateBasis),("review",reviewJson l.lossReview)]
+
+deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, Settlement, TaxableSettlement
+
+deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, RedemptionOutcome
+deriving instance ToJson for StocklessReferralOwner
+deriving instance ToJson for StocklessOperatingTransfer
+
+deriving instance ToJson for PendingOutboundBasis
+deriving instance ToJson for CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
+deriving instance ToJson for SaleClosingFiling, Filing351
+
+/-- Reject extra fields even when a similarly named optional field has a default. -/
+private partial def checkInputKeys (supplied canonical : Json) (path : String) : Except String Unit := do
+  match supplied, canonical with
+  | .obj fields, .obj _ =>
+    for (key, value) in fields.toList do
+      let child ← (canonical.getObjVal? key).mapError (fun _ => s!"unknown input field {path}.{key}")
+      checkInputKeys value child (path ++ "." ++ key)
+  | .arr xs, .arr ys =>
+    for (x,y) in xs.zip ys do checkInputKeys x y path
+  | _, _ => pure ()
+
+private def withDefault (j : Json) (key : String) (value : Json) : Json :=
+  match j with
+  | .obj fields => if fields.contains key then j else j.setObjVal! key value
+  | _ => j
+
+/-- The optional fiscal year of an abandonment is nested in a sum constructor.
+Derived decoders require explicit null for optional constructor arguments. -/
+private def partyDefaults (p : Json) : Json := Id.run do
+  let p := withDefault p "preferredIssues" (.arr #[])
+  let .ok (.arr facts) := p.getObjVal? "zeroValueFacts" | return p
+  return p.setObjVal! "zeroValueFacts" (.arr (facts.map fun f => Id.run do
+    let .ok title := f.getObjVal? "title" | return f
+    let .ok event := title.getObjVal? "abandoned" | return f
+    return f.setObjVal! "title" (title.setObjVal! "abandoned" (withDefault event "fiscalYearEnd" .null))))
+
+private def readExchange (input : Json) : Except String Exchange := do
+  -- Derived FromJson requires every non-Option field. Older exchange files omit
+  -- founderTransfers, and a newly documented transfer may still lack a purpose.
+  let normalized := withDefault input "founderTransfers" (.arr #[])
+  let normalized := withDefault normalized "cashUnderwritings" (.arr #[])
+  let normalized : Json := match normalized.getObjVal? "stockSaleSeries" with
+    | .ok (.obj series) =>
+      let obj := Json.obj series
+      match obj.getObjVal? "timeline" with
+      | .ok (.obj t) =>
+        let timeline := Json.obj t
+        if (timeline.getObjVal? "sourcePeriods").toOption.any (· != Json.null) then
+          normalized.setObjVal! "stockSaleSeries" (obj.setObjVal! "timeline" (withDefault timeline "years" (.arr #[])))
+        else normalized
+      | _ => normalized
+    | _ => normalized
+  let parties ← (← normalized.getObjVal? "parties").getArr?
+  let normalized := normalized.setObjVal! "parties" (.arr (parties.map partyDefaults))
+  let transfers ← (← normalized.getObjVal? "founderTransfers").getArr?
+  let transfers := transfers.map fun t =>
+    let t := match t.getObjVal? "serviceFacts" with
+      | .ok (.obj fields) => Id.run do
+        let facts := withDefault (.obj fields) "assignments" (.arr #[])
+        let facts := match facts.getObjVal? "restrictedIssuerAward" with
+          | .ok (.obj award) => facts.setObjVal! "restrictedIssuerAward"
+              (withDefault (withDefault (.obj award) "amountPaidToPayingFounder" 0) "priceProperties" (.arr #[]))
+          | _ => facts
+        return t.setObjVal! "serviceFacts" facts
+      | _ => t
+    let t := match t.getObjVal? "debtAllocation" with
+      | .ok (.obj fields) =>
+        let a := ["cashFromCreditor","vestedServices","interest","interestPreviouslyIncluded","gift"].foldl
+          (fun obj key => withDefault obj key 0) (Json.obj fields)
+        t.setObjVal! "debtAllocation" a
+      | _ => t
+    withDefault (withDefault t "purpose" (toJson FounderTransferPurpose.unresolved)) "giftTaxBasisIncrease" 0
+  let exchange : Exchange ← fromJson? (normalized.setObjVal! "founderTransfers" (.arr transfers))
+  checkInputKeys input (toJson exchange) "$"
+  if exchange.parties.any (fun p => (p.earnouts.getD []).any fun e =>
+      e.rightValue.isNone && !e.tracedUnvaluedRight) then
+    throw "an omitted rightValue requires a traced fixedCashAtClosing and an unascertainable wholly contingent §453(g) right"
+  return exchange
+
+private def classesJson (classes : List (Nat × Nat × Nat)) : Json :=
+  toJson (classes.map fun (id,shares,basis) =>
+    Json.mkObj [("stockClass",toJson id),("shares",toJson shares),("basis",toJson basis)])
+
+private def withoutKey (key : String) : Json → Json
+  | .obj fields => .obj (fields.erase key)
+  | value => value
+
+private def filingJson (report : Filing351) : Json :=
+  let json := toJson report
+  if report.awardProperty.isNone && report.awardPropertyReview.isNone then
+    withoutKey "awardPropertyReview" (withoutKey "awardProperty" json)
+  else json
+
+private def withSection351Trace (j : Json) (trace : Option Section351Trace) : Json :=
+  match trace with
+  | none => withoutKey "section351Trace" j
+  | some t =>
+    let control := (toJson t.control).setObjVal! "passes" (toJson t.control.passes)
+    j.setObjVal! "section351Trace" ((toJson t).setObjVal! "control" control)
+
+private def taxableJson (p : TaxableSettlement) : Json := Id.run do
+  let lots := p.assetResults.map fun (id,gain,basis) =>
+    Json.mkObj [("lot",toJson id),("recognized",toJson gain),("corporateBasis",toJson basis)]
+  let posting := Json.mkObj [("owner",toJson p.owner),("contractStockBlocks",toJson p.contractStockBlocks),("assetResults",toJson lots),("cashSaleLosses",toJson p.cashSaleLosses),("contingentSales",toJson p.contingentSales),("conditionalNoteReviews",toJson (p.conditionalNoteReviews.map fun (id,r) => Json.mkObj [("lot",toJson id),("review",reviewJson r)])),("internationalSales",toJson p.internationalSales),("installment",toJson p.installment),("expensePostings",toJson p.expensePostings),("expenseAssets",toJson p.expenseAssets),("expenseReview",toJson (p.expenseReview.map reviewJson)),("stockCost",toJson p.stockCost),("issuerDebt",toJson p.issuerDebt),
+                     ("serviceIncome",toJson p.serviceIncome),("serviceAwards",toJson p.serviceAwards),("bootPropertyBasis",toJson p.bootPropertyBasis),
+                     ("corporateBootRealized",toJson p.corporateBootRealized),("distributedAssetPostings",toJson p.distributedAssetPostings),("finalPropertyStockClasses",classesJson p.finalPropertyStockClasses),
+                     ("originalPropertyClasses",classesJson p.originalPropertyClasses),
+                     ("founderCompensationIncome",toJson p.founderCompensationIncome),("founderServices",toJson p.founderServices),
+                     ("outgoingFounderTransfers",toJson p.outgoingFounderTransfers),
+                     ("contingentSaleReviews",toJson (p.contingentSaleReviews.map fun (lot,issue) =>
+                       Json.mkObj [("lot",toJson lot),("review",reviewJson issue)])),
+                     ("preInstallmentRealized",toJson (p.preInstallmentRealized.map fun (lot,gain) =>
+                       Json.mkObj [("lot",toJson lot),("realized",toJson gain)]))]
+
+  let posting := p.corporateBootRealizedReview.elim posting fun issue =>
+    posting.setObjVal! "corporateBootRealizedReview" (reviewJson issue)
+  let posting := if p.assetLossReviews.isEmpty then posting
+    else posting.setObjVal! "assetLossReviews" (toJson p.assetLossReviews)
+  let posting := p.targetPurchaseAmounts.elim posting
+    (fun amounts => posting.setObjVal! "targetPurchaseAmounts" (toJson amounts))
+  let posting := if p.relatedContingentClosings.isEmpty then posting
+    else posting.setObjVal! "relatedContingentClosings" (toJson p.relatedContingentClosings)
+  let posting := if p.relatedContingentCashComponents.isEmpty then posting
+    else posting.setObjVal! "relatedContingentCashComponents" (toJson (p.relatedContingentCashComponents.map fun c =>
+      if c.closingCashGainLower == c.closingCashGainUpper then
+        Json.mkObj [("lot", toJson c.lot), ("sellerPropertyBasis", toJson c.sellerPropertyBasis),
+          ("knownClosingCashGain1239", toJson c.closingCashGainLower)]
+      else toJson c))
+  let posting := if p.relatedSaleYearCash.isEmpty then posting
+    else posting.setObjVal! "relatedSaleYearCash" (toJson p.relatedSaleYearCash)
+  let posting := if p.relatedContingentCollectionYears.isEmpty then posting
+    else posting.setObjVal! "relatedContingentCollectionYears" (toJson p.relatedContingentCollectionYears)
+  return withSection351Trace posting p.section351Trace
+
+private def qualifiedJson (p : Settlement) : Json :=
+  let posting := ((toJson p).setObjVal! "stockClasses" (classesJson p.stockClasses)).setObjVal!
+    "originalPropertyClasses" (classesJson p.originalPropertyClasses)
+  let posting := match p.zeroValueClassBasisReview with
+    | some issue => posting.setObjVal! "zeroValueClassBasisReview" (reviewJson issue)
+    | none => posting
+  let posting := match p.corporateBootGainReview with
+    | some issue => posting.setObjVal! "corporateBootGainReview" (reviewJson issue)
+    | none => withoutKey "corporateBootGainReview" posting
+  withSection351Trace posting p.section351Trace
+
+private def missingFounderFacts (t : FounderShareTransfer) : List Json :=
+  let fields : List String := match t.purpose with
+    | .unresolved => ["purpose"]
+    | .debtPayment => if t.notePayments.isSome then [] else
+      (if t.principalDischarged.isNone then ["principalDischarged"] else []) ++
+      (if t.creditorBasis.isNone then ["creditorBasis"] else [])
+    | _ => []
+  fields.map fun field => Json.mkObj [("payer",toJson t.payer),("recipient",toJson t.recipient),("field",toJson field)]
+
+private def exampleInput : Exchange := {
+  date := 20250630
+  parties := [{id := 0, lots := [⟨0,.operating 0,100,40,true,20200101⟩], stockValue := 80, cash := 20}]
+  holdings := [⟨0,0,80,1⟩]
+}
+
+
+
+private def formationJson (x : Exchange) (result : FormationResult) : Json :=
+  match result with
+  | .noncorporatePoolAlternatives values withoutPartial interimPartial =>
+    let exactValue (n : Rat) :=
+      Json.mkObj [("numerator", toJson n.num), ("denominator", toJson n.den)]
+    Json.mkObj [("status","noncorporatePoolAlternatives"),("authority","§351(e)(1)(B)(vii)"),
+      ("entity",toJson values.entity),("totalAssetValue",toJson values.totalAssetValue),
+      ("withoutPartialInvestmentValue",exactValue values.withoutPartial),
+      ("interimPartialInvestmentValue",exactValue values.interimPartial),
+      ("ifNoPartialLookThrough",formationJson x withoutPartial),
+      ("ifInterimLookThrough",formationJson x interimPartial)]
+  | .contingentRightValueRange owner lot lower upper atLower atUpper =>
+    Json.mkObj [("status","contingentRightValueRange"),("owner",toJson owner),("lot",toJson lot),
+      ("lowerRightValue",toJson lower),("upperRightValue",toJson upper),
+      ("atLower",formationJson x atLower),("atUpper",formationJson x atUpper)]
+  | .qualifiedGainPending pending companion =>
+    let rows := pending.map fun p =>
+      let posting := Json.mkObj [("owner",toJson p.owner),("exchangeGain",toJson p.gain),
+        ("settlementReview",reviewJson p.settlementReview)]
+      let posting := p.aggregateStockBasis.elim posting
+        (fun b => posting.setObjVal! "aggregateStockBasis" (toJson b))
+      withSection351Trace posting p.section351Trace
+    Json.mkObj [("status","qualifiedGainPending"),("pendingPostings",toJson rows),
+      ("companion",formationJson x companion)]
+  | .awardAndPropertyIssue index owner s original property =>
+    Json.mkObj [("status","awardAndPropertyIssue"),("authority","§351(a),(d)(1), §83"),
+      ("awardIndex",toJson index),("owner",toJson owner),("propertyTerms",toJson s),
+      ("originalFormation",formationJson x original),("propertyExchange",formationJson x property)]
+  | .pendingIndependentAward index payer employee asset issue original =>
+    Json.mkObj [("status","pendingIndependentAward"),("awardIndex",toJson index),("payer",toJson payer),
+      ("owner",toJson employee),("asset",toJson asset),("awardReview",reviewJson issue),
+      ("originalFormation",formationJson x original)]
+  | .shareSurrender issuer issue rows other =>
+    Json.mkObj [("status","shareSurrender"),("issuer",toJson issuer),("issue",toJson issue),("holders",toJson rows),
+      ("companion",formationJson x other)]
+  | .abandonedProperty losses other =>
+    Json.mkObj [("status",toJson "abandonedProperty"),("losses",toJson losses),("companion",formationJson (withoutAbandonments x losses) other)]
+  | .operatingAssetPurchase sales other =>
+    Json.mkObj [("status","operatingAssetPurchase"),("purchases",toJson (sales.map taxableJson)),("companion",formationJson x other)]
+  | .stocklessOperatingTransfer transfers issue other =>
+    Json.mkObj [("status","stocklessOperatingTransfer"),("authority","§351(a)"),
+      ("transfers",toJson transfers),("review",reviewJson issue),
+      ("companion",formationJson (withoutStocklessOperatingTransfers x transfers) other)]
+  | .stocklessReferral owners issue determined ifCashSaleOutside ifCashSaleHeld =>
+    Json.mkObj [("status","pendingStocklessDisposition"),("authority","§351(a),(g); §1001"),
+      ("transfers",toJson owners),("review",reviewJson issue),
+      ("determinedCompanion",match determined with | some r => formationJson x r | none => Json.null),
+      ("ifSeparateCashSaleAssetsExcluded",match ifCashSaleOutside with | some r => formationJson x r | none => Json.null),
+      ("ifSeparateCashSaleAssetsIncluded",match ifCashSaleHeld with | some r => formationJson x r | none => Json.null)]
+  | .propertyBarters sales pending other =>
+    Json.mkObj [("status","propertyBarters"),("barters",toJson sales),
+      ("untracedContracts",toJson (pending.map fun (owner,r) => Json.mkObj [("owner",toJson owner),("review",reviewJson r)])),
+      ("companion",match other with | some r => formationJson x r | none => Json.null)]
+  | .pendingPurchasedArrears owner instrument purchased excluded current issue companion ifHolderCounts needs companionReview bounds =>
+    Json.mkObj ([("status",toJson "pendingPurchasedArrears"),("owner",toJson owner),
+      ("instrument",toJson instrument),("purchasedArrears",toJson purchased),
+      ("excludedInterestStock",toJson excluded),("currentInterest",toJson current),("review",reviewJson issue),
+      ("recordsNeeded",toJson needs)] ++
+      companionReview.toList.map (fun r => ("companionReview",reviewJson r)) ++
+      bounds.toList.map (fun b => ("controlBounds",toJson b)) ++
+      match companion, ifHolderCounts with
+      | some low, some high => [("ifHolderDoesNotCount",formationJson x low),("ifHolderCounts",formationJson x high)]
+      | some result, none => [("companion",formationJson x result)]
+      | _, _ => [])
+  | .pendingPurchasedClaims claims issue baseControl minimum maximum companionReview bounds =>
+    let requests := claims.filterMap fun c => if c.recordsNeeded.isEmpty then none else
+      some (Json.mkObj [("owner",toJson c.owner),("instrument",toJson c.instrument),
+        ("recordsNeeded",toJson c.recordsNeeded)])
+    Json.mkObj ([("status",toJson "pendingPurchasedClaims"),("claims",toJson claims),
+      ("review",reviewJson issue),("baseControl",toJson baseControl),("claimRecordRequests",toJson requests)] ++
+      companionReview.toList.map (fun r => ("companionReview",reviewJson r)) ++
+      bounds.toList.map (fun b => ("controlBounds",toJson b)) ++
+      match minimum, maximum with
+      | some low, some high =>
+        [("ifControlFails",formationJson x low),("ifControlPasses",formationJson x high)]
+      | some result, none => [("companion",formationJson x result)]
+      | _, _ => [])
+  | .pendingMarketDiscount bonds issue companion =>
+    Json.mkObj [("status",toJson "pendingMarketDiscount"),("bonds",toJson bonds),("review",reviewJson issue),
+      ("companion",match companion with | some value => formationJson x value | none => Json.null)]
+  | .stockConduitRedemption r separate =>
+    let direct := if r.character == .separateSteps then Json.null else
+      Json.mkObj [("authority",toJson "§1001; Kuper v. Commissioner, 533 F.2d 152"),
+        ("treatment",toJson "taxableStockExchange"),
+        ("departing",toJson r.departing),("redeemedBlock",toJson r.redeemedBlock),
+        ("redeemedShares",toJson r.redeemedShares),("exchangedBlocks",toJson (r.blocks.filter (·.owner != r.departing))),
+        ("returnedBlock",toJson (r.blocks.find? (·.owner == r.departing))),
+        ("equalizingCash",toJson r.equalizingCash),("constructiveDividends",toJson r.constructiveDividends)]
+    Json.mkObj [("status","stockConduitRedemption"),("character",toJson r.character),
+      ("shareholderExchange",direct),
+      ("separateFormation",match separate with | some case => formationJson x case | none => Json.null)]
+  | .inKindRedemption character direct separate issue =>
+    Json.mkObj ([("status",toJson "inKindRedemption"),("character",toJson character),
+      ("shareholderExchange",toJson direct),("separateSteps",toJson separate)] ++
+      match issue with | some (.undeterminedLeg why) => [("separateReview",reviewJson why)] | _ => [])
+  | .foreignBranchTransfer before rows =>
+    Json.mkObj [("status","foreignBranchTransfer"),("formationBeforeBranchAdjustments",formationJson x before),
+      ("branchPostings",toJson rows)]
+  | .pendingOutboundBasis owners qs ts =>
+    Json.mkObj [("status","qualifiedPendingOutboundBasis"),("pendingOwners",toJson owners),
+      ("qualifiedPostings",toJson (qs.map qualifiedJson)),("taxablePostings",toJson (ts.map taxableJson))]
+  | .fixedSeniorAddition q classes =>
+    withSection351Trace (Json.mkObj [("status","fixedSeniorContribution"),("authority","26 USC 351, 358, 1223; FSA 200028004 issue 2 for basis; AM 2020-005 holding-period method applied to documented common components (both nonprecedential)"),
+      ("owner",toJson q.owner),("corporateLots",toJson q.lots),("stockBasisIncrease",toJson q.aggregateStockBasis),
+      ("classes",toJson classes)]) q.section351Trace
+  | .soleOwnerAddition q blocks =>
+    let unresolvedAllocation := x.holdings.length > 1
+    withSection351Trace (Json.mkObj [("status","soleOwnerContribution"),("authority","26 USC 351(a), 358, 362, 1223; Lessinger"),
+      ("owner",toJson q.owner),("corporateLots",toJson q.lots),
+      ("stockBasisIncrease",if unresolvedAllocation then Json.null else toJson q.aggregateStockBasis),
+      ("aggregateStockBasisIncrease",toJson q.aggregateStockBasis),
+      ("stockBasisAllocationReview",if unresolvedAllocation then
+        reviewJson (review .missing "soleOwnerClassBasis" "§§358, 1223"
+          "allocate the aggregate increase and holding-period components among the continuing share classes")
+        else Json.null),
+      ("priorBlocksAfter",toJson blocks)]) q.section351Trace
+  | .stockSaleSeries sellers =>
+    let rows := sellers.map fun (owner,r) =>
+      let date := (x.stockSaleSeries.bind fun s => s.snapshot owner).map SaleSnapshot304.date
+      let timing := date.toList.flatMap fun d => [("date",toJson d),("returnYear",toJson (d/10000))]
+      Json.mkObj (timing ++ [("owner",toJson owner), ("result",match r with
+      | .redemption p => Json.mkObj [("status","relatedRedemption"),("posting",toJson p)]
+      | .ordinarySale p => Json.mkObj [("status","taxable"),("postings",toJson [taxableJson p])]
+      | .pending issue => reviewJson issue)])
+    Json.mkObj [("status","stockSaleSeries"),("sellers",toJson rows)]
+  | .pendingZeroControlViews owners eligible fixed distributor issue cases =>
+    let rows := cases.attach.map fun ⟨(ordinary,special,witness,r),mem⟩ =>
+      have := List.sizeOf_lt_of_mem mem
+      Json.mkObj [
+      ("ordinaryControl",toJson ordinary),("distributorControl",toJson special),
+      ("exampleEligibleOwners",toJson witness),("companions",formationJson x r)]
+    Json.mkObj [("status","pendingZeroControlViews"),("owners",toJson owners),("eligibleOwners",toJson eligible),
+      ("fixedPropertyOwners",toJson fixed),("distributor",toJson distributor),("review",reviewJson issue),
+      ("controlCases",toJson rows)]
+  | .pendingZeroOwners owners issue low high =>
+    let fields := [("status",toJson "pendingZeroOwners"),("owners",toJson owners),("review",reviewJson issue)]
+    match high with
+    | none => Json.mkObj (fields ++ [("companions",formationJson x low)])
+    | some r => Json.mkObj (fields ++ [("ifNoneQualify",formationJson x low),("ifAllEligibleQualify",formationJson x r)])
+  | .directReorganization posting companion =>
+    let merger := Json.mkObj ([
+      ("reorganizationType",toJson posting.reorganizationType),("target",toJson posting.target),
+      ("acquirer",toJson posting.acquirer),("targetExchangeGain",toJson posting.targetExchangeGain),
+      ("targetDistributionGain",toJson posting.targetDistributionGain),
+      ("acquirerOwnShareGain",toJson posting.acquirerOwnShareGain),
+      ("acquiredAssets",toJson posting.acquiredAssets),("shareholders",toJson posting.shareholders)] ++
+      posting.targetDebtReview.toList.map (fun issue => ("targetDebtReview",reviewJson issue)))
+    Json.mkObj [("status","assetReorganization"),("authority",toJson ("26 USC 354, 356, 358, 361, 362, 368(a)(1)(" ++ posting.reorganizationType ++ ")")),
+      ("merger",merger),("companion",match companion with | none => Json.null | some r => formationJson x r)]
+  | .pendingCourtGControlGroup target issue cashSales withoutTarget withTarget =>
+    Json.mkObj [("status","pendingCourtGControlGroup"),("target",toJson target),("review",reviewJson issue),
+      ("cashSales",toJson (cashSales.map taxableJson)),
+      ("withoutTarget",formationJson x withoutTarget),("withTarget",formationJson x withTarget)]
+  | .forwardTriangular target survivor parent lots issue companion =>
+    Json.mkObj [("status","forwardTriangularMerger"),("target",toJson target),("survivor",toJson survivor),
+      ("parent",toJson parent),("lots",toJson lots),("directSection351Exchange",toJson false),
+      ("route",match issue with
+        | none => toJson "§368(a)(1)(A), (a)(2)(D)"
+        | some r => reviewJson r),
+      ("targetExchangeGain",toJson (if issue.isNone then some (0 : Nat) else none)),
+      ("companion",formationJson x companion)]
+  | .separateForeignAsset owner recipient lot withoutCandidate withCandidate =>
+    Json.mkObj ([("status",toJson "foreignAssetTransfer"),("foreignTransfer",Json.mkObj [
+      ("status","outsideDomesticScope"),("authority","§367"),("owner",toJson owner),
+      ("recipient",toJson recipient),("lot",toJson lot)])] ++
+      match withCandidate with
+      | none => [("companion",formationJson x withoutCandidate)]
+      | some r => [("ifNoDomesticPropertyExchange",formationJson x withoutCandidate),
+        ("ifDomesticPropertyExchange",formationJson x r)])
+  | .pendingNoteSources first rows => (formationJson x first).setObjVal! "paymentsWithUnknownSourceBasis" (toJson rows)
+  | .pendingOrdinary355Control distributor ordinaryOwners issue known low high =>
+    Json.mkObj [("status","pendingOrdinary355Control"), ("distributor",toJson distributor),
+      ("ordinaryOwners",toJson ordinaryOwners), ("review",reviewJson issue),
+      ("distributorPosting",formationJson x known),
+      ("ifOrdinaryFails",match low with | none => Json.null | some r => formationJson x r),
+      ("ifOrdinaryPasses",match high with | none => Json.null | some r => formationJson x r)]
+  | .pendingDebtAllocation first rows issue =>
+    Json.mkObj [("status","pendingDebtAllocation"),("code",toJson issue.code),("review",reviewJson issue),
+      ("formation",formationJson x first),("unallocatedPayments",toJson rows)]
+  | .courtAttributeReductions plan years pending =>
+    let j := (formationJson x plan).setObjVal! "attributeReductions" (toJson years)
+    j.setObjVal! "attributeReviews" (toJson (pending.map fun (owner,why) =>
+      Json.mkObj [("debtor",toJson owner),("review",reviewJson why)]))
+  | .courtPlan typeG payments remainder =>
+    Json.mkObj [("status","courtPlan"),("authority","26 USC 351(e)(2)"),("typeG",toJson typeG),
+                ("creditorPayments",toJson payments),("remainingExchange",formationJson x remainder)]
+  | .cashDebtInstrumentPurchase seller lot obligor sale issue portfolioReview companion ifExcluded =>
+    let sold := sale.map fun p => Json.mkObj [
+      ("buyer",toJson p.buyer),("obligor",toJson p.obligor),("closing",toJson p.closing),
+      ("recognizedGain",toJson p.recognizedGain),("buyerBasis",toJson p.buyerBasis),
+      ("marketDiscountOrdinary",toJson p.marketDiscountOrdinary),
+      ("marketDiscountReview",toJson (p.marketDiscountReview.map reviewJson))]
+    let j := Json.mkObj [("status","cashDebtInstrumentPurchase"),("seller",toJson seller),
+      ("lot",toJson lot),("obligor",toJson obligor),("sale",toJson sold),("review",toJson (issue.map reviewJson))]
+    match ifExcluded with
+    | none => j.setObjVal! "formation" (formationJson x companion)
+    | some other =>
+      let j := j.setObjVal! "portfolioReview" (toJson (portfolioReview.map reviewJson))
+      let j := j.setObjVal! "ifDebtIncluded" (formationJson x companion)
+      j.setObjVal! "ifDebtExcluded" (formationJson x other)
+  | .cashNoncorporateInterestPurchase e sellerReview portfolioReview companion ifExcluded =>
+    let seller := Json.mkObj [("owner",toJson e.seller),("lot",toJson e.lot),
+      ("buyer",toJson e.buyer),("entity",toJson e.entity),("closing",toJson e.closing),
+      ("section351","outsideSection351"),("authority","§351(a)"),("review",reviewJson sellerReview)]
+    let j := Json.mkObj [("status","cashNoncorporateInterestPurchase"),("seller",seller)]
+    match ifExcluded with
+    | none => j.setObjVal! "formation" (formationJson x companion)
+    | some other =>
+      let j := j.setObjVal! "portfolioReview" (toJson (portfolioReview.map reviewJson))
+      let j := j.setObjVal! "ifInterestIncluded" (formationJson x companion)
+      j.setObjVal! "ifInterestExcluded" (formationJson x other)
+  | .stockPurchaseWithFormation purchase formation =>
+    Json.mkObj [("status","stockPurchaseWithFormation"),("stockPurchase",formationJson x purchase),
+                ("formation",formationJson x formation)]
+  | .cashSalesPendingFormation sales issue =>
+    Json.mkObj [("status","cashSalesPendingFormation"),("taxablePostings",toJson (sales.map taxableJson)),("review",reviewJson issue)]
+  | .principalUnderwriting issuance resales =>
+    Json.mkObj [("status","principalUnderwriting"),("issuance",formationJson x issuance),("resales",toJson resales)]
+  | .undeterminedLeg issue => reviewJson issue
+  | .pendingRedemptionBasis postings seller minBasis maxBasis issue taxable =>
+    Json.mkObj [("status","qualifiedPendingRedemptionBasis"),("owner",toJson seller),
+      ("preRedemptionPostings",toJson (postings.map qualifiedJson)),("taxablePostings",toJson (taxable.map taxableJson)),("remainingBasisLower",toJson minBasis),
+      ("remainingBasisUpper",toJson maxBasis),("review",reviewJson issue)]
+  | .pendingJointRedemption owner lots issue =>
+    let rows := lots.map fun (lot,recognized,corporateBasis) =>
+      Json.mkObj [("lot",toJson lot),("recognized",toJson recognized),("corporateBasis",toJson corporateBasis)]
+    Json.mkObj [("status","pendingJointRedemption"),("owner",toJson owner),
+      ("assetResults",toJson rows),("review",reviewJson issue)]
+  | .relatedRedemption posting =>
+    Json.mkObj [("status","relatedRedemption"),("authority","26 USC 351(h)(5), 304, 302"),("posting",toJson posting)]
+  | .otherTreatment authority => Json.mkObj [("status","otherTreatment"),("authority",toJson authority)]
+  | .taxable authority postings =>
+    Json.mkObj [("status","taxable"),("authority",toJson authority),("postings",toJson (postings.map taxableJson))]
+  | .mixed qualified taxable =>
+    let authority := if x.parties.any (·.nominalForQualification) then
+      "26 USC 351(a); 26 CFR 1.351-1(a)(1)(ii)" else if x.qualified355ControlTable.isSome then "26 USC 351(c)(2)" else "26 USC 351(a),(b); 26 CFR 1.351-1(a)(1)"
+    Json.mkObj [("status","mixed"),("authority",if x.parties.any (fun p => p.investmentContract.any (·.protects)) then authority ++ "; 26 USC 351(e)(1); TRA 1997 §1002(b)(2)" else authority),
+                ("qualifiedPostings",toJson (qualified.map qualifiedJson)),("taxablePostings",toJson (taxable.map taxableJson))]
+  | .pendingFounderFormation qs ts known =>
+    Json.mkObj [("status","pendingFounderCharacterization"),("qualifiedIssuance",toJson (qs.map qualifiedJson)),
+                ("taxableIssuance",toJson (ts.map taxableJson)),("knownFounderTransfers",toJson known),("missingFacts",toJson (x.founderTransfers.flatMap missingFounderFacts))]
+  | .qualifiedPending issuance known =>
+    Json.mkObj [("status","qualifiedPendingCharacterization"),("authority","26 CFR 1.351-1(b)"),
+                ("formationPostings",toJson (issuance.map qualifiedJson)),("knownFounderTransfers",toJson known),("founderTransfers",toJson x.founderTransfers),
+                ("inputAmountDenominator",1),("missingFacts",toJson (x.founderTransfers.flatMap missingFounderFacts))]
+  | .qualified postings =>
+    Json.mkObj [("status","qualified"),("authority","26 USC 351, 357, 358, 362"),("postings",toJson (postings.map qualifiedJson))]
+
+termination_by sizeOf result
+decreasing_by all_goals simp_all +arith <;> omega
+
+/-- The complete public tax determination and its optional return attachment. -/
+structure PublicFormationResponse where
+  determination : Json
+  filing : Option Json
+
+private def PublicFormationResponse.toJson (r : PublicFormationResponse) : Json :=
+  match r.filing with
+  | none => r.determination
+  | some f => r.determination.setObjVal! "reporting" f
+
+/-- Attaching a statement or a filing review to a well-formed public JSON object
+preserves every other field, including fields the caller did not request. -/
+theorem PublicFormationResponse.filing_preserves_field (fields : Std.TreeMap.Raw String Json)
+    (valid : fields.WF) (filing : Option Json) (key : String) (distinct : key ≠ "reporting") :
+    ((⟨.obj fields, filing⟩ : PublicFormationResponse).toJson).getObjVal? key =
+      (Json.obj fields).getObjVal? key := by
+  cases filing with
+  | none => rfl
+  | some f =>
+    have preserved : (fields.insert "reporting" f)[key]? = fields[key]? := by
+      rw [Std.TreeMap.Raw.getElem?_insert valid, ite_eq_right (fun h => distinct (Std.compare_eq_iff_eq.mp h).symm)]
+    simp only [PublicFormationResponse.toJson, Json.setObjVal!, Json.getObjVal?,
+      Std.TreeMap.Raw.get?_eq_getElem?, preserved]
+
+private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option ReportingFacts) :
+    PublicFormationResponse :=
+  match assessExact x with
+  | .error issue => ⟨reviewJson issue, none⟩
+  | .ok exact =>
+    let j := (formationJson x exact.result).setObjVal! "amountDenominator" (toJson exact.denominator)
+    let saleEvidence := x.bindingOldShareSale.map (fun sale => ("bindingOldShareSale",sale))
+    let saleEvidence := saleEvidence.orElse (fun _ => x.bindingNewShareSale.map
+      (fun (row : BindingNewShareSale) => ("bindingNewShareSale",row.sale)))
+    let j := match audit, saleEvidence with
+      | true, some (label,sale) => j.setObjVal! label (Json.mkObj [
+          ("seller",toJson sale.seller), ("buyer",toJson sale.buyer),
+          ("stockClass",toJson sale.stockClass), ("shares",toJson sale.shares),
+          ("cashPaidToSeller",toJson (sale.cashPaidToSeller * exact.denominator)),
+          ("agreementDate",toJson x.agreementDate), ("settledOn",toJson sale.settledOn),
+          ("closingReference",toJson sale.closingReference)])
+      | _, _ => j
+    let j := if exact.zeroValueHistory.isEmpty then j else
+      j.setObjVal! "zeroValueHistory" (toJson (exact.zeroValueHistory.map fun (event : Nat × ZeroValueFact) =>
+        (toJson event.2).setObjVal! "owner" (toJson event.1)))
+    let report := filing.map fun facts =>
+      match formationFiling x exact.result facts exact.denominator with
+      | .ok r => filingJson r
+      | .error issue => reviewJson issue
+    ⟨j, report⟩
+
+def publicFormationResponse (x : Exchange) (audit : Bool) : PublicFormationResponse :=
+  assessmentWithFiling {x with reporting := none} audit x.reporting
+
+/-- Every successfully decoded exchange has the same complete tax determination
+under any two sets of return facts, including missing or inconsistent filing facts. -/
+theorem publicFormationResponse_filing_independent (x : Exchange) (audit : Bool)
+    (first second : Option ReportingFacts) :
+    (publicFormationResponse {x with reporting := first} audit).determination =
+      (publicFormationResponse {x with reporting := second} audit).determination := by
+  suffices same : ∀ (clean : Exchange),
+      (assessmentWithFiling clean audit first).determination =
+        (assessmentWithFiling clean audit second).determination from same {x with reporting := none}
+  intro clean
+  unfold assessmentWithFiling
+  cases assessExact clean <;> rfl
+
+private def decodeFiling (raw : Json) : Except String (Option ReportingFacts) := do
+  let facts : Option ReportingFacts ← fromJson? raw
+  checkInputKeys raw (toJson facts) "$.reporting"
+  return facts
+
+private def assessWithFilingInput (x : Exchange) (audit : Bool) (raw : Json) : PublicFormationResponse :=
+  match decodeFiling raw with
+  | .ok facts => publicFormationResponse {x with reporting := facts} audit
+  | .error detail =>
+    let result := publicFormationResponse {x with reporting := none} audit
+    let issue := review .invalid "reportingInput" "Reg. §1.351-3(a),(b)"
+      ("correct the return attachment fields: " ++ detail)
+    {result with filing := some (reviewJson issue)}
+
+/-- Even an undecodable return attachment preserves the complete economic
+determination. The economic exchange itself must still decode successfully. -/
+theorem filingInput_preserves_determination (x : Exchange) (audit : Bool) (raw : Json) :
+    (assessWithFilingInput x audit raw).determination =
+      (publicFormationResponse {x with reporting := none} audit).determination := by
+  unfold assessWithFilingInput
+  cases decodeFiling raw with
+  | error _ => rfl
+  | ok facts => exact publicFormationResponse_filing_independent x audit facts none
+
+private def readPublicFormation (source : String) (audit : Bool) : Except String PublicFormationResponse := do
+  let input ← Json.parse source
+  let economic ← readExchange (withoutKey "reporting" input)
+  let x := {economic with auditSection351 := if audit then some true else none}
+  return assessWithFilingInput x audit (input.getObjValD "reporting")
+
+def formationCLI (args : List String) : IO UInt32 := do
+  if args == ["--example"] then
+    IO.println (withoutKey "bindingNewShareSale" (withoutKey "bindingOldShareSale" (withoutKey "auditSection351" (toJson exampleInput)))).pretty
+    return 0
+  if args == ["--help"] then
+    IO.println "corp351 [--v1] [input.json]   Read a 2025 exchange from a file or stdin. --example prints a complete input. --v1 includes the evaluated Section 351 control and consideration trace."
+    return 0
+  let audit := args.contains "--v1"
+  let source ← match args.filter (· != "--v1") with
+    | [] => (← IO.getStdin).readToEnd
+    | [file] => IO.FS.readFile file
+    | _ => IO.eprintln "usage: corp351 [input.json | --example]" *> pure ""
+  match readPublicFormation source audit with
+  | .error message => IO.eprintln message; return 2
+  | .ok response =>
+    let output := response.toJson
+    IO.println output.pretty
+    return 0
+
+end Legal.USTax.Corporate
+
+def main := Legal.USTax.Corporate.formationCLI

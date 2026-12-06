@@ -1,0 +1,208 @@
+import LegalProofs.USTax.Corporate.RelatedAcquisition
+
+namespace Legal.USTax.Corporate
+
+def bootGain (value basis boot : Nat) := min (value - basis) boot
+
+/-- An unencumbered asset or identified portion, with values at the exchange. -/
+structure DistributedAsset where
+  lot : Nat
+  value : Nat
+  basis : Nat
+  deriving Repr, BEq
+
+structure MergerBlock where
+  block : Nat
+  value : Nat
+  basis : Nat
+  /-- Economically reasonable terms specifically assigning boot to this block.
+  Unspecified blocks share the unassigned consideration in proportion to FMV. -/
+  specifiedBoot : Option Nat := none
+  deriving Repr, BEq
+
+structure MergerShareholder where
+  owner : Nat
+  sharesReceived : Nat
+  cash : Nat
+  /-- IDs of acquirer-origin assets passed on unchanged under the plan. -/
+  acquirerLots : List Nat
+  /-- Separate, target-owned ordinary property distributed as §356 consideration. -/
+  targetProperty : List DistributedAsset
+  blocks : List MergerBlock
+  dividendEffect : Option Bool := none
+  ratableEP : Option Nat := none
+  deriving Repr, BEq
+
+/-- Direct acquisitive C/D exchange (no divisive distribution or triangular
+consideration). Target-group control is measured under §§368(a)(2)(H), 304(c). -/
+structure AcquisitiveTransfer where
+  substantiallyAll : Option Bool
+  completeDistribution : Option Bool
+  targetGroupAfter : Control304
+  votingStockFor368 : Bool
+  deriving Repr, BEq
+
+def votingConsiderationC (voting boot gross : Nat) : Bool :=
+  voting > 0 && (boot == 0 || 5*voting ≥ 4*gross)
+
+def acquisitiveType (f : AcquisitiveTransfer) (stock boot gross : Nat) : Option String :=
+  if f.substantiallyAll != some true || f.completeDistribution != some true then none
+  else if f.targetGroupAfter.controls then some "D"
+  else if f.votingStockFor368 && votingConsiderationC stock boot gross then some "C"
+  else none
+
+/-- Documented legal finding for the jointly applicable D and section 355
+rules on the identified distribution. A negative can reflect any failed condition. -/
+structure MergerDivisiveDistributionFinding where
+  target : Nat
+  acquirer : Nat
+  distributionDate : Nat
+  reference : String
+  jointlyQualifies : Bool
+  deriving Repr, BEq
+
+structure DirectAssetPlan where
+  target : Nat
+  acquirer : Nat
+  stockClass : Nat
+  /-- State-law merger with the direct domestic survivor. Common requirements
+  include continuity, business purpose, party status and applicable exclusions. -/
+  statutoryMerger : Option Bool
+  commonRequirements : Option Bool
+  shareholders : List MergerShareholder
+  acquisitiveTransfer : Option AcquisitiveTransfer := none
+  /-- Whether each identified companion's noncash boot exchange falls outside
+  the reorganization plan for purposes of §351(f). -/
+  companionBootOutsidePlan : Option (List (Nat × Bool)) := none
+  /-- Cohort finding for a separately assessed companion stock issue in the
+  direct court Type G and §355 overlap. Records whether the G debtor's
+  property-for-stock transfer participates in that issuance's §351 group. -/
+  courtGCompanionGroup : Option Bool := none
+  /-- Actual holdings immediately before the target's distribution. The
+  companion group uses its own section 351 register. -/
+  targetPreDistributionHoldings : Option (List Holding) := none
+  targetDivisiveDistribution : Option MergerDivisiveDistributionFinding := none
+  deriving Repr, BEq
+
+structure MergerBlockPosting where
+  block : Nat
+  realized : Int
+  stockValue : Nat
+  boot : Nat
+  recognized : Nat
+  replacementBasis : Nat
+  deriving Repr, BEq
+
+structure MergerPropertyPosting where
+  lot : Nat
+  sourceCorporation : Nat
+  shareholderBasis : Nat
+  /-- Acquirer's §1001 realization, before loss limitations. -/
+  acquirerRealized : Int
+  targetDistributionGain : Nat
+  deriving Repr, BEq
+
+structure MergerPendingBlock where
+  block : Nat
+  stockValue : Nat
+  boot : Nat
+  surrenderedBasis : Nat
+  realized : Int
+  /-- Known §356 amount when only basis placement remains open. -/
+  recognized356 : Option Nat
+  deriving Repr, BEq
+
+structure MergerHolderPosting where
+  owner : Nat
+  sharesReceived : Nat
+  cash : Nat
+  stockValue : Nat
+  blocks : List MergerBlockPosting
+  property : List MergerPropertyPosting
+  pendingBlocks : List MergerPendingBlock
+  recognized : Option Nat
+  dividend : Option Nat
+  exchangeGain : Option Nat
+  deriving Repr, BEq
+
+structure MergerAssetBasis where
+  lot : Nat
+  basis : Nat
+  deriving Repr, BEq
+
+/-- Section 362(d)(1) limits the increase from attributed liability gain. -/
+def mergerDebtAssetBasis (basis value attributedGain : Nat) : Nat :=
+  basis + min attributedGain (value - basis)
+
+theorem mergerDebtAssetBasis_fixed (basis value : Nat) (capped : value ≤ basis)
+    (attributedGain : Nat) : mergerDebtAssetBasis basis value attributedGain = basis := by
+  simp [mergerDebtAssetBasis, Nat.sub_eq_zero_of_le capped]
+
+theorem mergerDebtAssetBasis_bounds (basis value attributedGain totalGain : Nat)
+    (withinTotal : attributedGain ≤ totalGain) :
+    basis ≤ mergerDebtAssetBasis basis value attributedGain ∧
+      mergerDebtAssetBasis basis value attributedGain ≤ basis + min totalGain (value - basis) := by
+  unfold mergerDebtAssetBasis
+  omega
+
+structure MergerPosting where
+  reorganizationType : String
+  target : Nat
+  acquirer : Nat
+  targetExchangeGain : Option Nat
+  targetDistributionGain : Nat
+  acquirerOwnShareGain : Nat
+  acquiredAssets : List MergerAssetBasis
+  shareholders : List MergerHolderPosting
+  targetDebtReview : Option FormationReview := none
+  deriving Repr, BEq
+
+def mergerGap := review .gap "reorganization" "§351(f)" "determine the reorganization type and trace the consideration, parties and plan distributions"
+
+def MergerBlock.post (b : MergerBlock) (boot : Nat) : MergerBlockPosting :=
+  let gain := bootGain b.value b.basis boot
+  ⟨b.block,(b.value : Int)-b.basis,b.value-boot,boot,gain,b.basis+gain-boot⟩
+
+def mergerDividend (gain : Nat) (effect : Option Bool) (ep : Option Nat) : Option Nat :=
+  if gain == 0 || ep == some 0 || effect == some false then some 0
+  else if effect == some true then ep.map (min gain)
+  else none
+
+def MergerShareholder.post (h : MergerShareholder) (target acquirer : Nat) (assets : List DistributedAsset) :
+    Except FormationReview MergerHolderPosting := do
+  let fromAcquirer := assets.filter (fun a => h.acquirerLots.contains a.lot)
+  let property := (fromAcquirer.map fun a =>
+    (⟨a.lot,acquirer,a.value,(a.value : Int)-a.basis,0⟩ : MergerPropertyPosting)) ++
+    h.targetProperty.map fun a => ⟨a.lot,target,a.value,0,a.value-a.basis⟩
+  let boot := h.cash + (property.map (·.shareholderBasis)).sum
+  let value := (h.blocks.map (·.value)).sum
+  let assigned := (h.blocks.filterMap (·.specifiedBoot)).sum
+  let unassigned := ((h.blocks.filter (·.specifiedBoot.isNone)).map (·.value)).sum
+  if !(h.blocks.map (·.block)).Nodup || h.blocks.isEmpty || h.blocks.any (fun b =>
+      b.value == 0 || b.specifiedBoot.any (· > b.value)) || assigned > boot || boot-assigned > unassigned then
+    throw (review .invalid "mergerBlockTerms" "Reg. §1.356-1(b)" "reconcile old-share values, individually identified blocks and assigned boot")
+  let cashOnly := boot == value
+  if cashOnly != (h.sharesReceived == 0) then
+    throw (review .invalid "mergerHolderShares" "§354, §356" "shares received must match the stock consideration assigned to this holder")
+  let rows ← h.blocks.mapM fun b => do
+    let k ← match b.specifiedBoot with
+      | some k => pure k
+      | none => allocateAmount (boot-assigned) b.value unassigned
+    let r := b.post k
+    return (b,r)
+  let unsettled := fun (r : MergerBlockPosting) => cashOnly || (r.stockValue == 0 && r.replacementBasis > 0)
+  let known := rows.filterMap fun (_,r) => if unsettled r then none else some r
+  let pending := rows.filterMap fun (b,r) => if unsettled r then
+    some (⟨r.block,r.stockValue,r.boot,b.basis,r.realized,if cashOnly then none else some r.recognized⟩ : MergerPendingBlock)
+    else none
+  let gain := if cashOnly then none else some ((rows.map fun (_,r) => r.recognized).sum)
+  let div := gain.bind fun g => mergerDividend g h.dividendEffect h.ratableEP
+  return ⟨h.owner,h.sharesReceived,h.cash,value-boot,known,property,pending,gain,div,do return (← gain)-(← div)⟩
+
+def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
+  {m with shareholders := m.shareholders.map fun h => {h with
+    cash := k*h.cash, ratableEP := h.ratableEP.map (k*·)
+    targetProperty := h.targetProperty.map fun a => {a with value := k*a.value, basis := k*a.basis}
+    blocks := h.blocks.map fun b => {b with value := k*b.value, basis := k*b.basis, specifiedBoot := b.specifiedBoot.map (k*·)}}}
+
+end Legal.USTax.Corporate

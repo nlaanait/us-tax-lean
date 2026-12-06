@@ -1,0 +1,545 @@
+import LegalProofs.USTax.Corporate.AssumedExpense
+import LegalProofs.USTax.Corporate.ShareSurrender
+import LegalProofs.USTax.Corporate.RelatedAcquisition
+
+namespace Legal.USTax.Corporate
+
+/-- First established event after an issuer transfers substantially nonvested shares
+for its own services. Sale is an arm's-length disposition. -/
+inductive AwardEvent83 where
+  | vest (date marketValue : Nat)
+  | sale (date proceeds : Nat)
+  | forfeiture (date : Nat)
+  deriving Repr, BEq, Inhabited
+
+def AwardEvent83.date : AwardEvent83 → Nat
+  | .vest d _ | .sale d _ | .forfeiture d => d
+
+/-- A direct award for which the service provider pays zero. Grant value ignores
+lapse restrictions. Election validity is a finding under §83(b) and Reg. §1.83-2. -/
+structure ServiceAward83 where
+  block : Nat
+  grantValue : Nat
+  validElection : Bool
+  firstEvent : Option AwardEvent83 := none
+  stockClass : Nat
+  shares : Nat
+  deriving Repr, Inhabited
+
+structure AwardPosting83 where
+  block : Nat
+  closingIncome : Nat
+  employeeOwnsAtClosing : Bool
+  closingBasis : Nat
+  holdingPeriodRunsAfter : Option Nat
+  eventDate : Option Nat
+  eventCompensation : Option Nat
+  dispositionRealization : Option Int
+  remainingBasisAfterEvent : Option Nat
+  deriving Repr, BEq
+
+def ServiceAward83.post (a : ServiceAward83) (closing : Nat) (paid : Nat := 0)
+    (forfeitureRefund : Nat := 0) : AwardPosting83 := Id.run do
+  let income := if a.validElection then a.grantValue - paid else 0
+  let stockBasis := if a.validElection then paid + income else 0
+  let period := if a.validElection then some closing else none
+  let row : AwardPosting83 := ⟨a.block,income,a.validElection,stockBasis,period,a.firstEvent.map AwardEvent83.date,none,none,none⟩
+  match a.firstEvent with
+  | none => return row
+  | some (.vest date value) =>
+    return {row with
+      eventCompensation := some (if a.validElection then 0 else value - paid),
+      remainingBasisAfterEvent := some (if a.validElection then stockBasis else paid + (value - paid)),
+      holdingPeriodRunsAfter := period.orElse fun _ => some date}
+  | some (.sale _ proceeds) =>
+    return {row with
+      eventCompensation := some (if a.validElection then 0 else proceeds - paid),
+      dispositionRealization := if a.validElection then some ((proceeds : Int) - stockBasis) else none,
+      remainingBasisAfterEvent := some 0}
+  | some (.forfeiture _) =>
+    return {row with eventCompensation := some 0, dispositionRealization := some ((forfeitureRefund : Int) - paid), remainingBasisAfterEvent := some 0}
+
+theorem ServiceAward83.vest_income_once (a : ServiceAward83) (d v closing : Nat)
+    (h : a.firstEvent = some (.vest d v)) :
+    (a.post closing).closingIncome + ((a.post closing).eventCompensation.getD 0) =
+      (if a.validElection then a.grantValue else v) := by
+  cases a with | mk b g e ev c n => cases e <;> simp_all [ServiceAward83.post]
+
+theorem ServiceAward83.elected_paid_basis (a : ServiceAward83) (date paid : Nat)
+    (h : a.validElection = true) :
+    (a.post date paid).closingBasis = max a.grantValue paid := by
+  cases a with
+  | mk b v elect ev cls n =>
+    simp only at h
+    subst elect
+    cases ev with
+    | none => simp [ServiceAward83.post]; omega
+    | some event => cases event <;> simp [ServiceAward83.post] <;> omega
+
+inductive FounderServiceRecipient where
+  | payingFounder | issuer
+  /-- Vested X stock supplied by an individual shareholder for a direct,
+  controlled corporate employer Y on separate-company facts, with no payment
+  for the shares. The table is Y's outstanding stock at the service transfer. -/
+  | controlledSubsidiary (parent employer : Nat) (holdings : List Holding)
+  deriving Repr, BEq
+
+/-- Amount allowable in the service recipient's transfer-year tax accounts
+after expense character, accounting method and applicable limits. -/
+inductive FounderExpenseTreatment where
+  | ordinaryCurrent | noCurrentDeduction | currentPortion (amount : Nat)
+  deriving Repr, BEq
+
+inductive FounderBasisBlock where
+  | original (stockClass : Nat) | fromTransfer (index : Nat) | preexistingClass (stockClass : Nat)
+  deriving Repr, BEq, DecidableEq
+
+structure SubsidiaryServiceLot where
+  lot : Nat
+  stockClass : Nat
+  shares : Nat
+  basisIncrease : Nat
+  deriving Repr, BEq
+
+/-- Attribution for an ordinary §302 redemption of the payer's own issuer
+stock. Other grounds include any independently established waiver or meaningful
+reduction. The special §304 attribution rules do not govern these fractions. -/
+structure PayerOwnership302 where
+  votesBefore : Fraction304
+  votesAfter : Fraction304
+  commonBefore : Fraction304
+  commonAfter : Fraction304
+  ownsAnyStockAfter : Bool
+  disqualifyingSeries : Bool
+  otherExchangeGround : Option Bool := none
+  deriving Repr, BEq
+
+def PayerOwnership302.valid (r : PayerOwnership302) : Bool :=
+  [r.votesBefore,r.votesAfter,r.commonBefore,r.commonAfter].all Fraction304.valid &&
+    (r.ownsAnyStockAfter || r.votesAfter.owned + r.commonAfter.owned == 0)
+
+def PayerOwnership302.exchange (r : PayerOwnership302) : Option Bool :=
+  (⟨r.votesBefore,r.votesAfter,r.commonBefore,r.commonAfter,r.ownsAnyStockAfter,
+    r.disqualifyingSeries,r.otherExchangeGround,none,none⟩ : RedemptionFacts304).exchangeTreatment
+
+structure PayerCashFacts where
+  ownership : Option PayerOwnership302 := none
+  /-- Earnings and profits available for this distribution after §316 allocation. -/
+  availableEP : Option Nat := none
+  /-- Identified single-basis redeemed interest, entirely traced to the block
+  the payer supplied. Other source lots require their own basis tracing. -/
+  basisFromContributedBlock : Option Nat := none
+  deriving Repr, BEq
+
+structure PayerCashPosting where
+  distribution : Nat
+  exchangeTreatment : Option Bool
+  dividend : Option Nat
+  basisUsed : Option Nat
+  gainAboveBasis : Option Nat
+  exchangeRealization : Option Int
+  deriving Repr, BEq
+
+def PayerCashFacts.post (f : PayerCashFacts) (paid : Nat) : PayerCashPosting :=
+  let exchange := f.ownership.bind PayerOwnership302.exchange
+  match exchange with
+  | none => ⟨paid,none,none,none,none,none⟩
+  | some true => ⟨paid,exchange,some 0,f.basisFromContributedBlock,some 0,
+      f.basisFromContributedBlock.map fun b => (paid : Int) - b⟩
+  | some false =>
+    let dividend := f.availableEP.map (min paid)
+    let excess := dividend.map (paid - ·)
+    let recovery := excess.bind fun n => if n == 0 then some 0 else f.basisFromContributedBlock.map (min n)
+    let gain := do return (← excess) - (← recovery)
+    ⟨paid,exchange,dividend,recovery,gain,none⟩
+
+/-- On §301 treatment these three amounts exhaust the payment for any
+available E&P and any established basis of the stock receiving the distribution. -/
+theorem PayerCashFacts.distribution_accounts (f : PayerCashFacts) (price ep basis : Nat)
+    (hc : f.ownership.bind PayerOwnership302.exchange = some false)
+    (he : f.availableEP = some ep) (hb : f.basisFromContributedBlock = some basis) :
+    let r := f.post price
+    (do return (← r.dividend) + (← r.basisUsed) + (← r.gainAboveBasis)) = some price := by
+  simp [PayerCashFacts.post,hc,he,hb]
+  split <;> rename_i h <;> simp_all <;> omega
+
+/-- A single unencumbered tangible investment asset delivered by the employee at the
+award closing. The asset passes immediately from the issuer to the founder.
+The taxable-disposition finding excludes a separate nonrecognition exchange. -/
+structure FounderPriceProperty where
+  asset : Nat
+  marketValue : Nat
+  employeeBasis : Nat
+  /-- An affirmative or negative finding on separate taxable disposition.
+  Omit when the treatment of the price parcel is unestablished. -/
+  separateTaxableDisposition : Option Bool := none
+  /-- Established holding-period start, including any applicable tacking. -/
+  holdingPeriodStartsAfter : Option Nat := none
+  collectible408m : Option Bool := none
+  deriving Repr, BEq
+
+structure FounderPricePropertyPosting where
+  asset : Nat
+  marketValue : Nat
+  employeeRealization : Int
+  employeeRecognizedGain : Nat
+  employeeLossAfter267 : Option Nat
+  issuerReceiptBasis : Nat
+  issuerDistributionGain : Nat
+  founderReceiptBasis : Nat
+  founderAcquired : Nat
+  employeeLongTerm : Option Bool
+  /-- The long-term collectible classification under §1(h)(5), before netting. -/
+  employeeLongTermCollectible : Option Bool
+  deriving Repr, BEq
+
+/-- §1.1032-1(d) distinguishes cost and carryover basis. For a separate
+taxable acquisition the issuer pays market value. Both bases coincide for
+a standalone at-cost asset. Immediate redistribution leaves no §311(b) gain. -/
+def FounderPriceProperty.post (p : FounderPriceProperty) (closing : Nat) (lossDisallowed267 : Option Bool) :
+    Except FormationReview FounderPricePropertyPosting := do
+  if p.marketValue != p.employeeBasis && p.separateTaxableDisposition != some true then
+    throw (review .gap "awardPropertyExchange" "§§83, 351, 358, 362, Reg. §1.1032-1(d)"
+      "determine the employee and issuer bases when the award price parcel may itself qualify for nonrecognition")
+  let realized := (p.marketValue : Int) - p.employeeBasis
+  let loss := p.employeeBasis - p.marketValue
+  let allowed := if loss == 0 then some 0 else lossDisallowed267.map fun barred => if barred then 0 else loss
+  let long := p.holdingPeriodStartsAfter.map fun start => decide (closing > start + 10000)
+  let collectible := if long == some false || p.collectible408m == some false then some false
+    else if long == some true then p.collectible408m else none
+  return ⟨p.asset,p.marketValue,realized,p.marketValue-p.employeeBasis,allowed,p.marketValue,0,
+    p.marketValue,closing,long,collectible⟩
+
+theorem FounderPriceProperty.at_cost (asset value closing : Nat) (route barred : Option Bool) :
+    (FounderPriceProperty.mk asset value value route none none).post closing barred =
+      .ok ⟨asset,value,0,0,some 0,value,0,value,closing,none,none⟩ := by
+  simp [FounderPriceProperty.post] <;> rfl
+
+/-- Before annual loss limits, a separate taxable transfer with no §267
+disallowance accounts for the whole economic gain or loss of this parcel. -/
+theorem FounderPriceProperty.taxable_gain_less_loss (p : FounderPriceProperty) (closing : Nat)
+    (taxable : p.separateTaxableDisposition = some true) :
+    (p.post closing (some false)).toOption.map (fun r =>
+      (r.employeeRecognizedGain : Int) - (r.employeeLossAfter267.getD 0 : Int)) =
+      some ((p.marketValue : Int) - p.employeeBasis) := by
+  simp [FounderPriceProperty.post,taxable, Except.pure, pure]
+  split <;> simp [Except.toOption] <;> omega
+
+/-- A complete issuer portfolio immediately before receiving the price parcel.
+Items with uncertain classification belong in other assets for the statutory
+upper bound. Earlier contributed assets count only if still present. -/
+structure AwardPricePortfolio where
+  closing : Nat
+  operatingAssetsValue : Nat
+  otherAssetsValue : Nat
+  deriving Repr, BEq
+
+/-- Separately priced property shares in an independently contracted
+employee award. The issuer receives an unencumbered parcel under the payment
+rule of Reg. §1.83-6(d)(1) before immediately distributing it to the founder.
+The share count identifies the property price within the mixed award. -/
+structure AwardPriceExchange where
+  propertyShares : Nat
+  /-- Contract and settlement records establish a separate closing after the original issue. -/
+  independentClosingAfterFounderIssuance : Bool
+  domesticOperatingIssuer : Bool
+  noBindingStockDisposition : Bool
+  /-- Tax ownership immediately after the identified award closing. -/
+  postAwardTaxHoldings : Option (List Holding) := none
+  portfolioBeforePayment : Option AwardPricePortfolio := none
+  deriving Repr, BEq
+
+private def FounderPriceProperty.postQualified (p : FounderPriceProperty)
+    (closing : Nat) : FounderPricePropertyPosting :=
+  ⟨p.asset,p.marketValue,(p.marketValue : Int) - p.employeeBasis,0,some 0,p.employeeBasis,
+    p.marketValue-p.employeeBasis,p.marketValue,closing,none,none⟩
+
+/-- For an appreciated price parcel, the independently taxable sale and
+the qualified transfer followed by the issuer's distribution recognize the
+same appreciation in different hands. The founder receives a fresh FMV
+basis on either route. -/
+theorem FounderPriceProperty.appreciation_by_recipient (p : FounderPriceProperty)
+    (closing : Nat) (appreciated : p.employeeBasis ≤ p.marketValue) :
+    let q := p.postQualified closing
+    (({p with separateTaxableDisposition := some true} : FounderPriceProperty).post closing none).toOption.map
+      (fun sold => (sold.employeeRecognizedGain,sold.issuerDistributionGain,sold.founderReceiptBasis)) =
+      some (q.issuerDistributionGain,q.employeeRecognizedGain,q.founderReceiptBasis) ∧
+    q.issuerReceiptBasis + q.issuerDistributionGain = p.marketValue ∧
+    q.issuerDistributionGain = p.marketValue - p.employeeBasis := by
+  constructor
+  · simp [FounderPriceProperty.post,FounderPriceProperty.postQualified,Except.toOption,Except.pure,pure]
+  · exact ⟨by change p.employeeBasis + (p.marketValue - p.employeeBasis) = p.marketValue; omega, rfl⟩
+
+/-- Substantially nonvested issuer shares supplied for services
+to the issuer. Fiscal months describe regular twelve-month tax years. -/
+structure RestrictedFounderAward where
+  validElection : Bool
+  firstEvent : Option AwardEvent83 := none
+  providerYearEndMonth : Option Nat := none
+  issuerYearEndMonth : Option Nat := none
+  forfeitedToPayingFounder : Option Bool := none
+  /-- Total issuer benefit allowable under §1.83-6(c), including capitalized
+  amounts and disregarding reasonableness. Only relevant upon forfeiture. -/
+  forfeitureBenefit : Option Nat := none
+  /-- Purchase price refunded in cash by the person to whom the shares are
+  forfeited. Separate termination pay is outside this contract amount. -/
+  forfeiturePriceRefund : Option Nat := none
+  amountPaidToPayingFounder : Nat := 0
+  priceProperties : List FounderPriceProperty := []
+  priceExchange : Option AwardPriceExchange := none
+  /-- Same individual and issuer for every price parcel in this closing. -/
+  priceLossDisallowed267 : Option Bool := none
+  payerCashFacts : Option PayerCashFacts := none
+  deriving Repr, BEq
+
+def RestrictedFounderAward.totalPrice (a : RestrictedFounderAward) : Nat :=
+  a.amountPaidToPayingFounder + (a.priceProperties.map FounderPriceProperty.marketValue).sum
+
+def AwardEvent83.scale (event : AwardEvent83) (k : Nat) := match event with
+  | .vest d v => AwardEvent83.vest d (k*v)
+  | .sale d v => .sale d (k*v)
+  | .forfeiture d => .forfeiture d
+
+def RestrictedFounderAward.employeeAward (a : RestrictedFounderAward) (block cls shares value : Nat) :
+    ServiceAward83 := ⟨block,value,a.validElection,a.firstEvent,cls,shares⟩
+
+/-- YYYYMM of the regular tax year ending in the given month that contains ym. -/
+private def containingYear (ym month : Nat) := (ym / 100 + (if ym % 100 > month then 1 else 0))*100 + month
+
+structure RestrictedFounderPosting where
+  employee : AwardPosting83
+  inclusionDate : Option Nat
+  providerTaxYearEnd : Option Nat
+  /-- §83(h) matching year if a deduction is allowable. -/
+  issuerDeductionTaxYearEnd : Option Nat
+  eventIssuerDeduction : Option Nat
+  /-- Gross income in the forfeiture year. Returned shares cost the payer zero
+  and take the basis included in that shareholder's gross income. -/
+  issuerForfeitureIncome : Option Nat
+  payerForfeitureIncome : Option Nat
+  /-- Cash-only legacy output. Mixed or property-only payments use payerDistribution. -/
+  payerCash : Option PayerCashPosting := none
+  payerDistribution : Option PayerCashPosting := none
+  priceProperties : List FounderPricePropertyPosting := []
+  priceSection351 : Option Bool := none
+  priceHoldingPeriodReview : Option FormationReview := none
+  forfeitureIsSaleOrExchange : Option Bool := none
+  payerBasisInForfeitedStock : Option Nat := none
+  deriving Repr, BEq
+
+structure FounderServiceFacts where
+  serviceRecipient : FounderServiceRecipient
+  expense : Option FounderExpenseTreatment := none
+  restrictedIssuerAward : Option RestrictedFounderAward := none
+  /-- Established additions to each retained block. Preexisting shares outside
+  the issuance ledger are grouped by class. -/
+  assignments : List (FounderBasisBlock × Nat) := []
+  /-- Optional complete allocation to Y stock acquired by X in this formation. -/
+  subsidiaryLots : Option (List SubsidiaryServiceLot) := none
+  deriving Repr, BEq
+
+def FounderServiceFacts.scale (f : FounderServiceFacts) (k : Nat) : FounderServiceFacts :=
+  {f with
+    restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+      forfeiturePriceRefund := a.forfeiturePriceRefund.map (k*·)
+      amountPaidToPayingFounder := k*a.amountPaidToPayingFounder
+      priceProperties := a.priceProperties.map fun p => {p with marketValue := k*p.marketValue, employeeBasis := k*p.employeeBasis}
+      priceExchange := a.priceExchange.map fun e => {e with
+        portfolioBeforePayment := e.portfolioBeforePayment.map fun p => {p with
+          operatingAssetsValue := k*p.operatingAssetsValue
+          otherAssetsValue := k*p.otherAssetsValue}}
+      payerCashFacts := a.payerCashFacts.map fun f => {f with
+        availableEP := f.availableEP.map (k*·)
+        basisFromContributedBlock := f.basisFromContributedBlock.map (k*·)}
+      firstEvent := a.firstEvent.map (·.scale k), forfeitureBenefit := a.forfeitureBenefit.map (k*·)}
+    subsidiaryLots := f.subsidiaryLots.map fun ls => ls.map fun l => {l with basisIncrease := k*l.basisIncrease}
+    assignments := f.assignments.map fun (id,n) => (id,k*n)
+    expense := f.expense.map fun e => match e with
+      | .currentPortion n => .currentPortion (k*n) | other => other}
+
+structure SubsidiaryServicePosting where
+  parent : Nat
+  employer : Nat
+  employerDeduction : Option Nat
+  employerRecognizedOnParentStock : Nat
+  parentBasisIncreaseInEmployer : Nat
+  lotAdjustments : Option (List SubsidiaryServiceLot)
+  deriving Repr, BEq
+
+structure FounderServicePosting where
+  transferIndex : Nat
+  payer : Nat
+  provider : Nat
+  serviceRecipient : FounderServiceRecipient
+  compensationIncome : Nat
+  providerStockBasis : Nat
+  issuerDeduction : Option Nat
+  payingFounderDeduction : Option Nat
+  issuerRecognizedOnOwnStock : Nat
+  contributedBasis : Option Nat
+  retainedBasisAdditions : List (FounderBasisBlock × Option Nat)
+  basisReview : Option FormationReview
+  subsidiary : Option SubsidiaryServicePosting := none
+  restrictedAward : Option RestrictedFounderPosting := none
+  deriving Repr, BEq
+
+/-- The service beneficiary takes the allowable current expense. A missing
+expense determination propagates only to that beneficiary. -/
+def FounderServiceRecipient.currentDeductions : FounderServiceRecipient → Option Nat → Option Nat × Option Nat
+  | .issuer, amount => (amount, some 0)
+  | .controlledSubsidiary .., _ => (some 0,some 0)
+  | .payingFounder, amount => (some 0, amount)
+
+theorem FounderServiceRecipient.deduction_incidence (r : FounderServiceRecipient) (allowed : Option Nat) :
+    (r.currentDeductions allowed).1 = (if r == .issuer then allowed else some 0) ∧
+    (r.currentDeductions allowed).2 = (if r == .payingFounder then allowed else some 0) := by
+  cases r <;> exact ⟨rfl,rfl⟩
+
+/-- The founder contributes the basis of the X shares. X's separate deemed
+cash contribution to Y equals their fair market value. -/
+def SubsidiaryServicePosting.ofAward (parent employer value : Nat) (expense : Option Nat)
+    (lots : Option (List SubsidiaryServiceLot)) : SubsidiaryServicePosting :=
+  ⟨parent,employer,expense,0,value,lots⟩
+
+theorem SubsidiaryServicePosting.basis_independent_of_expense (parent employer value : Nat)
+    (expense : Option Nat) (lots : Option (List SubsidiaryServiceLot)) :
+    (ofAward parent employer value expense lots).parentBasisIncreaseInEmployer = value ∧
+    (ofAward parent employer value expense lots).employerRecognizedOnParentStock = 0 := ⟨rfl,rfl⟩
+
+private def subsidiaryPosting (f : FounderServiceFacts) (payer provider value : Nat) (current : Option Nat)
+    (stockLots : List (Nat × Exposure)) : Except FormationReview (Option SubsidiaryServicePosting) := do
+  let bad := review .invalid "subsidiaryServiceTrace" "Reg. §1.1032-3(c),(e) Example 9, §368(c)"
+    "reconcile two distinct corporations, the employer's controlled stock, and any identified parent-owned lots"
+  let .controlledSubsidiary parent employer hs := f.serviceRecipient | do
+    if f.subsidiaryLots.isSome then throw bad
+    return none
+  if parent == employer || [payer,provider].any (fun o => o == parent || o == employer) ||
+      !(hs.map (fun h => (h.owner,h.stockClass))).Nodup || hs.any (fun h => h.shares == 0 ||
+        h.owner == employer || hs.any (fun r => r.stockClass == h.stockClass && r.votesPerShare != h.votesPerShare)) ||
+      !controls [parent] hs then throw bad
+  if let some ls := f.subsidiaryLots then
+    let owned := hs.filter (·.owner == parent)
+    let stock := stockLots.filter (fun (_,e) => e.stockIssuer? == some employer)
+    if !(ls.map (·.lot)).Nodup || stock.length != ls.length ||
+        (ls.map (·.basisIncrease)).sum != value || ls.any (fun l => l.shares == 0 ||
+          !(stock.lookup l.lot).any (fun e => e.identity == .security employer l.stockClass) ||
+          !owned.any (·.stockClass == l.stockClass)) ||
+        owned.any (fun h => ((ls.filter (·.stockClass == h.stockClass)).map (·.shares)).sum != h.shares) then throw bad
+  return some (.ofAward parent employer value current f.subsidiaryLots)
+
+def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider value : Nat)
+    (basis : Option (Nat × Nat)) (retained : List FounderBasisBlock)
+    (stockLots : List (Nat × Exposure) := []) (closing : Nat := 0) (cls : Nat := 0) (shares : Nat := 0)
+    (directVoteFloor : Option Fraction304 := none) (priceSection351 : Option Bool := none) :
+    Except FormationReview FounderServicePosting := do
+  let employee := f.restrictedIssuerAward.map fun a => (a.employeeAward index cls shares value).post closing a.totalPrice (a.forfeiturePriceRefund.getD 0)
+  let employee := employee.map fun old => if priceSection351 != some true then old else
+    let deferred := f.restrictedIssuerAward.elim 0 fun a =>
+      (a.priceProperties.map fun p => p.marketValue-p.employeeBasis).sum
+    {old with
+      closingBasis := old.closingBasis - deferred
+      remainingBasisAfterEvent := old.remainingBasisAfterEvent.map (· - deferred)
+      holdingPeriodRunsAfter := none}
+  let closingIncome := (employee.map (·.closingIncome)).getD value
+  let eventIncome := employee.bind (·.eventCompensation)
+  let taxableAmount := if let some a := f.restrictedIssuerAward then
+      if a.validElection then some closingIncome else eventIncome
+    else some value
+  let allowed := taxableAmount.bind fun amount => if amount == 0 then some 0 else
+    f.expense.map fun e => match e with
+      | .ordinaryCurrent => amount | .noCurrentDeduction => 0 | .currentPortion n => n
+  if (f.expense.any fun | .currentPortion n => taxableAmount.any (· < n) | _ => false) then
+    throw (review .invalid "founderServiceExpense" "Reg. §1.83-6(a)"
+      "the deduction cannot exceed compensation included for the covered transfer")
+  let singleBasis := basis.bind fun (g,l) => if g == l then some g else none
+  let payerDistribution := f.restrictedIssuerAward.bind fun a =>
+    if a.totalPrice == 0 && a.priceProperties.isEmpty then none
+    else some ((a.payerCashFacts.getD {}).post a.totalPrice)
+  let unspentBasis := singleBasis.bind fun b => match payerDistribution with
+    | none => some b
+    | some cash => cash.basisUsed.map (b - ·)
+  let current := if employee.any (!·.employeeOwnsAtClosing) then some 0 else allowed
+  let mut restricted := none
+  if let some a := f.restrictedIssuerAward then
+    let forfeit := a.firstEvent.any fun | .forfeiture _ => true | _ => false
+    if !(a.priceProperties.map FounderPriceProperty.asset).Nodup ||
+        (a.priceLossDisallowed267.isSome && a.priceProperties.isEmpty) ||
+        a.priceProperties.any (fun p => p.holdingPeriodStartsAfter.any (fun d => !calendarDate d || d > closing)) ||
+        (a.totalPrice == 0 && a.priceProperties.isEmpty && a.payerCashFacts.isSome) ||
+        a.payerCashFacts.any (fun c => c.ownership.any (fun o => !o.valid ||
+            (!o.ownsAnyStockAfter && !retained.isEmpty) || directVoteFloor.any (fun floor =>
+              o.votesAfter.owned * floor.outstanding < floor.owned * o.votesAfter.outstanding)) ||
+          c.basisFromContributedBlock.any (fun n => singleBasis.any (· < n))) ||
+        f.serviceRecipient != .issuer || !calendarDate closing || shares == 0 ||
+        [a.providerYearEndMonth,a.issuerYearEndMonth].any (fun m => m.any (fun n => n == 0 || n > 12)) ||
+        a.firstEvent.any (fun e => !calendarDate e.date || e.date ≤ closing) ||
+        (!forfeit && (a.forfeitedToPayingFounder.isSome || a.forfeitureBenefit.isSome || a.forfeiturePriceRefund.isSome)) ||
+        a.forfeiturePriceRefund.any (· > a.totalPrice) ||
+        a.forfeitureBenefit.any (fun n => n > closingIncome || current.any (· > n)) then
+      throw (review .invalid "restrictedFounderTrace" "§83, Reg. §1.83-6(a),(c),(d)"
+        "reconcile the issuer award, later event, fiscal months and any forfeiture-specific facts")
+    let property ← if priceSection351 == some true then
+        pure (a.priceProperties.map (·.postQualified closing))
+      else if priceSection351 == some false then
+        a.priceProperties.mapM fun p => {p with separateTaxableDisposition := some true}.post closing a.priceLossDisallowed267
+      else a.priceProperties.mapM (·.post closing a.priceLossDisallowed267)
+    if let some emp := employee then
+      let inclusion := if a.validElection then some closing else
+        a.firstEvent.bind fun | .vest d _ | .sale d _ => some d | .forfeiture _ => none
+      let providerEnd := inclusion.bind fun d => a.providerYearEndMonth.map (containingYear (d/100))
+      let issuerEnd := providerEnd.bind fun ym => a.issuerYearEndMonth.map (containingYear ym)
+      let recapture := a.forfeitureBenefit.orElse fun _ =>
+        if closingIncome == 0 || current == some closingIncome then some closingIncome else none
+      let payerIncome := if a.forfeitedToPayingFounder == some false then some 0 else
+        unspentBasis.bind fun n => if n == 0 || a.forfeitedToPayingFounder == some true then some n else none
+      restricted := some {
+        payerBasisInForfeitedStock := if forfeit && a.forfeitedToPayingFounder == some true then
+          payerIncome.map (· + a.forfeiturePriceRefund.getD 0) else none
+        payerCash := if property.isEmpty then payerDistribution else none
+        payerDistribution, priceProperties := property
+        priceSection351
+        priceHoldingPeriodReview := if priceSection351 == some true then some
+          (review .missing "awardPropertyStockHoldingPeriod" "§§83(f), 1223, Reg. §1.83-4(a)"
+            "establish the holding period separately for shares attributed to the exchanged parcel and services")
+          else none
+        forfeitureIsSaleOrExchange := if forfeit then some a.validElection else none,
+        employee := emp, inclusionDate := inclusion, providerTaxYearEnd := providerEnd,
+        issuerDeductionTaxYearEnd := issuerEnd, eventIssuerDeduction := eventIncome.bind fun n =>
+          if n == 0 then some 0 else allowed,
+        issuerForfeitureIncome := if forfeit then recapture else none,
+        payerForfeitureIncome := if forfeit then payerIncome else none}
+  let corporate := f.serviceRecipient != .payingFounder
+  let subsidiary ← subsidiaryPosting f payer provider value current stockLots
+  let deductions := f.serviceRecipient.currentDeductions current
+  let row : FounderServicePosting := {
+    transferIndex := index, payer, provider, serviceRecipient := f.serviceRecipient,
+    subsidiary, restrictedAward := restricted, compensationIncome := closingIncome, providerStockBasis := (employee.map (·.closingBasis)).getD closingIncome,
+    issuerDeduction := deductions.1,
+    payingFounderDeduction := deductions.2,
+    issuerRecognizedOnOwnStock := 0, contributedBasis := some 0, retainedBasisAdditions := [], basisReview := none}
+  let assigned := f.assignments
+  let bad := review .invalid "founderServiceBasisTrace" "Reg. §1.83-6(d)"
+    "attribute the contributed basis once among the paying shareholder's surviving stock blocks"
+  if !corporate then
+    if !assigned.isEmpty then throw bad
+    return row
+  if !(assigned.map Prod.fst).Nodup || assigned.any (fun (b,_) => !retained.contains b) then throw bad
+  let budget := unspentBasis
+  let known := (assigned.map Prod.snd).sum
+  let unknown := retained.length-assigned.length
+  if budget.any (fun n => known > n || (!retained.isEmpty && unknown == 0 && known != n)) then throw bad
+  let additions := retained.map fun b => (b,budget.bind fun n =>
+    (assigned.lookup b).orElse fun _ => retainedIncrement (n-known) unknown none)
+  let why := if payerDistribution.any (·.basisUsed.isNone) then
+      some (review .missing "payerCashRedemption" "§§301, 302, 316, Reg. §1.83-6(d)(1)"
+        "establish section 302 character, available earnings and profits or the basis trace for the deemed distribution to the shareholder")
+    else if basis.any (fun (g,l) => g != l) || (retained.isEmpty && budget.any (· > 0)) then
+      some (review .gap "founderServiceCarryover" "Reg. §1.83-6(d), §§1015, 1016"
+        "resolve the deemed contribution of dual-basis shares or a positive basis when the payer retains no issuer stock")
+    else if budget.isNone || additions.any (·.2.isNone) then
+      some (review .missing "founderServiceAllocation" "Reg. §1.83-6(d)"
+        "identify the transferred basis and its documented allocation among the paying shareholder's retained stock")
+    else none
+  return {row with contributedBasis := singleBasis, retainedBasisAdditions := additions, basisReview := why}
+
+end Legal.USTax.Corporate

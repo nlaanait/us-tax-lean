@@ -1,0 +1,25 @@
+name = "us_tax_lean"
+version = "0.1.0"
+defaultTargets = ["LegalProofs", "corp351"]
+
+[[lean_lib]]
+name = "LegalProofs"
+
+[[lean_lib]]
+name = "TaxCode"
+
+[[lean_exe]]
+name = "taxcheck"
+root = "TaxCode.Main"
+
+[[lean_exe]]
+name = "corp351"
+root = "LegalProofs.USTax.Corporate.Main"
+
+[[lean_lib]]
+name = "CorporateTaxTests"
+roots = [
+  "LegalProofs.USTax.Corporate.LifecycleTests",
+  "LegalProofs.USTax.Corporate.PartnershipTests",
+  "LegalProofs.USTax.Entity.Tests",
+]
