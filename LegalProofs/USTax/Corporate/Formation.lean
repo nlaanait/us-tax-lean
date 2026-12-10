@@ -2148,6 +2148,25 @@ private def controlledCashRightTerms (p : Transferor) (e : Earnout) (l : Lot) : 
       | some right => p.otherBoot == right && p.cash + right == l.value && right > 0
       | none => p.otherBoot == 0 && e.fixedCashAtClosing == some p.cash)
 
+/-- Reconcile the two reported debt classes even when their tax allocation
+requires a substantive review. The earnout supplies only qualifying debt. -/
+private def earnoutAssumedDebt (note : Option PurchaseNote) (e : Earnout) : Nat :=
+  e.qualifyingDebt + (if e.tracedUnvaluedRight then
+    (note.bind fun n => n.lots.find? (·.lot == e.lot)).elim 0 FinancedLot.otherDebt else 0)
+
+private def tracedControlledPackage (p : Transferor) : Bool :=
+  let rights := p.earnouts.getD []
+  !rights.isEmpty && rights.length == p.lots.length &&
+    rights.all (fun e => e.rightValue.isNone && e.tracedUnvaluedRight &&
+      p.lots.any (fun l => l.id == e.lot && (match l.exposure with | .operating _ => true | _ => false))) &&
+    (rights.map (fun e => e.fixedCashAtClosing.getD 0)).sum == p.cash &&
+    (rights.map (earnoutAssumedDebt p.purchaseNote)).sum == p.debt &&
+    p.stockValue + p.nonqualifiedPreferred + p.deductibleDebt == 0 &&
+    p.otherBoot == p.purchaseNote.elim 0 PurchaseNote.principal &&
+    p.purchaseNote.all (fun n => n.lots.all (fun f =>
+      rights.any (fun e => e.lot == f.lot && e.qualifyingDebt == f.qualifyingDebt &&
+        f.relatedBuyer.all (fun r => some r == e.relatedBuyer))))
+
 private def controlledContingentClosing (p : Transferor) (e : Earnout) (l : Lot) :
     Except FormationReview (Option RelatedContingentClosing) := do
   let some facts := e.controlledContingentFacts |
@@ -2163,6 +2182,9 @@ private def controlledContingentClosing (p : Transferor) (e : Earnout) (l : Lot)
   let buyerBasis := e.buyerRightCost.filter (· ≤ right) |>.map (p.cash+·)
   return some ⟨l.id,l.basis,p.cash,right,e.sellingCosts,
     l.value-l.basis-e.sellingCosts,right,buyerBasis⟩
+
+private def missingCollections := review .missing "earnoutCollectionRecords" "§453, Reg. §15a.453-1(c)"
+          "supply collection-year records to determine recognized gain and the buyer's basis posting"
 
 private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (reviewCourtLosses := false)
     (unsettledForeignOwner : Option Nat := none) :
@@ -2183,6 +2205,15 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
     for e in p.earnouts.getD [] do
       let some l := p.lots.find? (·.id == e.lot) | throw contingentIssue
       if e.barred453g then
+        let note := p.purchaseNote.bind fun n => n.lots.find? (·.lot == l.id)
+        let face := note.elim 0 FinancedLot.principal
+        let closingCash := e.fixedCashAtClosing
+        -- The at-par note is fixed consideration under clause (i). Its later
+        -- principal repayments are excluded from the contingent ledger.
+        let e := {e with
+          fixedCashAtClosing := e.fixedCashAtClosing.map (· + face),
+          sellingCosts := e.sellingCosts + note.elim 0 FinancedLot.sellingCosts,
+          recapture := e.recapture + note.elim 0 FinancedLot.recapture}
         validateEarnout e (x.date/10000) l.value l.basis (requireCollectionRecords := false)
         match controlledContingentClosing p e l with
         | .ok (some closing) => controlledSales := controlledSales ++ [closing]
@@ -2198,22 +2229,31 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
               if e.tracedUnvaluedRight then
                 collectionYears := collectionYears ++
                   relatedContingentCollectionYears l.id (x.date/10000) p.cash l.basis e.sellingCosts e.years
-          let noBasis := l.basis + e.sellingCosts + e.recapture == 0 &&
-            controlledCashRightTerms p e l && e.tracedUnvaluedRight && owner.isNone &&
-            p.expenseSchedule.isNone && p.purchaseNote.isNone && rightsValue p == 0 &&
-            (p.earnouts.getD []).length == 1
-          let issue := if noBasis then
-            review .missing "controlledContingentBuyerCost" "§1012, §453(g)(1)(B)(ii)"
-              "all principal received is seller gain; establish the amount of the contingent obligation included in the buyer's tax basis"
-            else review .gap "controlledContingentRatable" "§453(g)(1)(B)(ii)"
-              "determine ratable basis recovery and the recognition of contingent amounts without ascertainable fair market value"
-          earnoutReviews := (l.id,issue) :: earnoutReviews
+          let fixed := closingCash.orElse fun _ =>
+            if controlledCashRightTerms p e l then some p.cash else none
+          if controlledAllocationUnsupported e (x.date/10000) (fixed.getD 0 + face) || note.any (fun f => f.otherDebt != 0) then
+            earnoutReviews := (l.id,controlledAllocationIssue) :: earnoutReviews
+          else if let some fixedPrice := fixed then
+            if e.years.isEmpty then
+              earnoutReviews := (l.id,missingCollections) :: earnoutReviews
+            else
+              let sale ← postControlledFinancedFlows e (x.date/10000) l.basis fixedPrice face
+              let sale := {sale with years := controlledInterestYears e sale (note.elim [] FinancedLot.receipts)}
+              contingentSales := contingentSales ++ [sale]
+              if e.buyerRightCost.any (· > 0) then
+                earnoutReviews := (l.id,{controlledAllocationIssue with
+                  message := "resolve §453(g)(1)(C) inclusion timing before assigning positive closing cost to the unvalued right"}) :: earnoutReviews
+              else if sale.buyerCostAtClosing.isNone then
+                earnoutReviews := (l.id,review .missing "controlledContingentBuyerCost" "§1012, §453(g)(1)(B)(ii)"
+                  "establish buyer closing cost excluding unreceived contingent principal") :: earnoutReviews
+          else
+            earnoutReviews := (l.id,review .missing "controlledFixedConsideration" "§453(g)(1)(B)"
+              "identify the fixed consideration attributable to this parcel independently of the contingent right's value") :: earnoutReviews
         | .error why => earnoutReviews := (l.id,why) :: earnoutReviews
         continue
       if e.years.isEmpty then
         validateEarnout e (x.date/10000) l.value l.basis (requireCollectionRecords := false)
-        earnoutReviews := (e.lot,review .missing "earnoutCollectionRecords" "§453, Reg. §15a.453-1(c)"
-          "supply collection-year records to determine recognized gain and the buyer's basis posting") :: earnoutReviews
+        earnoutReviews := (e.lot,missingCollections) :: earnoutReviews
       else
         contingentSales := contingentSales ++ [← postEarnout e (x.date/10000) l.value l.basis]
     let mut conditionalNoteReviews := []
@@ -2221,6 +2261,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
       if let some s := p.expenseSchedule then
         validateConditionalAllocations s (p.lots.map fun a => (a.id,a.value))
       for l in n.lots do
+        if (p.earnouts.getD []).any (fun e => e.lot == l.lot && e.barred453g) then continue
         let some asset := p.lots.find? (·.id == l.lot) | throw qualifiedNoteIssue
         if let some s := p.expenseSchedule.filter (fun s => s.obligations.any (·.conditional)) then
           let conditionalSale : Except FormationReview (Option EarnoutPosting) := do
@@ -3103,9 +3144,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
     if let some s := p.expenseSchedule then validateExpenses s x.date p.deductibleDebt p.debt (p.lots.map (·.id))
     -- An independently priced cash sale can transfer one asset for a
     -- documented amount and a right with no ascertainable FMV.
-    let independentUnvalued := match p.lots, p.earnouts.getD [] with
-      | [lot], [right] => right.rightValue.isNone && right.tracedUnvaluedRight && controlledCashRightTerms p right lot
-      | _,_ => false
+    let independentUnvalued := tracedControlledPackage p
     if !independentUnvalued &&
         (p.lots.map (·.value)).sum != p.stockValue + p.cash + p.otherBoot + p.nonqualifiedPreferred + p.debt + p.deductibleDebt then
       if x.parties.length > 1 then
@@ -6193,13 +6232,13 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
         (input.reorganizationPlan && (r.commonWarrantAssets.getD []).any (·.lot == id)))
     if let some es := p.earnouts then
       if es.isEmpty || !(es.map (·.lot)).Nodup || !es.all (fun e => p.lots.any (·.id == e.lot)) ||
-          (es.map (·.valuedRightAmount)).sum > p.otherBoot - rightsValue p || (es.map (·.qualifyingDebt)).sum != p.debt ||
+          (es.map (·.valuedRightAmount)).sum > p.otherBoot - rightsValue p || (es.map (earnoutAssumedDebt p.purchaseNote)).sum != p.debt ||
           (!p.debtAllocation.isEmpty && (!(p.debtAllocation.map Prod.fst).Nodup ||
             (p.debtAllocation.map Prod.snd).sum != p.debt ||
             p.debtAllocation.any (fun (id,n) => !p.lots.any (·.id == id) ||
-              n != ((es.find? (·.lot == id)).map (·.qualifyingDebt)).getD 0))) then
+              n != ((es.find? (·.lot == id)).map (earnoutAssumedDebt p.purchaseNote)).getD 0))) then
         throw (review .invalid "earnoutTrace" "§453, §351(b)" "identify every earnout lot and reconcile the rights and qualifying mortgage amounts to the consideration")
-      if p.purchaseNote.isSome || p.expenseSchedule.isSome || p.deductibleDebt > 0 ||
+      if (p.purchaseNote.isSome && !tracedControlledPackage p) || p.expenseSchedule.isSome || p.deductibleDebt > 0 ||
           input.international.isSome ||
           input.assetPlan.any (fun plan => plan.target == p.id || input.bankruptcyStockForDebt) ||
           (input.bankruptcyStockForDebt && ((input.courtPayments.getD []).isEmpty || es.any (fun e => creditorSource e.lot))) ||
@@ -6209,7 +6248,7 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
       for e in es do
         if let some l := p.lots.find? (·.id == e.lot) then
           validateEarnout e (input.date/10000) l.value l.basis (requireCollectionRecords := false)
-          if e.rightValue.isNone && !controlledCashRightTerms p e l then throw contingentIssue
+          if e.rightValue.isNone && !tracedControlledPackage p then throw contingentIssue
     if let some assets := p.distributedAssets then
       if (assets.map (·.value)).sum != tangibleBoot p ||
           p.bootBasisToCorporation.any (· != (assets.map (·.basis)).sum) then
@@ -7538,13 +7577,11 @@ def separateOperatingPurchases (x : Exchange) : Except FormationReview (List Tra
     let (cashWithFinancing,debt,deductible) := terms.saleAmounts value price counted
     let cash ← match (soldEarnouts.filter (·.rightValue.isNone)) with
       | [] => pure (cashWithFinancing-saleBoot)
-      | [right] => do
-        let [lot] := bought | throw operatingPurchaseTerms
-        let some fixedCash := right.fixedCashAtClosing | throw operatingPurchaseTerms
-        if soldEarnouts.length != 1 || right.lot != lot.id || fixedCash > value ||
-            saleNote.isSome || !soldExpenses.isEmpty || terms.total != 0 then throw operatingPurchaseTerms
-        pure fixedCash
-      | _ => throw operatingPurchaseTerms
+      | rights => do
+        if rights.length != bought.length || soldEarnouts.length != rights.length ||
+            !soldExpenses.isEmpty || terms.total != (rights.map (earnoutAssumedDebt saleNote)).sum then
+          throw operatingPurchaseTerms
+        pure ((rights.map (fun e => e.fixedCashAtClosing.getD 0)).sum)
     if terms.total + price + saleBoot > value || cash > p.cash || saleBoot > p.otherBoot ||
         debt > p.debt || deductible > p.deductibleDebt ||
         (!p.debtAllocation.isEmpty && ((p.debtAllocation.filter (fun r => ids.contains r.1)).map Prod.snd).sum != debt) ||

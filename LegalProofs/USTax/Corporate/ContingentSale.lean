@@ -2,8 +2,8 @@ import LegalProofs.USTax.Corporate.Installment
 
 namespace Legal.USTax.Corporate
 
-/-- 2025, calendar years. Weights reflect the applicable contractual arithmetic
-component, with equal weights for an ordinary fixed term. A forecast is an
+/-- 2025, calendar years. Fixed terms use one entry per payment year. Nonuniform entries require
+review of the contractual formula and its authority. A forecast is an
 established eligible election under Reg. §15a.453-1(c)(6). -/
 inductive ContingentTerms where
   | maximum (grossPrice : Nat)
@@ -60,8 +60,8 @@ def Earnout.barred453g (e : Earnout) : Bool :=
 def Earnout.valuedRightAmount (e : Earnout) : Nat := e.rightValue.getD 0
 
 def Earnout.tracedUnvaluedRight (e : Earnout) : Bool :=
-  e.fixedCashAtClosing.isSome && e.qualifyingDebt == 0 && e.rightValueLower.isNone &&
-    e.buyerRightCost.isNone && e.barred453g &&
+  e.fixedCashAtClosing.isSome && e.rightValueLower.isNone &&
+    e.barred453g &&
     e.controlledContingentFacts.any (fun f =>
       f.whollyContingent && f.paymentAfterSaleYear && !f.closingFMVAscertainable)
 
@@ -267,8 +267,8 @@ def validateEarnout (e : Earnout) (saleYear value basis : Nat)
   let fixedPrice ← match e.rightValue, e.fixedCashAtClosing with
     | some right, none => pure (value-right)
     | none, some cash =>
-      if cash > value || !e.tracedUnvaluedRight then throw contingentIssue
-      pure cash
+      if cash + e.qualifyingDebt > value || !e.tracedUnvaluedRight then throw contingentIssue
+      pure (cash + e.qualifyingDebt)
     | _,_ => throw contingentIssue
   if e.valuedRightAmount+e.qualifyingDebt > value || e.recapture > value-(basis+e.sellingCosts) ||
       (requireCollectionRecords && e.years.isEmpty) ||
@@ -276,7 +276,7 @@ def validateEarnout (e : Earnout) (saleYear value basis : Nat)
     throw (review .invalid "earnoutRecords" "§453, Reg. §15a.453-1(c)" "reconcile consideration, recapture and one payment record per completed year beginning with the sale year")
   if e.relatedBuyer.any (fun r => r.totalValue == 0 || r.ownedValue > r.totalValue) then
     throw (review .invalid "earnoutBuyer" "§453(g), §1239" "supply valid related buyer ownership measurements")
-  if e.ended && e.years.length ≤ 1 then throw contingentIssue
+  if e.ended && e.years.length ≤ 1 && !e.tracedUnvaluedRight then throw contingentIssue
   match e.terms with
   | .maximum cap =>
     let controlled := e.barred453g && e.controlledContingentFacts.any (·.paymentAfterSaleYear)
@@ -297,7 +297,8 @@ def validateEarnout (e : Earnout) (saleYear value basis : Nat)
   | .indefinite (some true) => pure ()
   | .indefinite (some false) => throw contingentIssue
   | .incomeForecast n => if n == 0 then throw contingentIssue
-  if e.qualifyingDebt != 0 then
+
+  if e.qualifyingDebt != 0 && !e.tracedUnvaluedRight then
     match e.terms with
     | .maximum _ => pure ()
     | _ => throw contingentIssue
@@ -306,58 +307,302 @@ def validateEarnout (e : Earnout) (saleYear value basis : Nat)
 an interim loss. A concluded obligation exposes any residual loss separately. -/
 def earnoutRecovery (payment allowance : Nat) := min payment allowance
 
-private def postEarnoutFlows (e : Earnout) (saleYear basis closingPrice : Nat)
-    (buyerCost : Option Nat) (closedIn : Option Nat := none) : Except FormationReview EarnoutPosting := do
+def earnoutRecognized (recapture payment recovered : Nat) := recapture + (payment - recovered)
+
+theorem earnoutRecognized_conserves (recapture payment recovered : Nat)
+    (h : recovered ≤ payment) :
+    earnoutRecognized recapture payment recovered + recovered = recapture + payment := by
+  unfold earnoutRecognized
+  omega
+
+theorem earnoutRecovery_conserves (payment allowance remaining : Nat) (h : allowance ≤ remaining) :
+    earnoutRecovery payment allowance + (remaining - earnoutRecovery payment allowance) = remaining := by
+  unfold earnoutRecovery
+  omega
+
+/-- For a stated maximum the basis share is proportional to the remaining
+collectible price, capped at the payment when unrecovered basis exceeds price. -/
+def maximumBasisShare (basis price principal : Nat) :=
+  allocateAmount (min price basis) principal price
+
+theorem maximumBasisShare_ratable (basis price principal recovered : Nat) (h : 0 < price) :
+    maximumBasisShare basis price principal = .ok recovered ↔
+      min price basis * principal = recovered * price :=
+  allocateAmount_iff _ _ _ _ h
+
+/-- Ordinary fixed periods allocate the initial pool by the stated contractual
+weights (or equally when uniform), carrying unused allowance forward. -/
+def annualFixedAllowance (initial carry year start : Nat) (ws : List Nat) :=
+  carry + (if year < start then 0 else initial * ws.getD (year - start) 0 / ws.sum)
+
+private theorem allocateAmount_quotient {n w d a : Nat} (h : allocateAmount n w d = .ok a) :
+    a = n*w/d := by
+  by_cases hd : d = 0
+  · subst d
+    by_cases hn : n = 0
+    · subst n
+      cases h
+      simp
+    · simp [allocateAmount, hn] at h
+      cases h
+  have pos := Nat.pos_of_ne_zero hd
+  have eq := (allocateAmount_iff n w d a pos).mp h
+  rw [eq, Nat.mul_div_cancel _ pos]
+
+/-- Each year's closing pool reconciles to its opening pool, including any
+loss separately exposed at termination. The ledger is in chronological order. -/
+inductive RecoveryLedger (terms : ContingentTerms) (terminal : Nat → Bool) (initial : Nat) : List EarnoutYearPosting → Nat → Nat → Prop where
+  | opening : RecoveryLedger terms terminal initial [] initial 0
+  | post {rows pool carry nextCarry} (prior : RecoveryLedger terms terminal initial rows pool carry) (row : EarnoutYearPosting)
+      (balance : row.basisRecovered + row.terminalLossBeforeLimits + row.remainingBasis = pool)
+      (release : row.terminalLossBeforeLimits = if terminal row.year then pool-row.basisRecovered else 0)
+      (closed : terminal row.year = true → row.remainingBasis = 0)
+      (annual : ∀ start ws, terms = .fixedTerm start ws →
+        let allowance := annualFixedAllowance initial carry row.year start ws
+        row.basisRecovered = min pool (min row.principalPayments allowance) ∧
+        nextCarry = allowance - row.basisRecovered) :
+      RecoveryLedger terms terminal initial (rows ++ [row]) row.remainingBasis nextCarry
+
+theorem RecoveryLedger.total {terms terminal initial rows pool carry} (ledger : RecoveryLedger terms terminal initial rows pool carry) :
+    (rows.map (fun r => r.basisRecovered + r.terminalLossBeforeLimits)).sum + pool = initial := by
+  induction ledger with
+  | opening => simp
+  | post prior row balance release closed annual ih => simp only [List.map_append, List.map_cons, List.map_nil,
+      List.sum_append, List.sum_cons, List.sum_nil, Nat.add_zero]; omega
+
+private def certifiedEarnoutFlows (e : Earnout) (saleYear basis closingPrice : Nat)
+    (buyerCost : Option Nat) (closedIn : Option Nat := none) : Except FormationReview
+      {p : EarnoutPosting // ∃ pool carry, RecoveryLedger e.terms (fun year => closedIn == some year || e.terminalYear year)
+        (basis + e.sellingCosts + e.recapture - min e.qualifyingDebt (basis + e.sellingCosts + e.recapture))
+        p.years pool carry ∧ (p.years.map (·.interestIncome)).sum = (e.years.map (·.interest)).sum} := do
   let adjusted := basis + e.sellingCosts + e.recapture
   let debtRecovery := min e.qualifyingDebt adjusted
   let initial := adjusted-debtRecovery
   let deemed := e.qualifyingDebt-debtRecovery
   let opening := closingPrice+deemed
-  let mut remaining := initial
-  let mut carry := 0
-  let mut paid := 0
-  let mut ceiling := match e.terms with | .maximum n | .incomeForecast n => n | _ => 0
-  let mut closingGain := 0
-  let mut rows := []
-  for y in e.years do
-    let first := y.year == saleYear
-    let atClose := if first then opening else 0
-    let payment := atClose+y.principal
-    let mut ratio := false
-    let allowance ← match e.terms with
-      | .maximum _ => do
-        ceiling ← checkedMaximumReceipt first ceiling (paid+payment+debtRecovery) y.revisedAmount
-        ratio := true
-        pure (ceiling-debtRecovery-paid)
-      | .fixedTerm start weights => do
-        if y.revisedAmount.isSome || (y.year < start && payment > 0) then
-          throw (review .invalid "earnoutPaymentYear" "Reg. §15a.453-1(c)(3)" "fixed-term principal must fall within the stated term and use its allocation weights")
-        let w := if y.year < start then 0 else weights[y.year-start]?.getD 0
-        pure (carry + (← allocateAmount initial w weights.sum))
-      | .indefinite _ => do
-        if y.revisedAmount.isSome then throw contingentIssue
-        pure (← allocateAmount remaining 1 (max 1 (15-(y.year-saleYear))))
-      | .incomeForecast _ => do
-        if first && y.revisedAmount.isSome then throw contingentIssue
-        ceiling := y.revisedAmount.getD ceiling
-        if payment > ceiling || (ceiling == 0 && remaining > 0 && !e.ended) then throw contingentIssue
-        ratio := true
-        pure ceiling
-    let basisFor := fun n => if ratio then
-      allocateAmount (min allowance remaining) n allowance
-      else pure (earnoutRecovery n allowance)
-    let recovered ← basisFor payment
-    if first then closingGain := e.recapture + atClose - (← basisFor atClose)
-    carry := allowance-recovered
-    remaining := remaining-recovered
-    let loss := if closedIn == some y.year || e.terminalYear y.year then remaining else 0
-    remaining := remaining-loss
-    let gain := (if first then e.recapture else 0)+payment-recovered
-    rows := rows ++ [⟨y.year,payment,y.interest,recovered,gain,loss,remaining,
-      e.relatedBuyer.map fun f => if f.ordinary1239 then gain else 0⟩]
-    paid := paid+payment
-    if let .incomeForecast _ := e.terms then ceiling := ceiling-payment
-  return ⟨e.lot,opening,deemed,e.recapture,closingGain,buyerCost,rows,none⟩
+  let terminal := fun year => closedIn == some year || e.terminalYear year
+  let Ledger := {s : List EarnoutYearPosting × Nat × Nat // RecoveryLedger e.terms terminal initial s.1 s.2.1 s.2.2}
+  let rec post (ledger : Ledger) (paid ceiling closingGain : Nat) (years : List EarnoutYear) :
+      Except FormationReview {p : EarnoutPosting // ∃ pool carry,
+        RecoveryLedger e.terms terminal initial p.years pool carry ∧
+        (p.years.map (·.interestIncome)).sum =
+          (ledger.val.1.map (·.interestIncome)).sum + (years.map (·.interest)).sum} := do
+    match hy : years with
+    | [] => return ⟨⟨e.lot,opening,deemed,e.recapture,closingGain,buyerCost,ledger.val.1,none⟩,
+        ledger.val.2.1, ledger.val.2.2, ledger.property, by simp [hy]⟩
+    | y :: rest =>
+      let mut ceiling := ceiling
+      let mut closingGain := closingGain
+      let remaining := ledger.val.2.1
+      let carry := ledger.val.2.2
+      let first := y.year == saleYear
+      let atClose := if first then opening else 0
+      let payment := atClose+y.principal
+      let ratio := match e.terms with | .maximum _ | .incomeForecast _ => true | _ => false
+      let allowed : {a : Nat // ∀ start ws, e.terms = .fixedTerm start ws →
+          a = annualFixedAllowance initial carry y.year start ws} ← match ht : e.terms with
+        | .maximum _ => do
+          ceiling ← checkedMaximumReceipt first ceiling (paid+payment+debtRecovery) y.revisedAmount
+          pure ⟨ceiling-debtRecovery-paid, by simp [ht]⟩
+        | .fixedTerm start weights => do
+          if y.revisedAmount.isSome || (y.year < start && payment > 0) then
+            throw (review .invalid "earnoutPaymentYear" "Reg. §15a.453-1(c)(3)" "fixed-term principal must fall within the stated term without a price revision")
+          let share := if y.year < start then 0 else weights.getD (y.year - start) 0
+          match ha : allocateAmount initial share weights.sum with
+          | .error why => throw why
+          | .ok part =>
+            pure ⟨carry + part, by
+              intro start' ws eq
+              rw [ht] at eq
+              cases eq
+              rw [allocateAmount_quotient ha]
+              by_cases early : y.year < start <;> simp [annualFixedAllowance, share, early]⟩
+        | .indefinite _ => do
+          if y.revisedAmount.isSome then throw contingentIssue
+          pure ⟨← allocateAmount remaining 1 (max 1 (15-(y.year-saleYear))), by simp [ht]⟩
+        | .incomeForecast _ => do
+          if first && y.revisedAmount.isSome then throw contingentIssue
+          ceiling := y.revisedAmount.getD ceiling
+          if payment > ceiling || (ceiling == 0 && remaining > 0 && !e.ended) then throw contingentIssue
+          pure ⟨ceiling, by simp [ht]⟩
+      let allowance := allowed.val
+      let basisFor := fun n => if ratio then
+        maximumBasisShare remaining allowance n
+        else pure (earnoutRecovery n allowance)
+      let raw ← if ratio then maximumBasisShare remaining allowance payment else pure 0
+      let recovered := min remaining (if ratio then raw else earnoutRecovery payment allowance)
+      if first then closingGain := e.recapture + atClose - (← basisFor atClose)
+      let nextCarry := allowance-recovered
+      let residual := remaining-recovered
+      let loss := if terminal y.year then residual else 0
+      let gain := earnoutRecognized (if first then e.recapture else 0) payment recovered
+      let row : EarnoutYearPosting := ⟨y.year,payment,y.interest,recovered,gain,loss,residual-loss,
+        e.relatedBuyer.map fun f => if f.ordinary1239 then gain else 0⟩
+      have balance : row.basisRecovered + row.terminalLossBeforeLimits + row.remainingBasis = remaining := by
+        dsimp only [row]
+        have hr : recovered ≤ remaining := Nat.min_le_left _ _
+        have hl : loss ≤ residual := by simp [loss]; split <;> omega
+        dsimp only [residual] at *
+        omega
+      let next : Ledger := ⟨(ledger.val.1 ++ [row], row.remainingBasis, nextCarry), .post ledger.property row balance rfl (by
+          intro h
+          simp [row, loss, h]) (by
+          intro start ws ht
+          have hr : ratio = false := by simp [ratio, ht]
+          simp [row, recovered, nextCarry, hr, earnoutRecovery, allowance, allowed.property start ws ht, carry, remaining])⟩
+      if let .incomeForecast _ := e.terms then ceiling := ceiling-payment
+      let result ← post next (paid+payment) ceiling closingGain rest
+      return ⟨result.val, by
+        obtain ⟨pool,carry,h,total⟩ := result.property
+        exact ⟨pool,carry,h,by simpa [hy,next,row,Nat.add_assoc] using total⟩⟩
+  let ceiling := match e.terms with | .maximum n | .incomeForecast n => n | _ => 0
+  let result ← post ⟨([], initial, 0), .opening⟩ 0 ceiling 0 e.years
+  return ⟨result.val, by simpa using result.property⟩
+
+private def postEarnoutFlows (e : Earnout) (saleYear basis closingPrice : Nat)
+    (buyerCost : Option Nat) (closedIn : Option Nat := none) :=
+  (certifiedEarnoutFlows e saleYear basis closingPrice buyerCost closedIn).map Subtype.val
+
+def controlledAllocationUnsupported (e : Earnout) (saleYear fixed : Nat) : Bool :=
+  e.qualifyingDebt != 0 || match e.terms with
+    | .fixedTerm start ws => ws.any (fun w => some w != ws.head?) || (saleYear < start && fixed > 0)
+    | .incomeForecast _ => true
+    | _ => false
+
+def controlledAllocationIssue := review .gap "controlledContingentRatable" "§453(g)(1)(B)(ii)"
+  "resolve the mandatory-recognition allocation for assumed debt, alternative terms or fixed consideration preceding the contingent payment period"
+
+/-- Fixed sale consideration enters the disposition-year computation. Only
+collections on the unvalued right enter later principal payments. -/
+def postControlledFlows (e : Earnout) (saleYear basis cash : Nat) : Except FormationReview EarnoutPosting :=
+  if controlledAllocationUnsupported e saleYear cash then .error controlledAllocationIssue else
+    postEarnoutFlows e saleYear basis cash ((e.buyerRightCost.filter (· == 0)).map (cash + ·))
+
+private theorem postControlledFlows_ledger_interest {e : Earnout} {year basis fixed : Nat} {p : EarnoutPosting}
+    (h : postControlledFlows e year basis fixed = .ok p) :
+    ∃ pool carry, RecoveryLedger e.terms e.terminalYear (basis + e.sellingCosts + e.recapture) p.years pool carry ∧ (p.years.map (·.interestIncome)).sum = (e.years.map (·.interest)).sum := by
+  unfold postControlledFlows at h
+  split at h
+  · contradiction
+  next supported =>
+    have debt : e.qualifyingDebt = 0 := by
+      simp [controlledAllocationUnsupported] at supported
+      exact supported.1
+    unfold postEarnoutFlows at h
+    cases hc : certifiedEarnoutFlows e year basis fixed ((e.buyerRightCost.filter (· == 0)).map (fixed + ·)) none with
+    | error r => simp [hc, Except.map] at h
+    | ok result =>
+      simp [hc, Except.map] at h
+      subst p
+      simpa [debt] using result.property
+
+theorem postControlledFlows_ledger {e : Earnout} {year basis fixed : Nat} {p : EarnoutPosting}
+    (h : postControlledFlows e year basis fixed = .ok p) :
+    ∃ pool carry, RecoveryLedger e.terms e.terminalYear (basis + e.sellingCosts + e.recapture) p.years pool carry := by
+  obtain ⟨pool,carry,ledger,_⟩ := postControlledFlows_ledger_interest h
+  exact ⟨pool,carry,ledger⟩
+
+/-- An at-par fixed note is a disposition-year receipt. The subsequent
+earnout schedule contains only contingent principal. -/
+def postControlledFinancedFlows (e : Earnout) (year basis cash face : Nat) :=
+  (postControlledFlows e year basis (cash + face)).map fun sale =>
+    {sale with fixedNoteBasisAtIssue := if face > 0 then some face else none}
+
+theorem postControlledFinancedFlows_ledger {e : Earnout} {year basis cash face : Nat} {p : EarnoutPosting}
+    (h : postControlledFinancedFlows e year basis cash face = .ok p) :
+    p.fixedNoteBasisAtIssue = (if face > 0 then some face else none) ∧
+    ∃ pool carry, RecoveryLedger e.terms e.terminalYear (basis + e.sellingCosts + e.recapture)
+      p.years pool carry := by
+  cases hs : postControlledFlows e year basis (cash + face) with
+  | error why => simp [postControlledFinancedFlows, hs, Except.map] at h
+  | ok sale =>
+    simp [postControlledFinancedFlows, hs, Except.map] at h
+    subst p
+    exact ⟨rfl, postControlledFlows_ledger (p := sale) hs⟩
+
+/-- Post interest in receipt-year order. A new year carries forward the last
+reported basis balance without consuming any contingent basis allowance. -/
+private def addReceiptInterest (year amount balance : Nat) (ordinary : Option Nat) :
+    List EarnoutYearPosting → List EarnoutYearPosting
+  | [] => [⟨year,0,amount,0,0,0,balance,ordinary⟩]
+  | row :: rows =>
+    if year == row.year then {row with interestIncome := row.interestIncome + amount} :: rows
+    else if year < row.year then ⟨year,0,amount,0,0,0,balance,ordinary⟩ :: row :: rows
+    else row :: addReceiptInterest year amount row.remainingBasis ordinary rows
+
+private theorem addReceiptInterest_sum (year amount balance ordinary rows) :
+    ((addReceiptInterest year amount balance ordinary rows).map (·.interestIncome)).sum =
+      (rows.map (·.interestIncome)).sum + amount := by
+  induction rows generalizing balance with
+  | nil => simp [addReceiptInterest]
+  | cons row rows ih =>
+    simp only [addReceiptInterest]
+    split
+    · simp; omega
+    · split <;> simp [ih] <;> omega
+
+private def postNoteReceipts (ordinary : Option Nat) (rows : List EarnoutYearPosting) :
+    List NoteReceipt → List EarnoutYearPosting
+  | [] => rows
+  | r :: rs => postNoteReceipts ordinary
+      (if r.interestIncome = 0 then rows else
+        addReceiptInterest (r.date / 10000) r.interestIncome 0 ordinary rows) rs
+
+private theorem postNoteReceipts_sum (ordinary rows rs) :
+    ((postNoteReceipts ordinary rows rs).map (·.interestIncome)).sum =
+      (rows.map (·.interestIncome)).sum + (rs.map (·.interestIncome)).sum := by
+  induction rs generalizing rows with
+  | nil => simp [postNoteReceipts]
+  | cons r rs ih =>
+    simp only [postNoteReceipts, ih, List.map_cons, List.sum_cons]
+    split <;> simp_all [addReceiptInterest_sum, Nat.add_assoc]
+
+def controlledInterestYears (e : Earnout) (sale : EarnoutPosting) (receipts : List NoteReceipt) :=
+  postNoteReceipts (e.relatedBuyer.map fun _ => 0) sale.years receipts
+
+theorem controlledInterestYears_total {e : Earnout} {year basis cash face : Nat} {sale : EarnoutPosting}
+    (hs : postControlledFinancedFlows e year basis cash face = .ok sale) (receipts : List NoteReceipt) :
+    ((controlledInterestYears e sale receipts).map (·.interestIncome)).sum =
+      (e.years.map (·.interest)).sum + (receipts.map (·.interestIncome)).sum := by
+  cases h : postControlledFlows e year basis (cash + face) with
+  | error why => simp [postControlledFinancedFlows, h, Except.map] at hs
+  | ok base =>
+    simp [postControlledFinancedFlows, h, Except.map] at hs
+    subst sale
+    obtain ⟨_,_,_,total⟩ := postControlledFlows_ledger_interest h
+    simp [controlledInterestYears, postNoteReceipts_sum, total]
+
+/-- A three-year contract with arbitrary fixed cash, at-par note and annual
+collections. Every year adds ten to the unused allowance. Termination
+releases precisely the basis still outstanding after the third payment. -/
+theorem postControlledFlows_three_years (cash face first second third : Nat) :
+    let fixed := cash + face
+    let amount := fixed + first
+    let a := min 30 (min amount 10)
+    let b := min (30-a) (min second ((10-a)+10))
+    let c := min (30-a-b) (min third (((10-a)+10-b)+10))
+    let e : Earnout := {
+      lot := 0, rightValue := none, qualifyingDebt := 0,
+      sellingCosts := 2, recapture := 2, ended := false, buyerRightCost := some 0,
+      terms := .fixedTerm 2025 [1,1,1],
+      years := [⟨2025,first,0,none⟩,⟨2026,second,0,none⟩,⟨2027,third,0,none⟩]}
+    (postControlledFinancedFlows e 2025 26 cash face).toOption.map (fun p =>
+      (p.openingPayment, p.fixedNoteBasisAtIssue, p.immediateRecapture, p.closingGain,
+       p.years.map fun r => (r.principalPayments,r.basisRecovered,r.gain,
+         r.terminalLossBeforeLimits,r.remainingBasis))) =
+      some (fixed,(if face > 0 then some face else none),2,2+fixed-min fixed 10,
+        [(amount,a,2+(amount-a),0,30-a),
+         (second,b,second-b,0,30-a-b),
+         (third,c,third-c,30-a-b-c,0)]) := by
+  dsimp only
+  simp [postControlledFinancedFlows, postControlledFlows, controlledAllocationUnsupported, postEarnoutFlows, certifiedEarnoutFlows, certifiedEarnoutFlows.post,
+    Earnout.terminalYear, allocateAmount, earnoutRecovery, earnoutRecognized,
+    Except.map, Except.bind, Except.pure, Bind.bind, Pure.pure, Option.map, Except.toOption, Nat.min_def]
+
+theorem postControlledFlows_assumedDebt (e : Earnout) (year basis fixed : Nat)
+    (debt : 0 < e.qualifyingDebt) :
+    (postControlledFlows e year basis fixed).toOption = none := by
+  simp [postControlledFlows, controlledAllocationUnsupported, Nat.ne_of_gt debt, Except.toOption]
 
 def postEarnout (e : Earnout) (saleYear value basis : Nat) : Except FormationReview EarnoutPosting := do
   if e.barred453g then throw contingentIssue

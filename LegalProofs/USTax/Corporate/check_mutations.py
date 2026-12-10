@@ -545,8 +545,8 @@ def facts : AcquisitiveTransfer := ⟨some true,some true,⟨⟨49,100⟩,⟨50,
 #guard acquisitiveType facts 80 20 100 == some "D"
 """)
 
-    yield ("ContingentSale", "pure (carry + (← allocateAmount initial w weights.sum))",
-          "pure (← allocateAmount initial w weights.sum)", """import LegalProofs.USTax.Corporate.ContingentSale
+    yield ("ContingentSale", "postEarnoutFlows e saleYear basis (value-right-e.qualifyingDebt)",
+          "postEarnoutFlows e saleYear (basis+1) (value-right-e.qualifyingDebt)", """import LegalProofs.USTax.Corporate.ContingentSale
 open Legal.USTax.Corporate
 def farm : Earnout := {
   lot := 0, rightValue := some 6000, qualifyingDebt := 0, sellingCosts := 0, recapture := 0,

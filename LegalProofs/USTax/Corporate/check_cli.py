@@ -9149,6 +9149,10 @@ def check_earnouts(executable: Path) -> None:
     rows = r["postings"][0]["contingentSales"][0]["years"]
     assert [y["basisRecovered"] for y in rows] == [40,30,0,2]
     assert [y["terminalLossBeforeLimits"] for y in rows] == [0,0,0,28]
+    r = run({"fixedTerm":{"firstYear":2025,"weights":[1]*4}}, years(100,100,0,2), basis=100)
+    rows = r["postings"][0]["contingentSales"][0]["years"]
+    assert [y["basisRecovered"] for y in rows] == [25,25,0,2]
+    assert [y["terminalLossBeforeLimits"] for y in rows] == [0,0,0,48]
 
     # Reallocate the first year's entire shortfall over the remaining 14 years.
     indefinite = {"indefinite":{"saleEstablished":True}}
@@ -9168,6 +9172,21 @@ def check_earnouts(executable: Path) -> None:
     r = run({"incomeForecast":{"totalPayments":1200000}}, receipts, basis=100000)
     rows = r["postings"][0]["contingentSales"][0]["years"]
     assert [y["basisRecovered"] for y in rows] == [50000,0,37500]
+
+    # Compare the same capped contract on either side of the §453(g)(2)
+    # exception. Unascertainable FMV calls for the ratable seller schedule.
+    related = dict(ownedValue=79,totalValue=100,otherwiseRelated1239=False,
+                   depreciableToBuyer=True,avoidanceExceptionEstablished=False)
+    facts = dict(whollyContingent=True,paymentAfterSaleYear=True,closingFMVAscertainable=False)
+    for exception in (False,True):
+        result = run(cap,years(0,200000),basis=300000,cash=100000,
+                     controlledContingentFacts=facts,
+                     relatedBuyer=dict(related,avoidanceExceptionEstablished=exception))
+        sale, = result["postings"][0]["contingentSales"]
+        units = result["amountDenominator"]
+        assert [Fraction(y["basisRecovered"],units) for y in sale["years"]] == [
+            Fraction(100000,7),Fraction(200000,7)]
+        assert all(y["ordinaryGain1239"] == y["gain"] for y in sale["years"])
 
     assert run(cap, years(0,2200000), basis=300000)["code"] == "earnoutReceipts"
     assert run(cap, [dict(year=2026,principal=0,interest=0)], basis=300000)["code"] == "earnoutRecords"

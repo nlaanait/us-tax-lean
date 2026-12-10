@@ -1,8 +1,9 @@
-"""Public CLI regressions for §§453(g) and 1239 before collection-year timing."""
+"""Public CLI regressions for §§453(g) and 1239 at closing and through collection."""
 
 import json
 import subprocess
 import sys
+from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
@@ -35,15 +36,15 @@ def cases(executable):
             yield (owned,value_known,collections,buyer_cost), inp
 
 def check_result(case, result):
-    owned,value_known,_,buyer_cost = case
+    owned,value_known,collections,buyer_cost = case
     assert result["status"]=="operatingAssetPurchase",result
     sale,=result["purchases"]
     formed=result["companion"]
     assert formed["status"]==("qualified" if owned==80 else "taxable"),result
     owner, = formed["postings"]
     lot, = owner["lots"] if owned==80 else owner["assetResults"]
-    assert (lot["lot"],lot["recognized"])==(0,0 if owned==80 else 70),result
-    assert sale["installment"]==[] and sale["contingentSales"]==[],result
+    assert (lot["lot"],lot["recognized"])==(0,0 if owned==80 else 70*result["amountDenominator"]),result
+    assert sale["installment"]==[] and bool(sale["contingentSales"]) == (value_known is False),result
     assert "relatedContingentCashComponents" not in sale,result
     assert "relatedContingentCollectionYears" not in sale,result
     if value_known is True:
@@ -56,16 +57,184 @@ def check_result(case, result):
         assert closing==dict(lot=1,sellerPropertyBasis=10,cash=30,rightFMV=10,sellingCosts=2,
             ordinaryGain1239=28,sellerRightBasis=10,buyerPropertyBasis=buyer_basis),result
     else:
-        assert sale["assetResults"]==[] and sale["preInstallmentRealized"]==[],result
+        assert sale["preInstallmentRealized"]==[],result
         assert "relatedContingentClosings" not in sale and sale["bootPropertyBasis"] is None,result
-        pending,=sale["contingentSaleReviews"]
-        assert pending["review"]["code"]==(
-            "controlledContingentRatable" if value_known is False else "controlledContingentFMV"),result
+        if value_known is False:
+            units = result["amountDenominator"]
+            flow, = sale["contingentSales"]
+            assert flow["immediateRecapture"] == 15*units
+            payments = [30] + ([] if collections is None else [collections])
+            assert len(flow["years"]) == len(payments)
+            for year, amount in zip(flow["years"], payments):
+                recovery = Fraction(27*amount,60)
+                assert Fraction(year["basisRecovered"],units) == recovery
+                assert Fraction(year["gain"],units) == amount-recovery+(15 if year["year"]==2025 else 0)
+                assert year["ordinaryGain1239"] == year["gain"]
+            assert buyer_cost > 0 and flow["buyerCostAtClosing"] is None
+            assert sale["assetResults"] == []
+            review, = sale["contingentSaleReviews"]
+            assert (review["review"]["kind"], review["review"]["code"]) == ("gap","controlledContingentRatable")
+        else:
+            assert sale["assetResults"] == []
+            pending, = sale["contingentSaleReviews"]
+            assert pending["review"]["code"] == "controlledContingentFMV", result
+
+
+def check_ratable_contracts(executable):
+    from check_cli import cli_json
+
+    _, tx = next(cases(executable))
+    person, = tx["parties"]
+    asset = dict(person["lots"][1], basis=26, value=100)
+    right = dict(person["earnouts"][0], rightValue=None, buyerRightCost=0,
+                 fixedCashAtClosing=10, sellingCosts=2, recapture=2,
+                 controlledContingentFacts=dict(whollyContingent=True,
+                     paymentAfterSaleYear=True, closingFMVAscertainable=False))
+    person.update(lots=[asset], stockValue=0, otherBoot=0, cash=10,
+                  operatingPurchaseDebt=None, earnouts=[right])
+    def evaluate():
+        result = cli_json([executable, "--v1"],input=json.dumps(tx),text=True)
+        assert result["status"] == "taxable", result
+        posting, = result["postings"]
+        return posting, result["amountDenominator"]
+
+    right["years"] = [dict(year=2025+i,principal=n,interest=i) for i,n in enumerate((0,0,30))]
+    for terms, expected in ((dict(fixedTerm=dict(firstYear=2025,weights=[1,1,1])),[10,0,20]),
+                             (dict(indefinite=dict(saleEstablished=True)),[2,0,Fraction(28,13)])):
+        right["terms"] = terms
+        posted, units = evaluate()
+        flow, = posted["contingentSales"]
+        rows = flow["years"]
+        # After the empty second year the indefinite contract redistributes
+        # all 28 remaining units over the last thirteen years.
+        assert [Fraction(y["basisRecovered"],units) for y in rows] == expected
+        assert [Fraction(y["gain"],units) for y in rows] == [
+            12-expected[0],0,30-expected[2]]
+        assert [y["interestIncome"] for y in rows] == [0,units,2*units]
+
+    right["terms"] = dict(fixedTerm=dict(firstYear=2025,weights=[1,2,1]))
+    right["years"] = [dict(year=2025+i,principal=n,interest=0) for i,n in enumerate((0,30,30))]
+    posted, _ = evaluate()
+    def assert_gap(posted):
+        issue, = posted["contingentSaleReviews"]
+        assert (issue["review"]["kind"],issue["review"]["code"]) == ("gap","controlledContingentRatable"), posted
+    assert_gap(posted)
+    assert posted["contingentSales"] == []
+    right["terms"]["fixedTerm"].update(firstYear=2026,weights=[1]*3)
+    posted, _ = evaluate()
+    assert_gap(posted)
+    assert posted["contingentSales"] == []
+    right["terms"]["fixedTerm"]["firstYear"] = 2025
+    posted, units = evaluate()
+    uniform, = posted["contingentSales"]
+    assert [y["basisRecovered"] for y in uniform["years"]] == [10*units]*3
+    right["years"][-1]["principal"] = 1
+    for cost in (0,9):
+        right["buyerRightCost"] = cost
+        posted, units = evaluate()
+        flow, = posted["contingentSales"]
+        if cost:
+            assert flow["buyerCostAtClosing"] is None and posted["assetResults"] == []
+            assert_gap(posted)
+        else:
+            assert flow["buyerCostAtClosing"] == 10*units
+            assert posted["contingentSaleReviews"] == []
+        final = flow["years"][-1]
+        assert final["terminalLossBeforeLimits"] == 9*units and final["remainingBasis"] == 0
+    right["buyerRightCost"] = 0
+    for debt in (10,26,30,31):
+        person["debt"] = right["qualifyingDebt"] = debt
+        posted, _ = evaluate()
+        assert_gap(posted)
+        assert posted["contingentSales"] == []
+
+    # Compare the entire independent posting while the seller crosses the
+    # supported-debt boundary. These exact-unit contracts use one denominator.
+    from copy import deepcopy
+    for owned in (79,80):
+        _, split = next((key, value) for key,value in cases(executable) if key[0] == owned)
+        seller, = split["parties"]
+        seller.update(cash=10,otherBoot=0)
+        seller["lots"][1] = deepcopy(asset)
+        contract = deepcopy(right)
+        seller["earnouts"] = [contract]
+        outcomes = []
+        for debt in (0,10,30,31):
+            seller["debt"] = contract["qualifyingDebt"] = debt
+            seller["operatingPurchaseDebt"]["recourseAssumed"] = debt
+            result = cli_json([executable,"--v1"], input=json.dumps(split),text=True)
+            assert result["status"] == "operatingAssetPurchase",result
+            sale, = result["purchases"]
+            if debt:
+                assert_gap(sale)
+                assert sale["contingentSales"] == []
+            else:
+                assert len(sale["contingentSales"]) == 1 and not sale["contingentSaleReviews"]
+            assert result["amountDenominator"] == 1
+            outcomes.append(result["companion"])
+        assert all(outcome == outcomes[0] for outcome in outcomes)
+        assert outcomes[0]["status"] == ("qualified" if owned == 80 else "taxable")
+
+        seller["debt"] = contract["qualifyingDebt"] = 0
+        seller["operatingPurchaseDebt"]["recourseAssumed"] = 0
+        contract["terms"] = dict(incomeForecast=dict(totalPayments=120))
+        forecast = cli_json([executable,"--v1"], input=json.dumps(split),text=True)
+        sale, = forecast["purchases"]
+        assert_gap(sale)
+        assert sale["contingentSales"] == []
+        assert forecast["amountDenominator"] == 1 and forecast["companion"] == outcomes[0]
+
+    # Two independently priced parcels. Parcel 1 carries a qualifying
+    # mortgage and an at-par fixed note. Collecting the note adds only interest.
+    person.update(cash=15, debt=10, otherBoot=10)
+    right.update(terms=dict(maximum=dict(grossPrice=60)),qualifyingDebt=10)
+    right["years"] = [dict(year=2025+i,principal=n,interest=i) for i,n in enumerate((0,0,30))]
+    person["lots"].append(dict(asset,id=2,basis=5))
+    person["earnouts"].append(dict(right,lot=2,sellingCosts=0,recapture=0,
+        fixedCashAtClosing=5,qualifyingDebt=0))
+    financed = dict(lot=1,principal=10,qualifyingDebt=10,otherDebt=0,sellingCosts=0,
+        recapture=0,method="eligible",receipts=[dict(date=20260701,principal=10,interestIncome=3)])
+    person["purchaseNote"] = dict(due=20260701,useProposed351=False,lots=[financed,
+        dict(financed,lot=2,principal=0,qualifyingDebt=0,receipts=[])])
+    posted, units = evaluate()
+    assert_gap(posted)
+    b, = posted["contingentSales"]
+    assert b["lot"] == 2
+    # The same total liability can also be split between qualifying and
+    # nonqualifying debt. Both traces reconcile, but the allocation is open.
+    right["qualifyingDebt"] = financed["qualifyingDebt"] = 6
+    financed["otherDebt"] = 4
+    posted, _ = evaluate()
+    assert_gap(posted)
+    assert [flow["lot"] for flow in posted["contingentSales"]] == [2]
+    financed["otherDebt"] = 0
+    person["debt"] = right["qualifyingDebt"] = financed["qualifyingDebt"] = 0
+    posted, units = evaluate()
+    a,b = posted["contingentSales"]
+    assert posted["installment"] == [] and posted["contingentSaleReviews"] == []
+    assert a["fixedNoteBasisAtIssue"] == 10*units and a["openingPayment"] == 20*units
+    assert [y["gain"] for y in a["years"]] == [12*units,0,15*units]
+    assert [y["interestIncome"] for y in a["years"]] == [0,4*units,2*units]
+    assert b["openingPayment"] == 5*units and b["immediateRecapture"] == 0
+
+    person.update(lots=[asset],earnouts=[right],cash=10)
+    person["purchaseNote"].update(due=20280701,lots=[financed])
+    financed["receipts"] = [dict(date=20280701,principal=10,interestIncome=3)]
+    right.update(terms=dict(fixedTerm=dict(firstYear=2025,weights=[1,1,1])),
+                 years=[dict(year=2025+i,principal=n,interest=0) for i,n in enumerate((0,0,30))])
+    posted, units = evaluate()
+    flow, = posted["contingentSales"]
+    assert posted["installment"] == [] and posted["contingentSaleReviews"] == []
+    assert [row["year"] for row in flow["years"]] == [2025,2026,2027,2028]
+    assert [row["basisRecovered"] for row in flow["years"]] == [10*units,0,20*units,0]
+    late = flow["years"][-1]
+    assert late["interestIncome"] == 3*units and late["principalPayments"] == late["gain"] == 0
 
 
 def check_controlled_contingent(executable):
     from check_cli import cli_json
 
+    check_ratable_contracts(executable)
     for case, inp in cases(executable):
         check_result(case,cli_json([executable],input=json.dumps(inp),text=True))
     _, exchange = next(cases(executable))
@@ -96,9 +265,9 @@ def check_controlled_contingent(executable):
         assert sold["relatedContingentCashComponents"]==[
             dict(lot=1,sellerPropertyBasis=0,knownClosingCashGain1239=cash)]
         assert sold["assetResults"]==[] and sold["preInstallmentRealized"]==[]
-        assert sold["installment"]==[] and sold["contingentSales"]==[]
+        assert sold["installment"]==[] and len(sold["contingentSales"])==1
         assert sold["bootPropertyBasis"] is None and "relatedContingentClosings" not in sold
-        assert sold["contingentSaleReviews"][0]["review"]["code"]=="controlledContingentRatable"
+        assert sold["contingentSaleReviews"][0]["review"]["code"]=="controlledContingentBuyerCost"
         companion = partial["companion"]
         assert companion["status"]==("qualified" if owned==80 else "taxable")
         posting, = companion["postings"]
@@ -189,21 +358,21 @@ def check_controlled_contingent(executable):
         answer = cli_json([executable],input=json.dumps(tx),text=True)
         sold, = answer["purchases"]
         lower = max(0,cash-basis-costs)
-        expected = dict(lot=1,sellerPropertyBasis=basis)
+        den = answer["amountDenominator"]
+        expected = dict(lot=1,sellerPropertyBasis=basis*den)
         if lower == cash:
-            expected["knownClosingCashGain1239"] = cash
+            expected["knownClosingCashGain1239"] = cash*den
         else:
-            expected.update(closingCashGainLower=lower,closingCashGainUpper=cash)
+            expected.update(closingCashGainLower=lower*den,closingCashGainUpper=cash*den)
         assert sold["relatedContingentCashComponents"] == [expected],answer
         assert sold["preInstallmentRealized"] == [] and sold["bootPropertyBasis"] is None
-        assert sold["contingentSaleReviews"][0]["review"]["code"] == (
-            "controlledContingentBuyerCost" if basis+costs==0 else "controlledContingentRatable")
+        assert sold["contingentSaleReviews"][0]["review"]["code"] == "controlledContingentBuyerCost"
         companion = answer["companion"]
         assert companion["status"] == ("qualified" if owned==80 else "taxable")
         posting, = companion["postings"]
         lot, = posting["lots"] if owned==80 else posting["assetResults"]
-        assert lot["recognized"] == (0 if owned==80 else 70)
-    # The §453(g) route leaves gain allocation open but still reconciles actual
+        assert lot["recognized"] == (0 if owned==80 else 70*den)
+    # The §453(g) route reconciles actual
     # principal and legally permitted changes to an enforceable price cap.
     _, tx = next((case, inp) for case, inp in cases(executable) if case[0]==80)
     seller, = tx["parties"]
@@ -235,8 +404,14 @@ def check_controlled_contingent(executable):
         assert result["status"] == "operatingAssetPurchase",result
         purchase, = result["purchases"]
         assert purchase["relatedContingentCashComponents"] == [
-            dict(lot=1,sellerPropertyBasis=10,closingCashGainLower=18,closingCashGainUpper=30)]
-        assert purchase["contingentSaleReviews"][0]["review"]["code"] == "controlledContingentRatable"
+            dict(lot=1,sellerPropertyBasis=10*result["amountDenominator"],closingCashGainLower=18*result["amountDenominator"],closingCashGainUpper=30*result["amountDenominator"])]
+        assert purchase["contingentSaleReviews"][0]["review"]["code"] == ("controlledContingentBuyerCost" if receipts else "earnoutCollectionRecords")
+        if receipts == [10,5]:
+            flow, = purchase["contingentSales"]
+            units = result["amountDenominator"]
+            # 6 basis remains after closing, 3 after the first reduced cap.
+            assert [y["basisRecovered"] for y in flow["years"]] == [6*units,3*units,3*units]
+            assert [y["gain"] for y in flow["years"]] == [24*units,7*units,2*units]
         assert result["companion"]["status"] == "qualified"
 
     # Payments after closing in the sale year are principal only. Unknown
@@ -275,7 +450,6 @@ def check_controlled_contingent(executable):
     from copy import deepcopy
     for owned, separate_owner, cash, (basis,cost) in product(
             (79,80),(False,True),(0,30),((0,0),(10,2),(50,0))):
-        previous = None
         for terms, payments in ((dict(maximum=dict(grossPrice=150)),(15,60,0)),
                                 (dict(fixedTerm=dict(firstYear=2025,weights=[1,2,9])),(0,7,11))):
             candidate = deepcopy(tx)
@@ -310,9 +484,7 @@ def check_controlled_contingent(executable):
                 founder, = answer["companion"]["postings"]
             asset, = founder["assetResults" if owned == 79 else "lots"]
             assert asset["recognized"] == (70*den if owned == 79 else 0)
-            if previous is not None:
-                assert previous == (den,founder)
-            previous = den,founder
+
             budget, cumulative = basis+cost,cash+payments[0]
             expected = []
             for i, amount in enumerate(payments[1:], start=1):
@@ -324,9 +496,7 @@ def check_controlled_contingent(executable):
             assert purchase["relatedContingentCollectionYears"] == expected, purchase
             assert purchase["assetResults"] == [] and purchase["bootPropertyBasis"] is None, purchase
             issue, = purchase["contingentSaleReviews"]
-            assert (issue["review"]["kind"],issue["review"]["code"]) == (
-                ("missing","controlledContingentBuyerCost") if budget==0 else
-                ("gap","controlledContingentRatable")),purchase
+            assert (issue["review"]["kind"],issue["review"]["code"]) == (("gap","controlledContingentRatable") if "fixedTerm" in terms else ("missing","controlledContingentBuyerCost")),purchase
             if budget==0:
                 assert all(y["principalGainLower"]==y["principalGainUpper"]==y["principal"]
                            and y["cumulativePrincipalGainLower"]==y["cumulativePrincipalGainUpper"]
@@ -339,7 +509,7 @@ def check_controlled_contingent(executable):
     result = cli_json([executable,"--v1"],input=json.dumps(legacy),text=True)
     sale, = result["purchases"]
     assert "relatedContingentCollectionYears" not in sale, result
-    assert sale["contingentSaleReviews"][0]["review"]["code"] == "controlledContingentRatable"
+    assert sale["contingentSaleReviews"][0]["review"]["code"] == "controlledContingentBuyerCost"
 
     # An unsegregated right in a stock exchange remains a different question.
     mixed = next(transfer for case, transfer in cases(executable) if case == (79,False,7,10))
@@ -354,13 +524,13 @@ def check_controlled_contingent(executable):
     assert "relatedSaleYearCash" not in sold,assessed
     assert "relatedContingentCollectionYears" not in sold,assessed
     assert sold["assetResults"] == [dict(lot=0,recognized=70,corporateBasis=100)],assessed
-    assert sold["contingentSaleReviews"][0]["review"]["code"] == "controlledContingentRatable",assessed
+    assert sold["contingentSaleReviews"][0]["review"]["code"] == "controlledFixedConsideration",assessed
 
     # Right-value omission is accepted only with the documented limited facts.
     e["fixedCashAtClosing"] = None
     invalid = subprocess.run([executable],input=json.dumps(exchange),text=True,capture_output=True)
     assert invalid.returncode == 2 and "fixedCashAtClosing" in invalid.stderr,invalid
-    print("Controlled depreciable sales passed the valuation, buyer-cost, no-gain, zero-basis cash and companion control cases")
+    print("Controlled contingent sales passed ratable recovery, recapture, financing, collection-year and companion control checks")
 
 
 if __name__=="__main__":
