@@ -3461,6 +3461,20 @@ private structure FounderClass where
   shares : Nat
   value : Nat
 
+/-- Apply each documented class's unit FMV to all outstanding shares, including
+outside holdings. An unpriced class can dilute the known majority only if
+the employee owns less than half of that class. -/
+private def directValueMajority (owner : Nat) (tax : List Holding) (classes : List FounderClass) : Bool := Id.run do
+  let mut margin : Rat := 0
+  for id in (tax.map (·.stockClass)).eraseDups do
+    let rows := tax.filter (·.stockClass == id)
+    let owned := ((rows.filter (·.owner == owner)).map (·.shares)).sum
+    let excess := (2 * owned : Int) - (rows.map (·.shares)).sum
+    if let some c := classes.find? (·.stockClass == id) then
+      margin := margin + (excess : Rat) * c.value / c.shares
+    else if excess < 0 then return false
+  return margin > 0
+
 private structure FounderBlock where
   owner : Nat
   stockClass : Nat
@@ -3813,7 +3827,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     let mut unresolvedExit := false
     let corporateService := t.serviceFacts.any (·.serviceRecipient != .payingFounder)
     if t.purpose == .compensation then
-      let facts := t.serviceFacts.getD {serviceRecipient := .payingFounder}
+      let mut facts := t.serviceFacts.getD {serviceRecipient := .payingFounder}
       let retained := (blocks.filter (fun b => b.owner == t.payer && b.shares > 0)).map FounderBlock.serviceKey
       let outside := before.filterMap fun h => Id.run do
         if h.owner != t.payer then return none
@@ -3846,7 +3860,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             throw (review .gap "awardPriceLinkedClosing" "§351(a),(d), Reg. §1.83-6(d)"
               "determine who subscribed, when the award becomes effective, and which stock and property belong to the linked formation")
           let scope := review .gap "awardPriceCompanionScope" "§§83, 351, 358, 362, 1223"
-            "determine the independent award when the issuer portfolio, binding disposition, impaired basis or later event affects the result"
+            "determine the independent award when the issuer portfolio, binding disposition, companion regime or qualified-share forfeiture affects the result"
           if e.postAwardTaxHoldings.any (fun tax =>
               !(tax.map (fun h => (h.owner,h.stockClass))).Nodup ||
               tax.any (fun h => h.shares == 0 || !x.holdings.any (fun existing =>
@@ -3856,26 +3870,37 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             return .pendingIndependentAward index t.payer t.recipient parcel.asset
               (review .missing "awardPriceClosingPortfolio" "§351(e), Reg. §1.351-1(c)"
                 "establish the operating and other assets present immediately before payment for these shares") first
-          if !e.domesticOperatingIssuer || !e.noBindingStockDisposition ||
+          let qualifiedForfeiture := a.validElection &&
+            a.firstEvent.any (fun | .forfeiture .. => true | _ => false) &&
+            e.postAwardTaxHoldings.any (controls [t.recipient])
+          let outsideScope := !e.domesticOperatingIssuer || !e.noBindingStockDisposition ||
               parcel.marketValue + portfolio.otherAssetsValue > 4 * portfolio.operatingAssetsValue ||
               x.investment.ricOrReit || x.investment.plannedCompany.isSome || x.investment.laterDiversification ||
               x.postLookThrough.isSome || x.awardPropertySubscription.isSome ||
               x.parties.any (fun p => !p.preferredIssues.isEmpty || p.nonqualifiedPreferred > 0) ||
-              x.foreignParty || x.international.isSome ||
-              a.firstEvent.any (fun | .vest .. => false | _ => true) ||
-              parcel.marketValue < parcel.employeeBasis then
+              x.foreignParty || x.international.isSome
+          if !outsideScope then
+            if let some tax := e.postAwardTaxHoldings then
+              let agreesWithAwardLedger := tax.length == x.holdings.length &&
+                x.holdings.all tax.contains && tax.all x.holdings.contains
+              if a.validElection != agreesWithAwardLedger then throw invalid
+          if outsideScope || qualifiedForfeiture || (!a.validElection && e.postAwardTaxHoldings.isSome) then
             return .pendingIndependentAward index t.payer t.recipient parcel.asset scope first
-          let missing := review .missing "awardPriceTaxOwnership" "§83(b), §351(a), Reg. §1.83-1(a)"
-            "establish tax ownership of the restricted shares and supply the actual post-award tax register"
           let some tax := e.postAwardTaxHoldings |
-            return .pendingIndependentAward index t.payer t.recipient parcel.asset missing first
-          let agreesWithAwardLedger := tax.length == x.holdings.length &&
-            x.holdings.all tax.contains && tax.all x.holdings.contains
-          if a.validElection != agreesWithAwardLedger then throw invalid
-          if !a.validElection then
-            return .pendingIndependentAward index t.payer t.recipient parcel.asset missing first
+            return .pendingIndependentAward index t.payer t.recipient parcel.asset
+              (review .missing "awardPriceTaxOwnership" "§83(b), §351(a), Reg. §1.83-1(a)"
+                "supply the actual post-award tax register") first
           let qualifies := controls [t.recipient] tax
           if parcel.separateTaxableDisposition.any (· == qualifies) then throw invalid
+          if qualifies && parcel.marketValue < parcel.employeeBasis && e.reduceStock.isNone then
+            return .pendingIndependentAward index t.payer t.recipient parcel.asset
+              (review .missing "awardPriceBasisElection" "§362(e)(2)(C)"
+                "establish whether the employee and issuer elected to reduce the property-share basis") first
+          if !qualifies && parcel.employeeBasis > parcel.marketValue && directValueMajority t.recipient tax classes then
+            if a.priceLossDisallowed267 == some false then
+              throw (review .invalid "awardPriceRelatedLoss" "§267(a)(1),(b)(2)"
+                "the employee directly owns more than half of the outstanding stock value")
+            facts := {facts with restrictedIssuerAward := some {a with priceLossDisallowed267 := some true}}
           priceSection351 := some qualifies
       let service ← facts.post index t.payer t.recipient value part (retained ++ outside.map Prod.fst)
         (x.parties.flatMap fun p => p.lots.map fun l => (l.id,l.exposure)) x.date cls t.shares directVoteFloor priceSection351

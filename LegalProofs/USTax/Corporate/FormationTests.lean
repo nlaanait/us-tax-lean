@@ -311,7 +311,7 @@ def founderPriceInKind (cash value basis : Nat) : Option (Nat × Nat × Nat × I
   let ts := x.founderTransfers.map fun t => {t with serviceFacts := t.serviceFacts.map fun f => {f with
     restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
       amountPaidToPayingFounder := cash, payerCashFacts := some facts
-      priceProperties := [⟨17,value,basis,some true,none,none⟩]}}}
+      priceProperties := [⟨17,value,basis,some true,none,none,none⟩]}}}
   let [father,son] ← postings {x with founderTransfers := ts} | none
   let [svc] := father.founderServices | none
   let award ← svc.restrictedAward

@@ -623,6 +623,10 @@ def check_father_and_son(executable: Path) -> None:
         ):
             documented_award["priceExchange"]["postAwardTaxHoldings"] = malformed
             assert candidate_result()["code"]=="awardPriceShareEvidence"
+        documented_award["priceExchange"]["postAwardTaxHoldings"] = [
+            dict(h, shares=h["shares"] - 60) if h["owner"] == 1 else h
+            for h in candidate["holdings"]]
+        assert candidate_result()["awardReview"]["code"] == "awardPriceCompanionScope"
         documented_award["priceExchange"]["postAwardTaxHoldings"] = None
         no_election = candidate_result()
         assert no_election["status"]=="pendingIndependentAward", no_election
@@ -631,17 +635,152 @@ def check_father_and_son(executable: Path) -> None:
             r["lots"] for r in (father,son)], no_election
         documented_award["validElection"] = True
         documented_award["priceExchange"]["postAwardTaxHoldings"] = list(reversed(candidate["holdings"]))
+        if not outsider:
+            for basis in (300, 1000):
+                documented_award["priceProperties"][0]["employeeBasis"] = basis
+                for elect in (False, True):
+                    documented_award["priceExchange"]["reduceStock"] = elect
+                    result = candidate_result()
+                    _, _, service, row = paid_rows(result)
+                    scale = result["amountDenominator"]
+                    item, = row["priceProperties"]
+                    assert row["priceSection351"] is True
+                    assert row["employee"]["closingBasis"] == service["providerStockBasis"] == (5000 + basis) * scale
+                    assert item["issuerReceiptBasis"] == basis * scale
+                    assert item["employeeRecognizedGain"] == 0
+                    assert item["issuerDistributionGain"] == (1000 - basis) * scale
+            documented_award["priceExchange"].pop("reduceStock")
         documented_award["priceProperties"][0]["employeeBasis"] = 1100
-        impaired = candidate_result()
-        assert impaired["status"]=="pendingIndependentAward", impaired
-        assert impaired["awardReview"]["code"]=="awardPriceCompanionScope", impaired
-        assert impaired["originalFormation"]==no_election["originalFormation"], impaired
+        documented_award["priceProperties"][0]["holdingPeriodStartsAfter"] = 20230101
+        if not outsider:
+            missing_election = candidate_result()
+            assert missing_election["awardReview"]["code"] == "awardPriceBasisElection"
+            assert missing_election["originalFormation"] == no_election["originalFormation"]
+            # Check §1223(1) holding-period eligibility: unresolved, ineligible, and eligible.
+            documented_award["priceExchange"]["reduceStock"] = False
+            unresolved_hp = paid_rows(candidate_result())[3]
+            assert unresolved_hp["propertySharesHoldingPeriodRunsAfter"] is None
+            assert unresolved_hp["serviceSharesHoldingPeriodRunsAfter"] == candidate["date"]
+            assert unresolved_hp["priceHoldingPeriodReview"]["code"] == "awardPropertyStockHoldingPeriod"
+            for start_opt in (20230101, None):
+                if start_opt is None:
+                    documented_award["priceProperties"][0].pop("holdingPeriodStartsAfter")
+                else:
+                    documented_award["priceProperties"][0]["holdingPeriodStartsAfter"] = start_opt
+                documented_award["priceProperties"][0]["tackable"] = False
+                non_tackable = paid_rows(candidate_result())[3]
+                assert non_tackable["propertySharesHoldingPeriodRunsAfter"] == candidate["date"]
+                assert non_tackable["serviceSharesHoldingPeriodRunsAfter"] == candidate["date"]
+                assert non_tackable["priceHoldingPeriodReview"] is None
+            documented_award["priceProperties"][0]["tackable"] = True
+            missing_date = paid_rows(candidate_result())[3]
+            assert missing_date["priceSection351"] is True
+            assert missing_date["propertySharesHoldingPeriodRunsAfter"] is None
+            assert missing_date["serviceSharesHoldingPeriodRunsAfter"] == candidate["date"]
+            assert missing_date["priceHoldingPeriodReview"]["code"] == "awardPropertyStockHoldingPeriod"
+            documented_award["priceProperties"][0]["holdingPeriodStartsAfter"] = 20230101
+            documented_award["priceExchange"].pop("reduceStock")
+        documented_award["priceProperties"][0]["tackable"] = True
+        for reduce_stock in (False, True):
+            documented_award["priceExchange"]["reduceStock"] = reduce_stock
+            stock_basis = 6000 if outsider or reduce_stock else 6100
+            inside = 1100 if reduce_stock and not outsider else 1000
+            for event in (None, vest, {"sale": dict(date=20260630, proceeds=5900)}):
+                documented_award["firstEvent"] = event
+                impaired = candidate_result()
+                f, s, service, row = paid_rows(impaired)
+                scale = impaired["amountDenominator"]
+                assert [r["lots"] for r in (f,s)] == [r["lots"] for r in (father,son)]
+                item, = row["priceProperties"]
+                assert item["issuerReceiptBasis"] == inside * scale and item["issuerDistributionGain"] == 0
+                assert service["providerStockBasis"] == stock_basis * scale
+                assert item["employeeLossAfter267"] == 0
+                assert row["propertySharesHoldingPeriodRunsAfter"] == (None if outsider else 20230101)
+                assert row["serviceSharesHoldingPeriodRunsAfter"] == (None if outsider else candidate["date"])
+                assert row["priceHoldingPeriodReview"] is None
+                employee = row["employee"]
+                assert employee["closingIncome"] == service["compensationIncome"] == 5000 * scale
+                assert employee["closingBasis"] == service["providerStockBasis"]
+                if event:
+                    assert employee["eventCompensation"] == 0
+                if event == vest:
+                    assert employee["remainingBasisAfterEvent"] == stock_basis * scale
+                elif event:
+                    assert employee["remainingBasisAfterEvent"] == 0
+                    assert employee["dispositionRealization"] == (5900 - stock_basis) * scale
+        documented_award["priceExchange"].pop("reduceStock")
+        if outsider:
+            documented_award["priceLossDisallowed267"] = False
+            rejected = candidate_result()
+            assert (rejected["kind"], rejected["code"]) == ("invalid", "awardPriceRelatedLoss"), rejected
+            documented_award["priceLossDisallowed267"] = True
+            assert paid_rows(candidate_result())[3]["priceProperties"][0]["employeeLossAfter267"] == 0
+
+            # Distinct unrelated co-founders (owners 20 and 21, no §267(c)(2)/(4)
+            # family attribution) test the exact 50% by value boundary.
+            unrelated_half = deepcopy(candidate)
+            unrelated_half["holdings"].pop()
+            for owner_id, party, holding in zip((20, 21), unrelated_half["parties"], unrelated_half["holdings"]):
+                party["id"] = owner_id
+                party["stockValue"] = 5000
+                party["issuedClasses"][0].update(shares=50, value=5000)
+                holding["owner"] = owner_id
+                holding["shares"] = 50
+            award_transfer, = unrelated_half["founderTransfers"]
+            award_transfer.update(payer=20, recipient=21, shares=30)
+            half_award = award_transfer["serviceFacts"]["restrictedIssuerAward"]
+            half_award["priceExchange"]["postAwardTaxHoldings"] = deepcopy(unrelated_half["holdings"])
+            for barred in (None, True, False):
+                half_award["priceLossDisallowed267"] = barred
+                result = cli_json([executable], input=json.dumps(unrelated_half), text=True)
+                row = paid_rows(result)[3]
+                assert row["priceSection351"] is False
+                item, = row["priceProperties"]
+                expected = None if barred is None else 0 if barred else 100 * result["amountDenominator"]
+                assert item["employeeLossAfter267"] == expected
+
+            # Unrelated co-founder 21 owns 50 of 51 shares, yet each owner holds $5,000.
+            award_transfer["stockClass"] = 0
+            unrelated_half["holdings"][0].update(stockClass=1, shares=1, votesPerShare=50)
+            unrelated_half["parties"][0]["issuedClasses"] = [
+                dict(stockClass=1, shares=1, value=5000)]
+            half_award["priceExchange"]["postAwardTaxHoldings"] = deepcopy(unrelated_half["holdings"])
+            result = cli_json([executable], input=json.dumps(unrelated_half), text=True)
+            assert "postings" in result, result
+            item, = paid_rows(result)[3]["priceProperties"]
+            assert item["employeeLossAfter267"] == 100 * result["amountDenominator"]
+            documented_award.pop("priceLossDisallowed267")
+        documented_award["firstEvent"] = {"forfeiture": dict(date=20260630)}
+        if not outsider:
+            pending = candidate_result()
+            assert pending["awardReview"]["code"] == "awardPriceCompanionScope"
+            assert pending["originalFormation"] == no_election["originalFormation"]
+        else:
+            assert paid_rows(candidate_result())[3]["employee"]["dispositionRealization"] == -1000 * unit
+        documented_award.pop("firstEvent")
+        documented_award["priceProperties"][0].pop("holdingPeriodStartsAfter")
+        documented_award["priceProperties"][0].pop("tackable")
         documented_award["priceProperties"][0]["employeeBasis"] = 300
         documented_award["priceExchange"]["postAwardTaxHoldings"] = None
         absent_register = candidate_result()
         assert absent_register["awardReview"]["code"]=="awardPriceTaxOwnership", absent_register
         assert absent_register["originalFormation"]==no_election["originalFormation"], absent_register
         documented_award["priceExchange"]["postAwardTaxHoldings"] = candidate["holdings"]
+        if not outsider:
+            # Change the award by one share while keeping the original issue at 80/20.
+            below = deepcopy(candidate)
+            award_transfer, = below["founderTransfers"]
+            award_transfer["shares"] = 59
+            for party, holding, count in zip(below["parties"], below["holdings"], (21,79)):
+                party["stockValue"] = count * 100
+                party["issuedClasses"][0].update(shares=count, value=count * 100)
+                holding["shares"] = count
+            award_transfer["serviceFacts"]["restrictedIssuerAward"]["priceExchange"]["postAwardTaxHoldings"] = below["holdings"]
+            result = cli_json([executable], input=json.dumps(below), text=True)
+            _, _, service79, award79 = paid_rows(result)
+            assert award79["priceSection351"] is False
+            assert award79["priceProperties"][0]["employeeRecognizedGain"] == 700 * result["amountDenominator"]
+            assert service79["compensationIncome"] == 4900 * result["amountDenominator"]
         documented_award["priceExchange"]["portfolioBeforePayment"] = None
         absent_portfolio = candidate_result()
         assert absent_portfolio["awardReview"]["code"]=="awardPriceClosingPortfolio", absent_portfolio
@@ -1315,6 +1454,14 @@ def check_founder_blocks(executable: Path) -> None:
 
     gift = dict(payer=0, recipient=1, shares=60, purpose="gift")
     pay = dict(payer=1, recipient=2, shares=30, purpose="compensation", sourceTransfer=0)
+    # The employee pays with property for shares the payer received in the prior gift.
+    # The final register cannot establish the ownership at both transfers.
+    later = dict(pay, serviceFacts=dict(serviceRecipient="issuer", restrictedIssuerAward=dict(
+        validElection=True, priceProperties=[dict(asset=17, marketValue=1000, employeeBasis=300)],
+        priceExchange=dict(propertyShares=10, independentClosingAfterFounderIssuance=True,
+            domesticOperatingIssuer=True, noBindingStockDisposition=True))))
+    chained = run([20,50,40], [gift,later])
+    assert (chained["kind"], chained["code"]) == ("gap", "awardPriceLinkedClosing"), chained
     for basis in [4000, 4001, 12000]:
         result = run([20, 50, 40], [gift, pay], basis)
         assert result["status"] == "qualified", result

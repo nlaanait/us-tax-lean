@@ -173,8 +173,11 @@ structure FounderPriceProperty where
   /-- An affirmative or negative finding on separate taxable disposition.
   Omit when the treatment of the price parcel is unestablished. -/
   separateTaxableDisposition : Option Bool := none
-  /-- Established holding-period start, including any applicable tacking. -/
+  /-- Established holding-period start of the property itself. -/
   holdingPeriodStartsAfter : Option Nat := none
+  /-- Whether the exchanged property is a capital or §1231 asset eligible for
+  §1223(1) holding-period tacking. -/
+  tackable : Option Bool := none
   collectible408m : Option Bool := none
   deriving Repr, BEq
 
@@ -211,7 +214,7 @@ def FounderPriceProperty.post (p : FounderPriceProperty) (closing : Nat) (lossDi
     p.marketValue,closing,long,collectible⟩
 
 theorem FounderPriceProperty.at_cost (asset value closing : Nat) (route barred : Option Bool) :
-    (FounderPriceProperty.mk asset value value route none none).post closing barred =
+    (FounderPriceProperty.mk asset value value route none none none).post closing barred =
       .ok ⟨asset,value,0,0,some 0,value,0,value,closing,none,none⟩ := by
   simp [FounderPriceProperty.post] <;> rfl
 
@@ -247,12 +250,40 @@ structure AwardPriceExchange where
   /-- Tax ownership immediately after the identified award closing. -/
   postAwardTaxHoldings : Option (List Holding) := none
   portfolioBeforePayment : Option AwardPricePortfolio := none
+  /-- Joint §362(e)(2)(C) election for this separate award exchange. -/
+  reduceStock : Option Bool := none
   deriving Repr, BEq
 
+def FounderPriceProperty.propertyStockBasis (p : FounderPriceProperty) (reduceStock : Bool) : Nat :=
+  if reduceStock then min p.employeeBasis p.marketValue else p.employeeBasis
+
 private def FounderPriceProperty.postQualified (p : FounderPriceProperty)
-    (closing : Nat) : FounderPricePropertyPosting :=
-  ⟨p.asset,p.marketValue,(p.marketValue : Int) - p.employeeBasis,0,some 0,p.employeeBasis,
-    p.marketValue-p.employeeBasis,p.marketValue,closing,none,none⟩
+    (closing : Nat) (reduceStock : Bool := false) : FounderPricePropertyPosting :=
+  let inside := if reduceStock then p.employeeBasis else min p.employeeBasis p.marketValue
+  ⟨p.asset,p.marketValue,(p.marketValue : Int) - p.employeeBasis,0,some 0,inside,
+    p.marketValue-inside,p.marketValue,closing,none,none⟩
+
+theorem FounderPriceProperty.single_loss_preserved_once (p : FounderPriceProperty)
+    (closing : Nat) (elect : Bool) (loss : p.marketValue ≤ p.employeeBasis) :
+    (p.postQualified closing elect).issuerReceiptBasis + p.propertyStockBasis elect =
+      p.marketValue + p.employeeBasis := by
+  cases elect <;> simp [postQualified, propertyStockBasis, Nat.min_eq_right loss, Nat.add_comm]
+
+/-- Under §1223(1), property-share holding-period tacking applies only when the
+exchanged parcel is an eligible capital or §1231 asset with a known start date.
+An ineligible parcel starts at closing; an unresolved eligibility or start date
+withholds the holding-period start. -/
+def propertySharesHoldingStart (p : FounderPriceProperty) (closing : Nat) : Option Nat :=
+  match p.tackable with
+  | some true => p.holdingPeriodStartsAfter
+  | some false => some closing
+  | none => none
+
+theorem propertySharesHoldingStart_cases (p : FounderPriceProperty) (closing : Nat) :
+    (p.tackable = some true → propertySharesHoldingStart p closing = p.holdingPeriodStartsAfter) ∧
+    (p.tackable = some false → propertySharesHoldingStart p closing = some closing) ∧
+    (p.tackable = none → propertySharesHoldingStart p closing = none) := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> simp [propertySharesHoldingStart, h]
 
 /-- For an appreciated price parcel, the independently taxable sale and
 the qualified transfer followed by the issuer's distribution recognize the
@@ -267,8 +298,8 @@ theorem FounderPriceProperty.appreciation_by_recipient (p : FounderPriceProperty
     q.issuerReceiptBasis + q.issuerDistributionGain = p.marketValue ∧
     q.issuerDistributionGain = p.marketValue - p.employeeBasis := by
   constructor
-  · simp [FounderPriceProperty.post,FounderPriceProperty.postQualified,Except.toOption,Except.pure,pure]
-  · exact ⟨by change p.employeeBasis + (p.marketValue - p.employeeBasis) = p.marketValue; omega, rfl⟩
+  · simp [FounderPriceProperty.post,FounderPriceProperty.postQualified,Nat.min_eq_left appreciated,Except.toOption,Except.pure,pure]
+  · simp [postQualified, Nat.min_eq_left appreciated]; omega
 
 /-- Substantially nonvested issuer shares supplied for services
 to the issuer. Fiscal months describe regular twelve-month tax years. -/
@@ -322,6 +353,8 @@ structure RestrictedFounderPosting where
   payerDistribution : Option PayerCashPosting := none
   priceProperties : List FounderPricePropertyPosting := []
   priceSection351 : Option Bool := none
+  propertySharesHoldingPeriodRunsAfter : Option Nat := none
+  serviceSharesHoldingPeriodRunsAfter : Option Nat := none
   priceHoldingPeriodReview : Option FormationReview := none
   forfeitureIsSaleOrExchange : Option Bool := none
   payerBasisInForfeitedStock : Option Nat := none
@@ -434,11 +467,15 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
     Except FormationReview FounderServicePosting := do
   let employee := f.restrictedIssuerAward.map fun a => (a.employeeAward index cls shares value).post closing a.totalPrice (a.forfeiturePriceRefund.getD 0)
   let employee := employee.map fun old => if priceSection351 != some true then old else
-    let deferred := f.restrictedIssuerAward.elim 0 fun a =>
-      (a.priceProperties.map fun p => p.marketValue-p.employeeBasis).sum
+    let basis := f.restrictedIssuerAward.elim old.closingBasis fun a =>
+      old.closingIncome + (a.priceProperties.map fun p =>
+        p.propertyStockBasis (a.priceExchange.any (·.reduceStock == some true))).sum
     {old with
-      closingBasis := old.closingBasis - deferred
-      remainingBasisAfterEvent := old.remainingBasisAfterEvent.map (· - deferred)
+      closingBasis := basis
+      remainingBasisAfterEvent := old.remainingBasisAfterEvent.map fun _ =>
+        if f.restrictedIssuerAward.any (fun a => a.firstEvent.any fun | .vest .. => true | _ => false)
+        then basis else 0
+      dispositionRealization := old.dispositionRealization.map (· + (old.closingBasis : Int) - basis)
       holdingPeriodRunsAfter := none}
   let closingIncome := (employee.map (·.closingIncome)).getD value
   let eventIncome := employee.bind (·.eventCompensation)
@@ -479,7 +516,7 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
       throw (review .invalid "restrictedFounderTrace" "§83, Reg. §1.83-6(a),(c),(d)"
         "reconcile the issuer award, later event, fiscal months and any forfeiture-specific facts")
     let property ← if priceSection351 == some true then
-        pure (a.priceProperties.map (·.postQualified closing))
+        pure (a.priceProperties.map (fun p => p.postQualified closing (a.priceExchange.any (·.reduceStock == some true))))
       else if priceSection351 == some false then
         a.priceProperties.mapM fun p => {p with separateTaxableDisposition := some true}.post closing a.priceLossDisallowed267
       else a.priceProperties.mapM (·.post closing a.priceLossDisallowed267)
@@ -498,9 +535,13 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
         payerCash := if property.isEmpty then payerDistribution else none
         payerDistribution, priceProperties := property
         priceSection351
-        priceHoldingPeriodReview := if priceSection351 == some true then some
+        propertySharesHoldingPeriodRunsAfter := if priceSection351 == some true then
+          a.priceProperties.head?.bind (propertySharesHoldingStart · closing) else none
+        serviceSharesHoldingPeriodRunsAfter := if priceSection351 == some true then some closing else none
+        priceHoldingPeriodReview := if priceSection351 == some true &&
+            a.priceProperties.any (fun p => (propertySharesHoldingStart p closing).isNone) then some
           (review .missing "awardPropertyStockHoldingPeriod" "§§83(f), 1223, Reg. §1.83-4(a)"
-            "establish the holding period separately for shares attributed to the exchanged parcel and services")
+            "establish §1223(1) asset eligibility and holding period separately for shares attributed to the exchanged parcel and services")
           else none
         forfeitureIsSaleOrExchange := if forfeit then some a.validElection else none,
         employee := emp, inclusionDate := inclusion, providerTaxYearEnd := providerEnd,
