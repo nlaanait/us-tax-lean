@@ -2027,17 +2027,20 @@ private def DatedIssuerSecurity.needsMarketDiscountReview (s : DatedIssuerSecuri
   | .surrendered .., none => s.propertyStock > s.openingBasis
   | .surrendered .., some _ => s.marketDiscountInteraction || s.unincludedMarketDiscount.isNone
 
-/-- The property price excludes principal and coupon shares recorded on
-the security. In this domain cash is the only possible property boot. -/
-private def separatelyPricedIssuerProperty (p : Transferor) : Bool :=
+/-- Ordinary property consideration stated independently from the principal
+and coupon amounts given in the security schedule. -/
+private def statedOrdinaryIssuerPropertyPrice (p : Transferor) : Bool :=
   !p.lots.isEmpty && p.lots.all (fun l => match l.exposure with
     | .operating _ => l.value > 0
     | _ => false) &&
   p.stockValue > 0 && p.stockValue + p.cash == (p.lots.map (·.value)).sum &&
-  !p.issuedClasses.isEmpty && p.stockValue == (p.issuedClasses.map (·.value)).sum &&
   p.otherBoot+p.services+p.debt+p.deductibleDebt+p.nonqualifiedPreferred == 0 &&
   p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone && p.purchaseNote.isNone &&
   p.earnouts.isNone && (p.cash == 0 || p.expenseSchedule.isNone)
+
+private def separatelyPricedIssuerProperty (p : Transferor) : Bool :=
+  statedOrdinaryIssuerPropertyPrice p &&
+    !p.issuedClasses.isEmpty && p.stockValue == (p.issuedClasses.map (·.value)).sum
 
 private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSecurity) : Except FormationReview Unit := do
   let f := p.issuerDebtFacts.getD {}
@@ -2088,6 +2091,13 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
   let sameSale := separateSale.filter (·.1 == p.id)
   let remaining := p.lots.filter (fun l => !sameSale.any (·.2.1 == l.id))
   let otherCash := p.cash - sameSale.elim 0 (·.2.2)
+  -- Even without the share register required for the companion control
+  -- test, the dated cash-equivalent coupon and prior inclusion amounts
+  -- can be returned by assessPurchasedArrears. No property shares are
+  -- counted from this carve-out.
+  let datedArrearsOnly := x.relatedAcquisition.isNone && s.unresolvedPurchasedClaim &&
+    !x.foreignParty && x.international.isNone && x.integration == .independent &&
+    statedOrdinaryIssuerPropertyPrice p
   if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
       (x.relatedAcquisition.isSome && separateSale.isNone) ||
       x.stockSaleSeries.isSome || x.assetPlan.isSome || x.courtPayments.isSome || x.reorganizationPlan ||
@@ -2095,7 +2105,7 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
       (p.nominalForQualification && (s.principalStock == 0 || s.purchasedArrears > 0 ||
         !p.lots.isEmpty || p.stockValue + p.cash + p.otherBoot + p.services + p.nonqualifiedPreferred +
           p.debt + p.deductibleDebt > 0)) ||
-      (!remaining.isEmpty && !separateOrdinaryStock &&
+      (!remaining.isEmpty && !separateOrdinaryStock && !datedArrearsOnly &&
         (p.stockValue == 0 || otherCash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred > 0)) then
     throw (review .gap "issuerSecurityInteraction" "§351(d)(3), §§354, 358"
       "trace the security and coupon across the connected transfers, basis allocations and competing exchange rules")

@@ -7817,7 +7817,17 @@ def check_zero_value_and_issuer_debt(executable: Path) -> None:
         # The creditor also supplies equipment for ordinary shares plus cash.
         equipment = dict(base,id=31,value=100,basis=22)
         mixed_holder = dict(traced,lots=[equipment],stockValue=90,cash=10)
-        assert assess(terms,extra=dict(parties=[opener,mixed_holder]))["code"]=="issuerSecurityInteraction"
+        mixed = assess(terms,extra=dict(parties=[opener,mixed_holder]))
+        assert mixed["status"] == "pendingPurchasedArrears", mixed
+        assert mixed["purchasedArrears"] == 40 and mixed["excludedInterestStock"] == 60, mixed
+        assert mixed["currentInterest"] == 45, mixed
+        assert mixed["companionReview"]["code"] == "purchasedCouponPropertyShares", mixed
+        assert mixed.get("ifHolderCounts") is None and mixed.get("ifHolderDoesNotCount") is None, mixed
+        # Assumed debt may affect the exchange before the coupon and
+        # equipment have been separated. It cannot use the cash-only path.
+        financed_holder = dict(mixed_holder, cash=0, debt=10)
+        rejected = assess(terms,extra=dict(parties=[opener,financed_holder]))
+        assert rejected["code"] == "issuerSecurityInteraction", rejected
         excess = assess(dict(terms,openingBasis=39))
         assert excess["review"]["code"] == "purchasedArrearsBasis"
         assert excess["excludedInterestStock"] == 60
