@@ -13814,7 +13814,14 @@ def check_direct_merger(executable: Path) -> None:
     c_target = dict(failed_target,stockValue=80,cash=10)
     c_holder = dict(failed_holder,cash=10)
     assert acquisition([c_target],[c_holder],cap,49,49)["merger"]["reorganizationType"] == "C"
-    assert acquisition([failed_target],[failed_holder],cap,49,49,liquidation=dict(records,stockValueAtDistribution=78))["code"] == "reorganization"
+    reduced = dict(failed_holder,blocks=[block(5,89,35)])
+    decline = dict(records,stockValueAtDistribution=78)
+    for mode in ((),("--v1",)):
+        response = acquisition([failed_target],[reduced],cap,49,49,liquidation=decline,reporting=filing,mode=mode)
+        o = response["liquidation"]
+        assert (o["targetSaleRecognized"],o["acquirerCostBasis"],o["shareholderRecognized"],
+                o["shareholderStockBasis"],o["targetDistributionRecognized"]) == (60,100,54,78,-1), o
+        assert response["reporting"] == filed["reporting"], response
     # If only voting shares and assumed liabilities are received, ordinary debt alone
     # does not activate the 80% cash-boot condition, even at 70% voting consideration.
     seller = dict(party(1, 100, 40, 70, 0), debt=30)

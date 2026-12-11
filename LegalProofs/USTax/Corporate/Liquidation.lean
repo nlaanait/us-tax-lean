@@ -81,16 +81,18 @@ def assessLiquidation (b : Books) (lots : List LiquidatingLot) (parent : Option 
     (i, if parentId == some i then 0 else (proceeds : Int) - basis)
   return ⟨result,shareholders,received.reverse⟩
 
-/-- The same cash and stock ledger drives both taxpayers. Corporate gain
-uses the purchase-date stock basis. The shareholder uses distribution-date FMV. -/
-theorem assessLiquidation_cashAndShares (owner cash stockPurchase stockDistributed oldBasis : Nat)
-    (heldValue : stockPurchase ≤ stockDistributed) :
+/-- When the distribution loss is fully allowable, basis and recognition
+use the same cash and stock ledger. The target uses purchase basis and
+the stockholder uses the FMV at the actual liquidation date. -/
+theorem assessLiquidation_cashAndSharesWithFullLoss (owner cash stockPurchase stockDistributed oldBasis : Nat)
+    :
     assessLiquidation
       {assets := [(0,cash),(1,stockPurchase)], stock := [(owner,oldBasis)]}
-      [{id := 0, recipient := owner, value := cash}, {id := 1, recipient := owner, value := stockDistributed}]
+      [{id := 0, recipient := owner, value := cash}, {id := 1, recipient := owner, value := stockDistributed, allowedLoss := some (stockPurchase - stockDistributed)}]
       = .ok ⟨(stockDistributed : Int) - stockPurchase,
         [(owner,(cash : Int) + stockDistributed - oldBasis)],
         [(owner,0,cash),(owner,1,stockDistributed)]⟩ := by
-  simp [assessLiquidation, heldValue, Except.pure, pure, Except.bind, bind]
+  by_cases ge : stockPurchase ≤ stockDistributed <;>
+    simp [assessLiquidation, ge, Except.pure, pure, Except.bind, bind] <;> omega
 
 end Legal.USTax.Corporate

@@ -6800,7 +6800,7 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
       t.investmentContract.isSome || t.restrictedServiceAwards.isSome ||
       !f.targetSolventDomesticCCorporation || !f.ordinaryTaxRegimesOnly ||
       !f.onlyRemainingAssetsAreSaleProceeds || (t.debt > 0 && !f.debtTreatedAsSaleProceeds) ||
-      lot.basis > lot.value || f.stockValueAtDistribution < t.stockValue then
+      lot.basis > lot.value then
     throw mergerGap
   if f.saleReference.trimAscii.toString.isEmpty || f.liquidationReference.trimAscii.toString.isEmpty ||
       !calendarDate f.liquidationDate || f.liquidationDate / 10000 != 2025 || f.liquidationDate < x.date ||
@@ -6827,7 +6827,12 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
   let books : Books := {assets := [(0,cash),(1,t.stockValue)], stock := [(holder.owner,block.basis)]}
   let rows : List LiquidatingLot :=
     [{id := 0, recipient := holder.owner, value := cash},
-     {id := 1, recipient := holder.owner, value := stockAtDistribution}]
+     -- This sole holder receives the full property pro rata. The shares
+     -- have current cost basis from the taxable purchase, so they are
+     -- neither §336(d)(1) disqualified property nor §336(d)(2) carryover
+     -- loss property. Section 267(a)(1) excludes complete liquidations.
+     {id := 1, recipient := holder.owner, value := stockAtDistribution,
+      allowedLoss := some (t.stockValue - stockAtDistribution)}]
   let outcome ← (assessLiquidation books rows).mapError fun _ => reviewFacts
   let some (_,gain) := outcome.shareholderResult.head? | throw reviewFacts
   let some (_,_,basis) := outcome.received[1]? | throw reviewFacts
