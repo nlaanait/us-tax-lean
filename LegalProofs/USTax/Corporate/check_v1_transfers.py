@@ -1999,6 +1999,74 @@ def check_v1_transfers(executable: Path):
         assert credit["issuerDebt"]["security"]["propertyStockBasis"]==(70 if votes==774 else 140),credit
 
 
+    # Open discount on the bond cannot absorb a separate stock issue by
+    # the same holder. The checked immediate-after register counts the
+    # holder once, and the statement reports the operating parcel alone.
+    unknown_discount = dict(machine_holder, issuerDebtFacts=dict(
+        machine_holder["issuerDebtFacts"], datedSecurity=dict(
+            machine_holder["issuerDebtFacts"]["datedSecurity"],
+            marketDiscount={"marketDiscount": dict(discount_record, accrued=None)})))
+    holder_filing = dict(filing, transferors=[filing["transferors"][0],dict(owner=1, taxpayer=dict(
+        name="Machine holder", taxId="M", ownReturn=11))])
+    for votes in (773, 774):
+        cap = [holding(0,votes),holding(1,26),holding(3,974-votes)]
+        result = run([founder,unknown_discount],cap)
+        assert result["review"]["code"] == "marketDiscountEvidence", result
+        assert result["bonds"][0]["currentInterest"] == 15, result
+        assert gain(result["companion"],0) == (0 if votes == 774 else 60), result
+        assert gain(result["companion"],1) == (0 if votes == 774 else 75), result
+        attached = run([founder,unknown_discount],cap,reporting=holder_filing)
+        statements = attached.pop("reporting")
+        assert attached == result and statements["corporationStatement"] is None, statements
+        if votes == 774:
+            unaffected, = statements["transferorStatements"]
+            assert unaffected["subject"]["name"] == "0", unaffected
+            partial, = statements["partialTransferorStatements"]
+            assert partial["owner"] == 1 and partial["issue"]["code"] == "marketDiscountEvidence", partial
+            statement = partial["statement"]
+            assert statement["subject"]["taxId"] == "M" and statement["attachToReturns"] == [11], statement
+            assert statement["property"]["other"] == dict(marketValue=100, adjustedBasis=25), statement
+            for disputed in ([], [dict(owner=1, taxpayer=dict(name=" ", ownReturn=11))]):
+                facts = dict(holder_filing, transferors=[filing["transferors"][0],*disputed])
+                untied = run([founder,unknown_discount],cap,reporting=facts)["reporting"]
+                assert untied["actualReview"]["code"] == "reportIdentity", untied
+                assert [row["subject"]["name"] for row in untied["transferorStatements"]] == ["0"], untied
+                assert "partialTransferorStatements" not in untied, untied
+            duplicate = dict(holder_filing, transferors=holder_filing["transferors"] + [
+                dict(owner=1, taxpayer=dict(name="Wrong filer", ownReturn=99))])
+            assert run([founder,unknown_discount],cap,reporting=duplicate)["reporting"]["code"] == "reportIdentity"
+        else:
+            assert statements["transferorStatements"] == [], statements
+            assert "partialTransferorStatements" not in statements, statements
+
+    # A separate cash price on the operating parcel yields its own
+    # §351(b) boot gain. Coupon shares and principal remain on the bond.
+    for unresolved in (False, True):
+        priced = dict(unknown_discount if unresolved else machine_holder, cash=20, stockValue=80,
+                      issuedClasses=[dict(stockClass=0, shares=10, value=80)])
+        cap = [holding(0,774),holding(1,26),holding(3,200)]
+        result = run([founder,priced],cap,reporting=filing)
+        if unresolved:
+            assert result["review"]["code"] == "marketDiscountEvidence", result
+            assert result["bonds"][0]["currentInterest"] == 15, result
+            rows = postings(result["companion"])
+        else:
+            rows = postings(result)
+            bond = next(r["issuerDebt"] for r in rows if r["owner"] == 1)
+            assert bond["marketDiscount"]["ordinaryInterestRecognized"] == 30, bond
+        row = next(r for r in rows if r["owner"] == 1)
+        asset_row, = row["lots"]
+        assert (asset_row["lot"],asset_row["recognized"],asset_row["corporateBasis"]) == (35,20,45), row
+        if unresolved:
+            partial, = result["reporting"]["partialTransferorStatements"]
+            statement = partial["statement"]
+            assert partial["owner"] == 1 and partial["issue"]["code"] == "marketDiscountEvidence", partial
+        else:
+            statement = next(t for t in result["reporting"]["transferorStatements"] if t["subject"]["name"] == "1")
+        expected_property = dict(marketValue=100, adjustedBasis=25) if unresolved else dict(
+            marketValue=240, adjustedBasis=65)
+        assert statement["property"]["recognized"] == expected_property, statement
+
     separate_purchase = dict(borrower,lots=[lot(36,20,15)],cash=20,
         operatingPurchaseDebt=dict(recourseAssumed=0,nonrecourseSubjectTo=0,purchasedLots=[36]))
     traded = run([founder,separate_purchase],[holding(0,79),holding(1,1),holding(3,20)])

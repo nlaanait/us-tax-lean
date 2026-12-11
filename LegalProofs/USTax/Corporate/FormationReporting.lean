@@ -48,6 +48,14 @@ structure AwardPriceClosingFiling where
   issue : Option FormationReview
   deriving Repr, BEq
 
+/-- Known pre-transfer category amounts for one taxpayer whose complete
+statement still depends on the identified unsettled property. -/
+structure PartialTransferorStatement351 where
+  owner : Nat
+  statement : Statement351
+  issue : FormationReview
+  deriving Repr, BEq
+
 /-- The top-level statement set belongs to the actual contribution.
 A companion and its deemed contribution can be resolved independently. -/
 structure Filing351 extends StatementSet351 where
@@ -56,6 +64,7 @@ structure Filing351 extends StatementSet351 where
   actualReview : Option FormationReview := none
   saleClosings : Option (List SaleClosingFiling) := none
   redemptionAlternatives : Option RedemptionFilingAlternatives := none
+  partialTransferorStatements : List PartialTransferorStatement351 := []
   awardProperty : Option StatementSet351 := none
   awardPropertyReview : Option FormationReview := none
   awardPriceProperty : Option StatementSet351 := none
@@ -1209,14 +1218,21 @@ private def agreeFiling (why : FormationReview) (left right : Except FormationRe
     let agreedDeemed := sameOptional sameStatementSet a.deemedContribution b.deemedContribution &&
       sameOptional (sameEntries sameSaleClosingFiling) a.saleClosings b.saleClosings &&
       sameFilingReview a.deemedReview b.deemedReview
+    let samePartial := fun (l r : PartialTransferorStatement351) =>
+      l.owner == r.owner && sameStatement l.statement r.statement &&
+        filingReviewKey l.issue == filingReviewKey r.issue
     let agreedActual := sameStatementSet a.toStatementSet351 b.toStatementSet351 &&
+      sameEntries samePartial a.partialTransferorStatements b.partialTransferorStatements &&
       sameFilingReview a.actualReview b.actualReview
     if agreedActual && agreedDeemed then return a
     let statements := agreedStatements a.toStatementSet351 b.toStatementSet351
-    if statements == emptyStatements && agreedDeemed && a.deemedContribution.isNone &&
+    let partials := if a.amountDenominator == b.amountDenominator then
+      matchingEntries samePartial a.partialTransferorStatements b.partialTransferorStatements else []
+    if statements == emptyStatements && partials.isEmpty && agreedDeemed && a.deemedContribution.isNone &&
         a.saleClosings.isNone && a.deemedReview.isNone then throw why
     return {
       toStatementSet351 := statements
+      partialTransferorStatements := partials
       actualReview := if agreedActual then a.actualReview else some why
       deemedContribution := if agreedDeemed then a.deemedContribution else none
       saleClosings := if agreedDeemed then a.saleClosings else none
@@ -1341,10 +1357,33 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     match companion with
     | some (.qualified qs) => do
       let owners := bonds.map (·.owner)
-      let remaining := {x with parties := x.parties.filter (fun p => !owners.contains p.id)}
-      let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
-      let statements ← actualStatements remaining (.qualified qs) facts [] (parcelUnits remaining denominator)
-      return {toStatementSet351 := withoutCorporateStatement statements, actualReview := some issue}
+      let parties := x.parties.filterMap fun p =>
+        if !owners.contains p.id then some p
+        else if qs.any (·.owner == p.id) then some {p with issuerDebtFacts := none, accruedInterest := 0}
+        else none
+      let remaining := {x with parties}
+      let facts := {f with
+        transferors := f.transferors.filter (fun p => parties.any (·.id == p.owner))
+        completeAttachmentsOn := []}
+      validateReportClasses remaining facts
+      let property := qs.filter hasReportableProperty
+      let identified := property.filter (fun q => (reportingTaxpayer remaining facts q.owner).isOk)
+      let filingIssue := property.findSome? fun q =>
+        match reportingTaxpayer remaining facts q.owner with
+        | .error why => some why
+        | .ok _ => none
+      if identified.isEmpty then
+        return {toStatementSet351 := emptyStatements, actualReview := some (filingIssue.getD issue)}
+      let units := parcelUnits remaining denominator
+      let complete ← actualStatements remaining (.qualified (identified.filter
+        (fun q => !owners.contains q.owner))) facts [] units
+      let partials ← (identified.filter (fun q => owners.contains q.owner)).flatMapM fun q => do
+        let known ← actualStatements remaining (.qualified [q]) facts [] units
+        return known.transferorStatements.map (fun s => (⟨q.owner,s,issue⟩ : PartialTransferorStatement351))
+      return {
+        toStatementSet351 := withoutCorporateStatement complete
+        partialTransferorStatements := partials
+        actualReview := some (filingIssue.getD issue)}
     | _ => return {toStatementSet351 := emptyStatements, actualReview := some issue}
   | .stocklessReferral _ issue .. =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>

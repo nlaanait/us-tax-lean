@@ -2027,6 +2027,18 @@ private def DatedIssuerSecurity.needsMarketDiscountReview (s : DatedIssuerSecuri
   | .surrendered .., none => s.propertyStock > s.openingBasis
   | .surrendered .., some _ => s.marketDiscountInteraction || s.unincludedMarketDiscount.isNone
 
+/-- The property price excludes principal and coupon shares recorded on
+the security. In this domain cash is the only possible property boot. -/
+private def separatelyPricedIssuerProperty (p : Transferor) : Bool :=
+  !p.lots.isEmpty && p.lots.all (fun l => match l.exposure with
+    | .operating _ => l.value > 0
+    | _ => false) &&
+  p.stockValue > 0 && p.stockValue + p.cash == (p.lots.map (·.value)).sum &&
+  !p.issuedClasses.isEmpty && p.stockValue == (p.issuedClasses.map (·.value)).sum &&
+  p.otherBoot+p.services+p.debt+p.deductibleDebt+p.nonqualifiedPreferred == 0 &&
+  p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone && p.purchaseNote.isNone &&
+  p.earnouts.isNone && (p.cash == 0 || p.expenseSchedule.isNone)
+
 private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSecurity) : Except FormationReview Unit := do
   let f := p.issuerDebtFacts.getD {}
   if !calendarDate s.purchasedOn || !calendarDate s.holdingPeriodStart ||
@@ -2058,14 +2070,11 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
   -- The coupon and principal share payments are recorded on the bond
   -- itself. A separate, fully priced ordinary stock issue cannot absorb
   -- either payment or any of the bond's opening basis.
-  let separateOrdinaryStock := x.relatedAcquisition.isNone && !p.lots.isEmpty &&
-    p.lots.all (fun l => match l.exposure with | .operating _ => l.value > 0 | _ => false) &&
-    p.stockValue == (p.lots.map (·.value)).sum && !p.issuedClasses.isEmpty &&
-    p.stockValue == (p.issuedClasses.map (·.value)).sum
+  let separateOrdinaryStock := x.relatedAcquisition.isNone && separatelyPricedIssuerProperty p
   if s.marketDiscount.any (fun discount => match discount with | .excluded _ => false | _ => true) &&
-      ((!separateOrdinaryStock && (!p.lots.isEmpty || p.stockValue > 0 || !p.issuedClasses.isEmpty)) ||
-       p.cash+p.otherBoot+p.services+p.debt+p.deductibleDebt+p.nonqualifiedPreferred > 0 ||
-       !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
+      !separateOrdinaryStock &&
+      (!p.lots.isEmpty || p.stockValue+p.cash+p.otherBoot+p.services+p.debt+p.deductibleDebt+p.nonqualifiedPreferred > 0 ||
+       !p.issuedClasses.isEmpty || !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
        p.purchaseNote.isSome || p.earnouts.isSome) then throw marketDiscountIssue
   -- assessDirect separates a traced cash purchase before classifying the
   -- companion exchange, including independent bond payments to the seller.
@@ -2086,7 +2095,8 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
       (p.nominalForQualification && (s.principalStock == 0 || s.purchasedArrears > 0 ||
         !p.lots.isEmpty || p.stockValue + p.cash + p.otherBoot + p.services + p.nonqualifiedPreferred +
           p.debt + p.deductibleDebt > 0)) ||
-      (!remaining.isEmpty && (p.stockValue == 0 || otherCash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred > 0)) then
+      (!remaining.isEmpty && !separateOrdinaryStock &&
+        (p.stockValue == 0 || otherCash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred > 0)) then
     throw (review .gap "issuerSecurityInteraction" "§351(d)(3), §§354, 358"
       "trace the security and coupon across the connected transfers, basis allocations and competing exchange rules")
 
@@ -9139,7 +9149,12 @@ private def assessPendingMarketDiscount (x : Exchange) (holders : List Transfero
   validateExchangeContext x
   let table ← checkedFormationHoldings x
   let pendingOwners := holders.map (·.id)
-  let companions := x.parties.filter (fun p => !pendingOwners.contains p.id)
+  -- The independently priced operating stock issue remains a property
+  -- exchange when market discount on the same holder's security is open.
+  let separateIssue := fun (p : Transferor) => separatelyPricedIssuerProperty p && !p.nominalForQualification
+  let companions := x.parties.filterMap fun p =>
+    if !pendingOwners.contains p.id then some p
+    else if separateIssue p then some (withoutPurchasedCoupon p) else none
   let bonds ← (holders.mergeSort (fun a b => a.id ≤ b.id)).flatMapM fun p => do
     if !table.any (·.owner == p.id) then
       throw missingIssuedHolding
@@ -9166,8 +9181,9 @@ private def assessPendingMarketDiscount (x : Exchange) (holders : List Transfero
       x.investment.plannedCompany.isSome || x.investment.ricOrReit || x.investment.laterDiversification ||
       holders.any (fun p => p.datedSecurity.isNone || p.continuingCouponPayments.isSome ||
         p.datedSecurity.any (fun s => s.principalStock == 0) ||
-        !p.lots.isEmpty || p.stockValue+p.cash+p.services+p.otherBoot+p.nonqualifiedPreferred+p.debt+p.deductibleDebt > 0 ||
-        !p.issuedClasses.isEmpty || !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
+        (!separateIssue p && (!p.lots.isEmpty || p.stockValue+p.cash > 0 || !p.issuedClasses.isEmpty)) ||
+        p.services+p.otherBoot+p.nonqualifiedPreferred+p.debt+p.deductibleDebt > 0 ||
+        !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
         p.purchaseNote.isSome || p.earnouts.isSome || p.expenseSchedule.isSome || p.restrictedServiceAwards.isSome) ||
       x.existingAssets.any (fun l => match l.exposure with | .operating _ => false | _ => true) ||
       companions.any (fun p => p.propertyBarters.isSome || p.operatingPurchaseDebt.isSome ||
@@ -9178,7 +9194,8 @@ private def assessPendingMarketDiscount (x : Exchange) (holders : List Transfero
         p.lots.any (fun l => match l.exposure with | .operating _ => false | _ => true)) then
     return pending none
   let eligible := contributingOwners holders
-  let companion ← captureLeg (formProportionate {x with parties := companions} [] eligible)
+  let additional := eligible.filter (fun owner => !(contributingOwners companions).contains owner)
+  let companion ← captureLeg (formProportionate {x with parties := companions} [] additional)
   match companion with
   | .qualified _ | .taxable .. =>
     let hasControl := controls (eligible ++ contributingOwners companions) table

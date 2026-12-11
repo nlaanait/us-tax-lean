@@ -48,7 +48,7 @@ instance : ToJson ReportTotals where
     return Json.mkObj (fixed ++ [("recognitionAlternatives",alternatives),
       ("recognitionReview",toJson reportRecognitionTiming)])
 
-deriving instance ToJson for Statement351
+deriving instance ToJson for Statement351, PartialTransferorStatement351
 
 instance : ToJson StatementSet351 where
   toJson report := Json.mkObj [
@@ -292,6 +292,7 @@ private def redemptionOutcomeJson (outcome : Option RedemptionOutcome) : Json :=
 private def filingJson (report : Filing351) : Json :=
   let json := withoutKey "exemptCorporateStatement" (toJson report)
   let json := if report.redemptionAlternatives.isNone then withoutKey "redemptionAlternatives" json else json
+  let json := if report.partialTransferorStatements.isEmpty then withoutKey "partialTransferorStatements" json else json
   let json := if report.awardPriceClosings.isNone then withoutKey "awardPriceClosings" json else json
   let json := if report.awardPriceProperty.isNone && report.awardPricePropertyReview.isNone then
     withoutKey "awardPricePropertyReview" (withoutKey "awardPriceProperty" json)
