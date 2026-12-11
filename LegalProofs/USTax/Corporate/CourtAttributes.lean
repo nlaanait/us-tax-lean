@@ -237,17 +237,145 @@ structure CourtAttributePosting where
   successorBases : List CourtSuccessorBasis := []
   deriving Repr, BEq
 
+private def courtTierWeight (ids : List Nat) (r : CourtLotCut) : Nat :=
+  if ids.contains r.lot then r.remaining else 0
+
+private theorem courtTierWeight_sum (ids : List Nat) (rows : List CourtLotCut) :
+    (rows.map (courtTierWeight ids)).sum =
+      ((rows.filter (fun r => ids.contains r.lot)).map (·.remaining)).sum := by
+  induction rows with
+  | nil => rfl
+  | cons lot rows step =>
+    by_cases eligible : lot.lot ∈ ids <;> simp [courtTierWeight, eligible, step]
+
+private def cutCourtTierRow (ids : List Nat) (used pool : Nat) (r : CourtLotCut) :
+    Except FormationReview CourtLotCut := do
+  if !ids.contains r.lot then return r
+  let n ← allocateAmount used r.remaining pool
+  return {r with reduction := r.reduction+n, remaining := r.remaining-n}
+
 /-- Consume one regulatory tier in proportion to the remaining basis of its
 eligible parcels. Every other parcel retains its prior basis. -/
 private def cutBasisTier (rows : List CourtLotCut) (ids : List Nat) (available : Nat) :
     Except FormationReview (List CourtLotCut × Nat) := do
-  let pool := ((rows.filter (fun r => ids.contains r.lot)).map (·.remaining)).sum
+  let pool := (rows.map (courtTierWeight ids)).sum
   let used := min available pool
-  let next ← rows.mapM fun r => do
-    if !ids.contains r.lot then return r
-    let n ← allocateAmount used r.remaining pool
-    return {r with reduction := r.reduction+n, remaining := r.remaining-n}
+  let next ← rows.mapM (cutCourtTierRow ids used pool)
   return (next,used)
+
+private theorem cutCourtTierRow_sound (ids : List Nat) (used pool : Nat)
+    (fit : used ≤ pool) (r next : CourtLotCut)
+    (result : cutCourtTierRow ids used pool r = .ok next) :
+    next.remaining + next.reduction = r.remaining + r.reduction ∧
+      next.reduction*pool = r.reduction*pool + used*courtTierWeight ids r := by
+  by_cases eligible : r.lot ∈ ids
+  · cases allocation : allocateAmount used r.remaining pool with
+    | error issue =>
+      simp [cutCourtTierRow,eligible,allocation,Except.bind,bind] at result
+    | ok n =>
+      have output : {r with reduction := r.reduction+n, remaining := r.remaining-n} = next := by
+        simpa [cutCourtTierRow,eligible,allocation,Except.bind,bind,Except.pure,pure] using result
+      subst next
+      have proportional : used*r.remaining = n*pool := by
+        by_cases positive : 0 < pool
+        · exact (allocateAmount_iff used r.remaining pool n positive).mp allocation
+        · have pzero : pool = 0 := by omega
+          have uzero : used = 0 := by omega
+          simp [pzero,uzero]
+      have bounded : n ≤ r.remaining := by
+        by_cases positive : 0 < pool
+        · apply Nat.le_of_mul_le_mul_right _ positive
+          rw [← proportional, Nat.mul_comm r.remaining pool]
+          exact Nat.mul_le_mul_right r.remaining fit
+        · have uzero : used = 0 := by omega
+          have nzero : n = 0 := by
+            simpa [allocateAmount,uzero,Except.pure,pure] using allocation.symm
+          omega
+      constructor
+      · dsimp only
+        omega
+      · simp [courtTierWeight,eligible,Nat.add_mul,proportional]
+  · have same : r = next := by simpa [cutCourtTierRow,eligible,Except.pure,pure] using result
+    subst next
+    simp [courtTierWeight,eligible]
+
+private theorem cutCourtTierRows_sound (ids : List Nat) (used pool : Nat) (fit : used ≤ pool)
+    (rows next : List CourtLotCut)
+    (result : rows.mapM (cutCourtTierRow ids used pool) = .ok next) :
+    (next.map (fun r => r.remaining+r.reduction)).sum =
+      (rows.map (fun r => r.remaining+r.reduction)).sum ∧
+    (next.map (·.reduction)).sum*pool =
+      (rows.map (·.reduction)).sum*pool + used*(rows.map (courtTierWeight ids)).sum := by
+  induction rows generalizing next with
+  | nil =>
+    have same : [] = next := by simpa [Except.pure,pure] using result
+    subst next
+    simp
+  | cons r rows step =>
+    cases first : cutCourtTierRow ids used pool r with
+    | error issue => simp [List.mapM_cons,first,Except.bind,bind] at result
+    | ok updated =>
+      cases rest : rows.mapM (cutCourtTierRow ids used pool) with
+      | error issue => simp [List.mapM_cons,first,rest,Except.bind,bind] at result
+      | ok tail =>
+        have same : updated :: tail = next := by
+          simpa [List.mapM_cons,first,rest,Except.bind,bind,Except.pure,pure] using result
+        subst next
+        obtain ⟨fixed,part⟩ := cutCourtTierRow_sound ids used pool fit r updated first
+        obtain ⟨fixedTail,parts⟩ := step tail rest
+        constructor
+        · simp [fixed,fixedTail]
+        · simp only [List.map_cons,List.sum_cons,Nat.add_mul]
+          rw [part,parts,Nat.mul_add]
+          ac_rfl
+
+private theorem cutCourtTierRows_zero (ids : List Nat) (pool : Nat) (rows : List CourtLotCut) :
+    rows.mapM (cutCourtTierRow ids 0 pool) = .ok rows := by
+  induction rows with
+  | nil => rfl
+  | cons row rest same =>
+    by_cases eligible : row.lot ∈ ids <;>
+      simp [List.mapM_cons,cutCourtTierRow,eligible,allocateAmount,Except.pure,pure,
+        Except.bind,bind,same]
+
+/-- Every successful real tier moves exactly its reported amount from
+remaining basis to reductions. This invariant is independent of the order
+lawfully chosen for different tiers and debts. -/
+theorem cutBasisTier_conserves (rows : List CourtLotCut) (ids : List Nat)
+    (available : Nat) (next : List CourtLotCut) (used : Nat)
+    (result : cutBasisTier rows ids available = .ok (next,used)) :
+    (next.map (fun r => r.remaining+r.reduction)).sum =
+      (rows.map (fun r => r.remaining+r.reduction)).sum ∧
+    (next.map (·.reduction)).sum = (rows.map (·.reduction)).sum + used := by
+  let pool := (rows.map (courtTierWeight ids)).sum
+  let allocated := min available pool
+  change (do
+    let updated ← rows.mapM (cutCourtTierRow ids allocated pool)
+    return (updated,allocated)) = .ok (next,used) at result
+  cases step : rows.mapM (cutCourtTierRow ids allocated pool) with
+  | error issue => simp [step,Except.bind,bind] at result
+  | ok updated =>
+    have exactResult : (updated,allocated) = (next,used) := by
+      simpa [step,Except.bind,bind,Except.pure,pure] using result
+    have nextEq : updated = next := congrArg Prod.fst exactResult
+    have usedEq : allocated = used := congrArg Prod.snd exactResult
+    subst next
+    rw [← usedEq]
+    obtain ⟨conserved, exactCut⟩ :=
+      cutCourtTierRows_sound ids allocated pool (Nat.min_le_right ..) rows updated step
+    refine ⟨conserved, ?_⟩
+    by_cases positive : 0 < pool
+    · apply Nat.eq_of_mul_eq_mul_right positive
+      simpa [Nat.add_mul,pool] using exactCut
+    · have zero : allocated = 0 := by
+        have : pool = 0 := by omega
+        simp [allocated,this]
+      have unchanged : rows.mapM (cutCourtTierRow ids allocated pool) = .ok rows := by
+        rw [zero]
+        exact cutCourtTierRows_zero ids pool rows
+      have same := Except.ok.inj (step.symm.trans unchanged)
+      subst updated
+      simp [zero]
 
 /-- The elective depreciable basis cut consumes part of the fresh-start
 limit before ordinary basis can be reduced. Reg. §1.1017-1(c)(3). -/
