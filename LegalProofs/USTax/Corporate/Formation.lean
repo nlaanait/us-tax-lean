@@ -1573,11 +1573,12 @@ private def Transferor.propertyIssueClasses (p : Transferor) : List IssuedClass 
   p.issuedClasses ++ (if p.completeZeroShareTrace then
     p.zeroShareClasses.map (fun (c,n) => ⟨c,n,0⟩) else [])
 
-/-- A priced nonqualified-preferred pool can include separate bona fide common
-stock with zero value. The documented common allotment is still stock. -/
+/-- A pooled price can include bona fide common stock with zero value.
+The priced preferred stock or unexercised rights remain other property. -/
 private def Transferor.pooledZeroCommon (p : Transferor) : Bool :=
-  p.stockValue == 0 && p.nonqualifiedPreferred > 0 && p.pooledZeroValuePrice.isSome &&
-  p.completeZeroShareTrace
+  p.stockValue == 0 && (p.nonqualifiedPreferred > 0 || p.issuerPurchaseRights.any (·.value > 0)) &&
+  p.pooledZeroValuePrice.isSome && p.completeZeroShareTrace &&
+    p.zeroShareClasses.any (fun (_, shares) => shares > 0)
 
 private def zeroExchangeEvidence := review .missing "zeroExchangeEvidence" "§351(a)"
   "establish what consideration was exchanged for each untraced zero-FMV parcel"
@@ -1641,8 +1642,9 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
         "establish whether the valued parcels share one undivided closing price or were separately priced")
     -- The documented rights are boot on the valued property. A rights-only
     -- price paired with worthless common still requires its own status test.
-    if !domesticStockExchange || (p.issuerPurchaseRights.any (·.value > 0) && p.stockValue == 0) ||
-        (p.nonqualifiedPreferred > 0 && !pooled) ||
+    if !domesticStockExchange ||
+        (p.issuerPurchaseRights.any (·.value > 0) && p.stockValue == 0 && !pooled) ||
+        (p.nonqualifiedPreferred > 0 && !(pooled || (singleNoncash && p.debt+p.deductibleDebt == 0))) ||
         (p.deductibleDebt > 0 && !(pooled && deductibleTerms)) ||
         (p.debt > 0 && !pooled) ||
         (p.otherBoot > 0 && !(pooled || singleNoncash)) then
@@ -1901,6 +1903,8 @@ structure FounderGiftDraw where
   /-- Null when another unpriced acquisition of unknown relative date
   could have consumed part of the documented earlier inventory first. -/
   earlierUnpricedDraw : Option Nat := none
+  giftTaxBasisIncrease : Nat := 0
+  historicalShareBounds : Option MoneyBounds := none
   deriving Repr, BEq
 
 structure FounderGiftPool where
@@ -1923,6 +1927,23 @@ structure FounderGiftPool where
   historicalDraw : MoneyBounds
   draws : List FounderGiftDraw
   deriving Repr, BEq
+
+/-- Solve the per-gift §1015(d) cost ceiling for two homogeneous source
+lots. The property quantity is integral, so the lower bound rounds up. -/
+private def historicalGiftBounds (historicalShares historicalBasis currentShares currentBasis
+    shares gross adjustment : Nat) : Option MoneyBounds := do
+  if adjustment > gross then none else
+    let limit := (gross-adjustment)*historicalShares*currentShares
+    let historicalCost := historicalBasis*currentShares
+    let currentCost := currentBasis*historicalShares
+    let allCurrent := shares*currentCost
+    if historicalCost < currentCost then do
+      let rate := currentCost-historicalCost
+      let least := (allCurrent-limit+rate-1)/rate
+      if least > shares then none else some ⟨least,shares⟩
+    else if allCurrent > limit then none
+    else if historicalCost == currentCost then some ⟨0,shares⟩
+    else some ⟨0,min shares ((limit-allCurrent)/(historicalCost-currentCost))⟩
 
 /-- Having enough shares in both original lots is equivalent to the common
 bounds on the historical draw. The callers separately enforce each gift's
@@ -3583,7 +3604,7 @@ private def missingIssuedHolding := review .invalid "missingHolding" "§351(a)"
 /-- Property contributors receiving issuer shares, including nonqualified preferred. -/
 private def contributingOwners (ps : List Transferor) : List Nat :=
   (ps.filter (fun p => ((!p.lots.isEmpty && (p.stockValue > 0 || p.nonqualifiedPreferred > 0)) ||
-    p.establishedZeroExchange || p.datedSecurity.any (·.propertyStock > 0)) &&
+    p.establishedZeroExchange || p.pooledZeroCommon || p.datedSecurity.any (·.propertyStock > 0)) &&
     !p.nominalForQualification)).map (·.id)
 
 private def section351Trace (control : Section351Control) (route : Section351Route)
@@ -3960,8 +3981,8 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let (cashSellers, contributors) := x.parties.partition fun p =>
     cashAssetSeller x p || stocklessRightsPurchase x p
   let cashOwners := cashSellers.map (·.id)
-  let qualifiesForControl := fun id => groupControls id && !cashOwners.contains id && !x.parties.any (fun p => p.id == id && (p.nominalForQualification || ((p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty || rightsValue p > 0 ||
-          (p.nonqualifiedPreferred > 0 && !p.pooledZeroCommon)) && p.stockValue == 0)))
+  let qualifiesForControl := fun id => groupControls id && !cashOwners.contains id && !x.parties.any (fun p => p.id == id && (p.nominalForQualification || ((p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty ||
+          ((rightsValue p > 0 || p.nonqualifiedPreferred > 0) && !p.pooledZeroCommon)) && p.stockValue == 0)))
   let propertyRoute := fun otherwise (p : Transferor) =>
     if p.lots.isEmpty && !p.datedSecurity.any (·.propertyStock > 0) then Section351Route.noProperty
     else if p.nominalForQualification then .nominalProperty
@@ -4180,7 +4201,7 @@ private def equalRightsBlocks (x : Exchange) (f : SoleOwnerFacts)
   let invalid := review .invalid "soleOwnerClassRegister" "§§358, 1223; AM 2020-005"
     "reconcile identically participating classes, equal unit values and every continuing share block"
   if x.holdings.length ≤ 1 || x.soleOwnerFixedSenior.isSome || f.priorBlocks.isSome ||
-      f.commonIssueEconomicallyUnchanged != some true || !(rows.map Prod.fst).Nodup ||
+      f.commonIssueEconomicallyUnchanged == some false || !(rows.map Prod.fst).Nodup ||
       rows.length != x.holdings.length then throw invalid
   for holding in x.holdings do
     let some blocks := rows.lookup holding.stockClass | throw invalid
@@ -4200,7 +4221,11 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
     | none => do
       if x.holdings.length > 1 && x.holdings.all (·.owner == f.owner) &&
           (x.holdings.map (·.stockClass)).Nodup then
-        if f.commonIssueEconomicallyUnchanged != some true || x.holdings.any (·.shares == 0) then throw regime
+        if x.holdings.any (·.shares == 0) then throw ownership
+        if f.commonIssueEconomicallyUnchanged.isNone && f.equalRightsClassBlocks.isNone then
+          throw (review .missing "soleOwnerClassRights" "§351(a), Lessinger; FSA 200028004"
+            "establish whether additional common stock changes the class economics, or provide the actual identical-class or fixed-senior schedule")
+        if f.commonIssueEconomicallyUnchanged == some false && f.equalRightsClassBlocks.isNone then throw regime
         let some common := x.holdings.find? (·.stockClass == f.stockClass) | throw ownership
         pure common
       else
@@ -4218,14 +4243,17 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
       p.lots.isEmpty || !p.issuedClasses.isEmpty || !p.preferredIssues.isEmpty ||
       p.stockValue+p.cash+p.otherBoot+p.nonqualifiedPreferred+p.services+p.accruedInterest+p.nonsecurityClaim != 0 ||
       p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty || p.issuerDebtFacts.isSome then throw ownership
+  let tracedDeductible := p.deductibleDebt == 0 ||
+    (p.lots.length == 1 && p.debt == 0 && x.soleOwnerFixedSenior.isNone && !p.avoidance)
   if !f.solventBefore || x.integration != .independent || x.foreignParty || x.international.isSome || x.relatedAcquisition.isSome ||
       x.reorganizationPlan || x.assetPlan.isSome || x.bankruptcyStockForDebt || x.courtPayments.isSome ||
       x.bankruptcyStockUsed.isSome || x.courtRetainedConsideration.isSome || x.courtG.isSome ||
       !x.distributions.isEmpty || x.qualified355ControlTable.isSome || !x.founderTransfers.isEmpty ||
-      !x.cashUnderwritings.isEmpty || p.nominalForQualification || p.deductibleDebt != 0 then throw regime
+      !x.cashUnderwritings.isEmpty || p.nominalForQualification || !tracedDeductible then throw regime
   let value := (p.lots.map (·.value)).sum
-  if value ≤ p.debt then throw regime
-  let equity := value-p.debt
+  let obligations := p.debt+p.deductibleDebt
+  if value ≤ obligations then throw regime
+  let equity := value-obligations
   if let some amounts := f.equityByLot then
     let ids := amounts.map Prod.fst
     if !ids.Nodup || ids.length != p.lots.length || (amounts.map Prod.snd).sum != equity ||
@@ -4243,6 +4271,8 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
     else p.debtAllocation
   let effective := {p with stockValue := equity, debtAllocation := debt}
   let result ← formProportionate {x with parties := [effective], soleOwnerContribution := none}
+  if x.soleOwnerFixedSenior.isNone then
+    if let .qualifiedGainPending [_] _ := result then return result
   let .qualified [exchange] := result | throw regime
   if let some senior := x.soleOwnerFixedSenior then
     if p.lots.all (·.exposure == .money) && p.debt == 0 &&
@@ -4622,7 +4652,9 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     if let some a := t.serviceFacts.bind (·.restrictedIssuerAward) then
       if let some e := a.priceExchange then
         if !e.independentClosingAfterFounderIssuance then
-          let some tax := e.postAwardTaxHoldings | throw linkedIssue
+          let some tax := e.postAwardTaxHoldings |
+            throw (review .missing "linkedAwardTaxRegister" "§351(a), Reg. §1.351-1(a)(1)"
+              "identify the common closing's ownership register including the priced and service award shares")
           let originals := contributingOwners original
           let plain := fun (p : Transferor) =>
             p.cash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred +
@@ -4657,7 +4689,8 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               e.linkedRelativelySmallProperty == some false || comparableOrGreater then pure false
             else if e.linkedRelativelySmallProperty == some true &&
                 e.linkedPrimaryPurposeQualifiesOthers == some true then pure true
-            else throw linkedIssue
+            else throw (review .missing "linkedAwardNominalPurpose" "Reg. §1.351-1(a)(1)(ii)"
+              "establish the relative value and whether the principal purpose of the small property transfer was to qualify other owners")
           let otherOwners := if nominal || originals.contains t.recipient then [] else [t.recipient]
           linked := some (tax,otherOwners,!nominal && controls (otherOwners ++ originals) tax)
   let invalidContractSource := review .invalid "founderContractSource" "§§1012, 1015; Reg. §1.351-1(b)"
@@ -4670,7 +4703,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     transfers.all (fun (t,_) => t.purpose == .gift)
   let untracedSequence := independentGifts && transfers.length > 1 &&
     transfers.all (fun (t,_) => t.sourceTransfer.isNone && t.sourceContract.isNone &&
-      t.giftTaxBasisIncrease == 0 && !transfers.any (fun (other,_) => other.recipient == t.payer) &&
+      !transfers.any (fun (other,_) => other.recipient == t.payer) &&
       original.any (fun p => p.id == t.payer && p.investmentContractLots.isSome &&
         !p.investmentContractPrice.any (·.firstAcquiredStock.isSome)))
   let isolatedOriginalGift := independentGifts && (match transfers with
@@ -4751,7 +4784,15 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       let unknownTiming := held-total-earlier
       let draws ← transfers.zipIdx.filterMapM fun ((t,cls),i) => do
         if t.payer != payer || cls != stockClass then return none
-        return some (⟨i,t.recipient,t.shares,← allocate c.value t.shares c.shares,none⟩ : FounderGiftDraw)
+        let value ← allocate c.value t.shares c.shares
+        if t.giftTaxBasisIncrease > value then throw invalidContractSource
+        let historicalShareBounds ← if t.giftTaxBasisIncrease == 0 || earlier+unknownTiming+consolidatedShares != 0 ||
+            historicalShares == 0 || currentShares == 0 then pure none else do
+          let some bounds := historicalGiftBounds historicalShares historicalBasis currentShares currentBasis
+                t.shares value t.giftTaxBasisIncrease | throw invalidContractSource
+          pure (some bounds)
+        return some (⟨i,t.recipient,t.shares,value,none,t.giftTaxBasisIncrease,historicalShareBounds⟩ :
+          FounderGiftDraw)
       let consumed := (draws.map (·.shares)).sum
       if consumed > total+earlier+unknownTiming then throw invalidContractSource
       let mut availableEarlier := earlier
@@ -4762,10 +4803,12 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
         chronological := chronological ++ [{draw with earlierUnpricedDraw}]
         availableEarlier := availableEarlier-earliestDraw
       let fromContracts := consumed-earlier
+      let individual := draws.map (fun d => d.historicalShareBounds.getD ⟨0,d.shares⟩)
+      let lower := max (fromContracts-currentShares-consolidatedShares-unknownTiming) (individual.map (·.lower)).sum
+      let upper := min (min fromContracts historicalShares) (individual.map (·.upper)).sum
+      if lower > upper then throw invalidContractSource
       return (⟨payer,stockClass,historicalShares,historicalBasis,currentShares,currentBasis,
-        consolidatedShares,consolidatedBasis,earlier,unknownTiming,
-        ⟨fromContracts-currentShares-consolidatedShares-unknownTiming,min fromContracts historicalShares⟩,
-        chronological⟩ : FounderGiftPool)
+        consolidatedShares,consolidatedBasis,earlier,unknownTiming,⟨lower,upper⟩,chronological⟩ : FounderGiftPool)
     let unresolvedGiftPool := review .missing "founderGiftPoolIdentification" "§§1012, 1015; Reg. §1.1012-1(c)"
       "establish each gift's identified shares or actual acquisition order in the shared stock pool"
     return .pendingFounderGiftPools pools unresolvedGiftPool first
@@ -7599,7 +7642,7 @@ def barterAndZeroIssue (p : Transferor) : Option (Transferor × Transferor) := d
   let facts ← p.zeroValueFacts
   let (rights,barterLots) := p.lots.partition (·.value == 0)
   if rights.isEmpty || barterLots.isEmpty || p.propertyBarters.isNone ||
-      !p.completeZeroShareTrace || p.nominalForQualification || p.avoidance ||
+      !rights.all (fun l => facts.any (·.lot == l.id)) || p.nominalForQualification || p.avoidance ||
       !(p.restrictedServiceAwards.getD []).isEmpty || p.operatingPurchaseDebt.isSome ||
       p.investmentContract.isSome || p.investmentContractLots.isSome || p.investmentContractPrice.isSome ||
       p.pooledZeroValuePrice.isSome || p.section267CashLossLots.isSome ||
@@ -9273,9 +9316,23 @@ private def assessIssuance (x : Exchange)
           !(p.earnouts.getD []).isEmpty || x.soleOwnerContribution.any (·.owner == p.id) ||
           !p.lots.all (fun l => match l.exposure with | .operating _ => l.value > 0 | _ => false) then
         throw operatingPurchaseTerms
-    if p.propertyBarters.isSome &&
-        ((!ordinaryBarter p && (barterAndZeroIssue p).isNone) || !barterContext x p) then
-      throw (review .gap "barterInteraction" "§351(a), §§1031, 304" "allocate the traced barter through other consideration, encumbrances or linked exchanges before applying the separate rules")
+    if p.propertyBarters.isSome then
+      -- An exact cashless one-parcel swap can have unallocated debt, but
+      -- its complete stated price must still reconcile. Leave mixed ledgers
+      -- to the specialized paths, including unvalued contingent payments.
+      let completeSwap := p.lots.length == 1 && p.propertyBarters.any (fun terms =>
+        terms.length == 1 && terms.all (fun t => p.lots.any (·.id == t.surrenderedLot) &&
+          p.distributedAssets.any (fun assets => assets.length == 1 &&
+            assets.all (fun a => a.lot == t.receivedLot && a.value == p.otherBoot)))) &&
+        p.stockValue+p.cash+p.nonqualifiedPreferred+p.deductibleDebt+p.services+
+          p.nonsecurityClaim+p.accruedInterest == 0 &&
+        p.issuedClasses.isEmpty && p.preferredIssues.isEmpty &&
+        p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty && p.issuerPurchaseRights.isNone &&
+        p.issuerDebtFacts.isNone && p.expenseSchedule.isNone && p.operatingPurchaseDebt.isNone &&
+        p.investmentContract.isNone && p.investmentContractPrice.isNone && p.investmentContractLots.isNone
+      if completeSwap && p.otherBoot + p.debt != (p.lots.map (·.value)).sum then throw barterTrace
+      if (!ordinaryBarter p && (barterAndZeroIssue p).isNone) || !barterContext x p then
+        throw (review .gap "barterInteraction" "§351(a), §§1031, 304" "allocate the traced barter through other consideration, encumbrances or linked exchanges before applying the separate rules")
   if x.soleOwnerFixedSenior.isSome && x.soleOwnerContribution.isNone then throw fixedSeniorTrace
   for p in x.parties do
     if let some rows := p.continuingCouponPayments then validateContinuingCoupons x p rows

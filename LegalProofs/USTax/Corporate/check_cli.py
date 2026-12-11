@@ -1384,7 +1384,7 @@ def check_father_and_son(executable: Path) -> None:
         del award["priceExchange"]["postAwardTaxHoldings"]
         missing_linked_register = price_result()
         assert (missing_linked_register["kind"],missing_linked_register["code"]) == (
-            "gap","awardPriceLinkedClosing"),missing_linked_register
+            "missing","linkedAwardTaxRegister"),missing_linked_register
         award["priceExchange"]["postAwardTaxHoldings"] = candidate["holdings"]
         award["priceExchange"]["linkedRelativelySmallProperty"] = True
         assert price_result()["code"] == "awardPriceShareEvidence"
@@ -1449,7 +1449,9 @@ def check_father_and_son(executable: Path) -> None:
                          linkedPrimaryPurposeQualifiesOthers=True)
             award["priceProperties"] = [price_asset(100,50)]
         price.pop("linkedPrimaryPurposeQualifiesOthers")
-        assert price_result()["code"] == "awardPriceLinkedClosing"
+        missing_purpose = price_result()
+        assert (missing_purpose["kind"],missing_purpose["code"]) == (
+            "missing","linkedAwardNominalPurpose"),missing_purpose
         price["linkedPrimaryPurposeQualifiesOthers"] = False
         assert price_result()["status"] == ("qualified" if group == 80 else "taxable")
     observed_input_pairs["linkedAwardPriceControl"] = linked_gains
@@ -2860,7 +2862,10 @@ def check_sole_owner(executable: Path) -> None:
     assert run(party,None)["code"]=="existingOwnerContribution"
     assert run(party,dict(profile,solventBefore=False))["kind"]=="gap"
     classes = [dict(owner=0,shares=n,stockClass=i,votesPerShare=1) for i,n in ((0,2),(1,1))]
-    assert run(party,holdings=classes)["code"]=="soleOwnerRegime"
+    no_rights = run(party,holdings=classes)
+    assert (no_rights["kind"],no_rights["code"]) == ("missing","soleOwnerClassRights"),no_rights
+    changed_rights = run(party,dict(profile,commonIssueEconomicallyUnchanged=False),holdings=classes)
+    assert changed_rights["code"] == "soleOwnerRegime",changed_rights
     # Where class labels leave the economics identical, every old share
     # takes its per-share portion of both the basis and each added period.
     regs = [[0,[dict(block=11,shares=2,value=10,basis=8,acquired=20220101)]],
@@ -2868,6 +2873,8 @@ def check_sole_owner(executable: Path) -> None:
     finding = dict(owner=0,stockClass=0,solventBefore=True,commonIssueEconomicallyUnchanged=True)
     for rows in (regs,regs[::-1]):
         exact = run(party,dict(finding,equalRightsClassBlocks=rows),holdings=classes)
+        by_register = run(party,dict(finding,equalRightsClassBlocks=rows,commonIssueEconomicallyUnchanged=None),holdings=classes)
+        assert exact == by_register,(exact,by_register)
         den = exact["amountDenominator"]
         assert exact["status"] == "soleOwnerContribution" and exact["stockBasisAllocationReview"] is None,exact
         assert exact["stockBasisIncrease"] == exact["aggregateStockBasisIncrease"] == 75*den
@@ -2968,6 +2975,21 @@ def check_sole_owner(executable: Path) -> None:
     for bs in ([],[blocks[0],blocks[0]], [blocks[0],dict(blocks[1],value=11)],
                [blocks[0],dict(blocks[1],acquired=20260101)]):
         assert run(party,dict(profile,priorBlocks=bs))["code"]=="soleOwnerBlocks"
+    for business_exception, expected in ((True,95),(False,80)):
+        terms = dict(p,lots=[dict(asset,value=100,basis=95)],deductibleDebt=20,
+            transferredBusinessException=business_exception)
+        result = run(terms)
+        assert result["status"] == "soleOwnerContribution",result
+        den = result["amountDenominator"]
+        assert result["stockBasisIncrease"] == expected*den,result
+        assert result["corporateLots"][0]["recognized"] == 0,result
+        assert sum(r["addedEquityValue"] for r in result["priorBlocksAfter"]) == 80*den,result
+    pending_basis = run(dict(p,debt=80,lots=[dict(asset,id=7,value=60,basis=10),
+        dict(asset,id=8,value=60,basis=20),dict(cash,id=9,value=25,basis=25)]))
+    assert pending_basis["status"] == "qualifiedGainPending",pending_basis
+    q, = pending_basis["pendingPostings"]
+    assert q["exchangeGain"]["total"] == 25*pending_basis["amountDenominator"],pending_basis
+    assert q["aggregateStockBasis"] == 0,pending_basis
     outsiders = [dict(owner=i,shares=n,stockClass=0,votesPerShare=1) for i,n in ((0,2),(1,1))]
     assert run(party,holdings=outsiders)["code"]=="soleOwnerHoldings"
     assert run(dict(p,lots=[asset],cash=82))["code"]=="soleOwnerHoldings"
@@ -3191,7 +3213,18 @@ def check_property_barters(executable: Path) -> None:
         assert (swap["transferor"]["recognized"],swap["transferor"]["replacementBasis"]) == (60,replacement),swap
         assert (swap["corporation"]["recognized"],swap["corporation"]["replacementBasis"]) == (replacement-corp_basis,100),swap
     assert run([dict(machines,debtAllocation=[[1,10],[1,20]]),b])["code"] == "barterTrace"
-    assert run([dict(a,propertyBarters=[first_terms],debt=2),b])["code"]=="barterInteraction"
+    assert run([dict(a,propertyBarters=[first_terms],debt=2),b])["code"]=="barterTrace"
+    # The asset is explicitly paid in part with common stock. A separate
+    # barter label cannot determine the parcel's character or carve out boot.
+    shared = dict(a,stockValue=40,otherBoot=60,propertyBarters=[first_terms],
+                  distributedAssets=[dict(lot=8,value=60,basis=20)])
+    pending = run([shared,b])
+    assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
+    contingent = dict(a,propertyBarters=[first_terms],debt=2,
+        earnouts=[dict(lot=1,rightValue=0,qualifyingDebt=0,sellingCosts=0,recapture=0,
+                       years=[],terms={"maximum":{"grossPrice":150}},ended=False)])
+    pending = run([contingent,b])
+    assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
     print("72 two-party barter amounts, source classifications, control, filing, untraced and separate contracts passed")
 
 
@@ -9566,7 +9599,38 @@ def check_investment_instruments(executable: Path) -> None:
         81*sequence["reporting"]["amountDenominator"]),sequence
     adjusted = dict(grouped,founderTransfers=[dict(grouped["founderTransfers"][0],giftTaxBasisIncrease=1),
                                               grouped["founderTransfers"][1]])
-    unavailable = cli_json([executable],input=json.dumps(adjusted),text=True)
+    qualified_gift = cli_json([executable],input=json.dumps(adjusted),text=True)
+    assert qualified_gift["status"] == "pendingFounderGiftPools",qualified_gift
+    assert qualified_gift["originalFormation"] == sequence["originalFormation"],qualified_gift
+    q, = qualified_gift["giftPools"]
+    unit = qualified_gift["amountDenominator"]
+    assert q["draws"][0]["giftTaxBasisIncrease"] == unit
+    assert q["draws"][0]["historicalShareBounds"] == dict(lower=2,upper=18),q
+    assert q["historicalDraw"] == dict(lower=2,upper=21),q
+    for multiplier in (2,100):
+        scaled = dict(adjusted,
+            parties=[dict(p,stockValue=p["stockValue"]*multiplier,
+                          lots=[dict(l,value=l["value"]*multiplier,basis=l["basis"]*multiplier) for l in p["lots"]])
+                     for p in adjusted["parties"]],
+            founderTransfers=[dict(adjusted["founderTransfers"][0],giftTaxBasisIncrease=multiplier),
+                              adjusted["founderTransfers"][1]],
+            reporting=dict(adjusted["reporting"],classes=[
+                dict(c,valuePerShare=c["valuePerShare"]*multiplier)
+                for c in adjusted["reporting"]["classes"]]))
+        scaled_result = cli_json([executable],input=json.dumps(scaled),text=True)
+        scaled_pool, = scaled_result["giftPools"]
+        assert scaled_pool["historicalDraw"] == q["historicalDraw"],scaled_pool
+        assert [d["historicalShareBounds"] for d in scaled_pool["draws"]] == [
+            d["historicalShareBounds"] for d in q["draws"]],scaled_pool
+        assert scaled_pool["draws"][0]["giftTaxBasisIncrease"] == (
+            multiplier*scaled_result["amountDenominator"]),scaled_pool
+    # An onward gift depends on the first gift's as-yet untraced basis,
+    # including the §1015(d) increase. The direct-pool result cannot assume it.
+    onward = dict(grouped,parties=[dict(grouped["parties"][0],stockValue=82),
+        dict(grouped["parties"][1],stockValue=16),grouped["parties"][2]],
+        holdings=[dict(h,shares=n) for h,n in zip(grouped["holdings"],(82,16,4))],
+        founderTransfers=[adjusted["founderTransfers"][0],dict(gift,payer=1,recipient=2,shares=3,sourceTransfer=0)])
+    unavailable = cli_json([executable],input=json.dumps(onward),text=True)
     assert unavailable["code"] == "partialInvestmentContract",unavailable
     # Economic entitlements of 8.1 and 1.9 shares do not create
     # fractional voting shares. A single documented share combines the remainders.

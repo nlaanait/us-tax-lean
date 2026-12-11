@@ -189,7 +189,11 @@ def check_v1_transfers(executable: Path):
         else:
             assert result["reporting"]["corporationStatement"] is None, result
     ambiguous = dict(mixed_barter,zeroValueFacts=[dict(lot=3,title="conveyed")])
-    assert run([ambiguous,new_b],register)["code"] == "barterInteraction"
+    pending = run([ambiguous,new_b],register)
+    assert pending["status"] == "propertyBarters",pending
+    swap, = pending["barters"]
+    assert (swap["transferor"]["recognized"],swap["corporation"]["recognized"]) == (60,30),pending
+    assert pending["companion"]["review"]["code"] == "zeroExchangeEvidence",pending
     malformed = dict(mixed_barter,propertyBarters=[dict(barter["propertyBarters"][0],surrenderedLot=3)])
     assert run([malformed,new_b],register)["code"] == "barterTrace"
     held = dict(relinquished=True,replacement=True)
@@ -865,12 +869,32 @@ def check_v1_transfers(executable: Path):
         assert Fraction(barter_row["transferor"]["recognized"],units) == 60
         assert Fraction(barter_row["corporation"]["recognized"],units) == 50
 
-    # This separately traced zero allotment also carries a preferred
-    # component; its ordinary pooled-price election has not been established.
+    # The one valued property absorbs all preferred and other boot.
     preferred = dict(b20,stockValue=75,nonqualifiedPreferred=5,
                      issuedClasses=[dict(b20["issuedClasses"][0],value=75)])
-    pending_preferred = run([a25,preferred],settled_register)
-    assert (pending_preferred["kind"],pending_preferred["code"]) == ("gap","worthlessLot"),pending_preferred
+    result = run([a25,preferred],settled_register)
+    assert result["status"] == "qualified" and gain(result,1) == 25,result
+    holder, = [p for p in result["postings"] if p["owner"]==1]
+    assert {r["lot"]:r["recognized"] for r in holder["lots"]} == {1:0,3:0,4:25},holder
+    # A priced warrant pool can coexist with a bona fide worthless common
+    # allotment. The money value of the warrants belongs only to the valued lot.
+    warrants = dict(b20,stockValue=0,issuedClasses=[],issuerPurchaseRights=dict(stockRights=0,warrants=80),
+                    pooledZeroValuePrice=dict(positiveLots=[4],closingReference="Shared closing price"))
+    result = run([a25,warrants],settled_register)
+    assert result["status"] == "qualified" and gain(result,1) == 60,result
+    holder, = [p for p in result["postings"] if p["owner"]==1]
+    assert {r["lot"]:r["recognized"] for r in holder["lots"]} == {1:0,3:0,4:60},holder
+    no_allotment = dict(warrants,zeroValueFacts=[dict(lot=n,title="conveyed") for n in (1,3)])
+    missing_stock = run([a25,dict(no_allotment,pooledZeroValuePrice=None)],settled_register)
+    assert missing_stock["status"] == "taxable",missing_stock
+    taxable_holder, = [p for p in missing_stock["postings"] if p["owner"] == 1]
+    assert taxable_holder["stockCost"] == 0 and taxable_holder["originalPropertyClasses"] == [],taxable_holder
+    invalid_pool = run([a25,no_allotment],settled_register)
+    assert (invalid_pool["kind"],invalid_pool["code"]) == ("invalid","pooledZeroValuePrice"),invalid_pool
+    # A partly linked price with unallocated obligations remains live.
+    unresolved = dict(preferred,lots=preferred["lots"]+[lot(9,10,1)],otherBoot=30)
+    open_price = run([a25,unresolved],settled_register)
+    assert (open_price["kind"],open_price["code"]) == ("gap","worthlessLot"),open_price
 
     # A sale of the entire newly issued nonvoting block can leave the
     # contributor with only its old nonvoting holdings for §368(c).
