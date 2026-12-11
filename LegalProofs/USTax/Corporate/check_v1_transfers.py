@@ -1003,8 +1003,65 @@ def check_v1_transfers(executable: Path):
     open_scope = run([a25,dict(linked,investmentContractPrice=None,pooledZeroValuePrice=pooled["pooledZeroValuePrice"])],
                      settled_register,**linked_facts)
     assert (open_scope["kind"],open_scope["code"]) == ("gap","worthlessLot"),open_scope
-    same_regime = run([a25,linked],settled_register)
-    assert (same_regime["kind"],same_regime["code"]) == ("gap","worthlessLot"),same_regime
+    same_regime = run([a25,linked],settled_register,audit=True)
+    assert same_regime["status"] == "qualifiedGainPending",same_regime
+    units = same_regime["amountDenominator"]
+    open_basis, = same_regime["pendingPostings"]
+    assert open_basis["owner"] == 1 and open_basis["settlementReview"]["code"] == "zeroContractClosing",open_basis
+    assert Fraction(open_basis["exchangeGain"]["section351b"],units) == 35,open_basis
+    assert Fraction(open_basis["aggregateStockBasis"],units) == 111,open_basis
+    assert {b["lot"]:(Fraction(b["lower"],units),Fraction(b["upper"],units))
+            for b in open_basis["corporateBasisRanges"]} == {
+                1:(Fraction(170,7),30),3:(4,Fraction(68,7)),4:(70,70),9:(6,6)},open_basis
+    independent, = same_regime["companion"]["postings"]
+    assert independent["owner"] == 0 and independent["exchangeGain"]["total"] == 0,independent
+
+    partial_filing = run([a25,linked],settled_register,audit=True,reporting=filing_facts)["reporting"]
+    assert partial_filing["actualReview"]["code"] == "zeroContractClosing",partial_filing
+    statement, = partial_filing["transferorStatements"]
+    assert statement["attachToReturns"] == [5],statement
+    assert partial_filing["corporationStatement"] is None,partial_filing
+
+    coordinated = dict(linked,investmentContractPrice=dict(linked["investmentContractPrice"],
+                                                           oneCoordinatedClosing=True))
+    conflicting_order = dict(coordinated,investmentContractPrice=dict(
+        coordinated["investmentContractPrice"],firstAcquiredStock=dict(
+            first="historical",closingReference="Historical shares were acquired first")))
+    rejected = run([a25,conflicting_order],settled_register,audit=True)
+    assert (rejected["kind"],rejected["code"]) == ("invalid","contractPrice"),rejected
+    together = run([a25,coordinated],settled_register,audit=True)
+    assert together["status"] == "qualified",together
+    units = together["amountDenominator"]
+    q, = [r for r in together["postings"] if r["owner"] == 1]
+    assert Fraction(q["exchangeGain"]["section351b"],units) == 35,q
+    assert Fraction(q["aggregateStockBasis"],units) == 111,q
+    assert {b["lot"]:Fraction(b["corporateBasis"],units) for b in q["lots"]} == {
+        1:Fraction(170,7),3:Fraction(68,7),4:70,9:6},q
+
+    class_basis_only = dict(linked,lots=[dict(p,basis=0) if p["value"] == 0 else p
+                                          for p in linked["lots"]])
+    share_basis_open = run([a25,class_basis_only],settled_register,audit=True)
+    share_row, = share_basis_open["pendingPostings"]
+    assert share_row["settlementReview"]["code"] == "zeroContractClosing",share_row
+    assert share_row["aggregateStockBasis"] == 41,share_row
+    assert all(l["lower"] == l["upper"] for l in share_row["corporateBasisRanges"]),share_row
+
+    equal_bases = {1:5,3:1,4:23,9:1}
+    invariant = dict(linked,lots=[dict(p,basis=equal_bases[p["id"]]) for p in linked["lots"]])
+    same_amounts = run([invariant,a25],settled_register,audit=True)
+    proved_joint = dict(invariant,investmentContractPrice=coordinated["investmentContractPrice"])
+    assert same_amounts == run([proved_joint,a25],settled_register,audit=True),same_amounts
+    assert same_amounts["status"] == "qualified",same_amounts
+    q, = [r for r in same_amounts["postings"] if r["owner"] == 1]
+    assert Fraction(q["aggregateStockBasis"],same_amounts["amountDenominator"]) == 30,q
+
+    independently_dated = dict(invariant,lots=[
+        dict(l,acquired=20240101) if l["id"] == 9 else l for l in invariant["lots"]])
+    periods_open = run([a25,independently_dated],settled_register,audit=True)
+    assert periods_open["status"] == "qualifiedGainPending",periods_open
+    dated_row, = periods_open["pendingPostings"]
+    assert dated_row["settlementReview"]["code"] == "zeroContractClosing",dated_row
+    assert dated_row["aggregateStockBasis"] == 30,dated_row
 
     # A sale of the entire newly issued nonvoting block can leave the
     # contributor with only its old nonvoting holdings for §368(c).

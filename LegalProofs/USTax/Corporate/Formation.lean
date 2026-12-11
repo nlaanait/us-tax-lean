@@ -434,6 +434,10 @@ structure ContractPrice where
   /-- The covered property delivery assumes precisely these scheduled
   expenses. All remaining obligations follow the current-law delivery. -/
   coveredExpenseIds : Option (List Nat) := none
+  /-- Affirmative evidence that both parcel deliveries and all allotted shares
+  were concurrent and conditioned on completion of one documented issuance.
+  False records the absence of this evidence, without certifying separate closings. -/
+  oneCoordinatedClosing : Option Bool := none
   firstAcquiredStock : Option FounderContractAcquisitionOrder := none
   shareCertificates : Option (List ContractShareCertificate) := none
   priorUnpricedStock : Option (List FounderPriorUnpricedStock) := none
@@ -3568,7 +3572,8 @@ private def validateContractPrice (p : Transferor) : Except FormationReview Unit
   let some ids := p.investmentContractLots | throw contractPriceInvalid
   if p.investmentContract.isNone || ids.length ≥ p.lots.length || (c.ratableCash == some true && c.cash.isSome) ||
       c.cash.any (· > p.cash) || c.firstAcquiredStock.any (fun order =>
-        order.closingReference.trimAscii.isEmpty || order.first == .consolidated) ||
+        c.oneCoordinatedClosing == some true || order.closingReference.trimAscii.isEmpty ||
+          order.first == .consolidated) ||
       !((c.priorUnpricedStock.getD []).map (·.stockClass)).Nodup ||
       (c.priorUnpricedStock.getD []).any (fun prior =>
         prior.shares == 0 || prior.closingReference.trimAscii.isEmpty ||
@@ -3783,6 +3788,41 @@ private def splitZeroContract (p : Transferor) (date : Nat) :
   let keepTrace (arm : Transferor) :=
     {arm with zeroValueFacts := p.zeroValueFacts.map (·.filter fun fact => arm.lots.any (·.id == fact.lot))}
   return ((keepTrace first,coveredBlocks),(keepTrace second,currentBlocks))
+
+/-- When both tranches are qualifying, keep actual consideration on its
+parcel but apply §362(e)(2) once to a documented common exchange. A
+separately priced sale alone does not establish whether those deliveries
+were conditioned on the same issuance. -/
+private def settleQualifyingZeroContract (date : Nat) (original covered current : Transferor) :
+    Except FormationReview (Settlement ⊕ PendingQualifiedGain) := do
+  let price := fun (arm : Transferor) => arm.lots.map fun l =>
+    (l.id, if l.value == 0 then 0 else arm.cash + arm.otherBoot + arm.nonqualifiedPreferred)
+  let result ← settleDomesticGain date original false (price covered ++ price current)
+  if original.investmentContractPrice.any (·.oneCoordinatedClosing == some true) then
+    return result
+  let .inl common := result | return result
+  let first ← settle date covered
+  let second ← settle date current
+  let separate := first.lots ++ second.lots
+  let ranges := common.lots.map fun lot =>
+    let other := ((separate.find? (·.lot == lot.lot)).map (·.corporateBasis)).getD lot.corporateBasis
+    (⟨lot.lot,min lot.corporateBasis other,max lot.corporateBasis other⟩ : LiabilityBasisRange)
+  let sameShareBasis := (first.stockClasses ++ second.stockClasses).all fun (stockClass,shares,basis) =>
+    common.stockClasses.any fun (id,n,totalBasis) =>
+      stockClass == id && basis * n == totalBasis * shares
+  -- When different holding periods could attach to different shares, equal
+  -- money amounts alone do not establish the same issue-level stock result.
+  let commonHoldingPeriod := (common.lots.map (·.stockAcquired)).eraseDups.length == 1
+  let sameBases := ranges.all (fun r => r.lower == r.upper) && sameShareBasis && commonHoldingPeriod &&
+    common.aggregateStockBasis == first.aggregateStockBasis + second.aggregateStockBasis
+  if sameBases then return result
+  let issue := review .missing "zeroContractClosing" "§351(b), §§358,362; Reg. §1.362-4(g)(2)"
+    "document whether both priced property deliveries and issuances were conditioned on one closing or establish the separate closing registers"
+  return .inr {
+    owner := original.id, gain := common.exchangeGain, settlementReview := issue,
+    aggregateStockBasis := if common.aggregateStockBasis == first.aggregateStockBasis + second.aggregateStockBasis
+      then some common.aggregateStockBasis else none,
+    corporateBasisRanges := ranges }
 
 private def unmatchedDistributor := review .invalid "unmatchedDistributor" "§351(c)(2)" "distributor facts require a qualifying distribution"
 
@@ -4312,6 +4352,8 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let mut failed := []
   let mut qualifiedBlocks := []
   let mut taxableBlocks := []
+  let mut dualContractCompleted := []
+  let mut dualContractPending := []
   for p in x.parties do
     if let some (covered,current) := zeroContractSplits.lookup p.id then
       if excluded.contains p.id && exempt.contains p.id then
@@ -4323,7 +4365,12 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
       else if excluded.contains p.id || !qualifiesForControl p.id then
         failed := failed ++ [covered.1,current.1]
       else
-        throw worthlessLotIssue
+        let trace := audit (propertyRoute .qualified p) p
+        match ← settleQualifyingZeroContract x.date p covered.1 current.1 with
+        | .inl row =>
+          dualContractCompleted := dualContractCompleted ++ [{row with section351Trace := trace}]
+        | .inr row =>
+          dualContractPending := dualContractPending ++ [{row with section351Trace := trace}]
     else if excluded.contains p.id && exempt.contains p.id then
       if !directSplit then
         if directContractSplit && x.integration == .qualifiedSuccessive then
@@ -4356,7 +4403,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
         failed := failed ++ [covered.1,propertyOnly current.1]
       else failed := failed ++ [p]
     else failed := failed ++ [p]
-  if qualifying.isEmpty then
+  if qualifying.isEmpty && dualContractCompleted.isEmpty && dualContractPending.isEmpty then
     return .taxable "§1001: §351(e)(1) investment-company exchange" (← auditedTaxable failed false)
   -- The general basis treatment of a nonzero-basis outbound IP lot is
   -- distinct from the later repatriation rule. Such a lot cannot influence
@@ -4386,7 +4433,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
       let remaining := qualifying.filter fun p => !pending.any (·.owner == p.id)
       let rows ← settleQualifying x remaining
       pure (List.zipWith (fun p q => {q with section351Trace := audit (propertyRoute .qualified p) p}) remaining rows,pending)
-  let settled ← full.mapM fun q => do
+  let settled ← (full ++ dualContractCompleted).mapM fun q => do
     let blocks := (qualifiedBlocks.lookup q.owner).getD []
     let value := (blocks.map (·.value)).sum
     let based ← blocks.mapM fun b => do
@@ -4411,6 +4458,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let completed ← if failed.isEmpty then pure (.qualified settled) else do
     let taxable ← auditedTaxable failed true
     pure (.mixed settled (taxable.map fun t => {t with contractStockBlocks := (taxableBlocks.lookup t.owner).getD []}))
+  let pending := pending ++ dualContractPending
   return if pending.isEmpty then completed else .qualifiedGainPending pending completed
 
 private def validatePriorBlocks (bs : List PriorCommonBlock) (total date : Nat) : Bool :=
