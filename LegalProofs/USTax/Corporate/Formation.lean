@@ -2879,8 +2879,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
                   -- Only the seller's corresponding inclusion permits
                   -- buyer basis. A book estimate for the unvalued right
                   -- does not identify an included amount.
-                  authority := "§453(g)(1)(B)–(C), §1012"
-                  message := "reconcile the asserted positive buyer closing cost with the amount included by the seller: allocate established consideration already included, or defer basis for wholly contingent payments until the corresponding inclusion"}) :: earnoutReviews
+                  message := "under §453(g)(1)(B)–(C) and §1012, reconcile the asserted positive buyer closing cost with the amount included by the seller: allocate established consideration already included, or defer basis for wholly contingent payments until the corresponding inclusion"}) :: earnoutReviews
               else if sale.buyerCostAtClosing.isNone then
                 earnoutReviews := (l.id,review .missing "controlledContingentBuyerCost" "§1012, §453(g)(1)(B)(ii)"
                   "establish buyer closing cost excluding unreceived contingent principal") :: earnoutReviews
@@ -5650,8 +5649,7 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
     -- shares without choosing between them. The 2019 withdrawal
     -- (84 FR 11686) confirms the proper-adjustment test remains.
     let issue := if remaining.upper == 0 then none else some {combinedIssue with
-      authority := "§304(a)(1), §301(c)(2), Reg. §1.302-2(c)"
-      message := "identify an authorized destination for the positive residual deemed-stock basis when the seller retains no actual acquirer stock: an identified attribution holder’s acquirer shares, the seller’s retained issuer shares, or another applicable treatment"}
+      message := "under §304(a)(1), §301(c)(2) and Reg. §1.302-2(c), identify an authorized destination for the positive residual deemed-stock basis when the seller retains no actual acquirer stock: an identified attribution holder’s acquirer shares, the seller’s retained issuer shares, or another applicable treatment"}
     (⟨basis,remaining,issue⟩ : ConstructiveBasis304)
   let directDeemedBasis := if noDirectShares || corpRows.isSome then none else do
     let basis ← shareholderBasis
@@ -9334,8 +9332,7 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
       -- Subsection (d)(1)(C) excludes §351 from the separate §1245 analogy.
       let issue := if claims.all (fun c => c.recordsNeeded == [.marketDiscountStockTreatment]) then
         {claimIssue with
-          authority := "§1276(a)(1), (c)(1)–(2), (d)(1)(C), §358"
-          message := "establish whether the discount belongs to a disposed market-discount bond without a transferred-basis transferee, a partial principal payment, or a separate claim while the original bond remains outstanding; §1276(c)(2)(B) requires a disposed bond"}
+          message := "under §1276(a)(1), (c)(1)–(2), (d)(1)(C) and §358, establish whether the discount belongs to a disposed market-discount bond without a transferred-basis transferee, a partial principal payment, or a separate claim while the original bond remains outstanding; §1276(c)(2)(B) requires a disposed bond"}
         else claimIssue
       some (FormationResult.pendingPurchasedClaims claims (if determined then none else some issue)
         (some ⟨owners,table,false⟩) companion alternative none bounds)

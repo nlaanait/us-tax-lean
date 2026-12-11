@@ -1691,6 +1691,7 @@ def check_v1_transfers(executable: Path):
                     tax["deferredMarketDiscountToStock"]) == (15,40,15,None)
             assert unresolved["claimRecordRequests"][0]["recordsNeeded"] == ["marketDiscountStockTreatment"]
             assert "original bond remains outstanding" in unresolved["review"]["reason"], unresolved
+            assert unresolved["review"]["authority"] == "§351(d)(2)–(3), Reg. §1.61-7(c)", unresolved
             assert gain(unresolved["companion"],0) == 0
             proof = "Separate acquired obligation is a §1278 market-discount bond, extinguished in issuer stock retirement"
             coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [

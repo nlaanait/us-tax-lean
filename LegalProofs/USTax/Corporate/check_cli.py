@@ -4133,6 +4133,7 @@ def check_related_and_liabilities(executable: Path) -> None:
         if trace["allocationIssue"] is not None:
             assert trace["allocationIssue"]["code"] == "combinedRelatedAcquisition"
             assert "retained issuer shares" in trace["allocationIssue"]["message"], trace
+            assert trace["allocationIssue"]["authority"] == "§304(b)(2)–(3)", trace
         if earnings is not None:
             assert p["acquiringDividend"]==earnings and p["returnedBasis"]==min(19800-earnings,9900)
             assert p["gainAboveBasis"]==max(0,19800-earnings-9900)

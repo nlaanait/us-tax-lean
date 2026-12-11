@@ -75,6 +75,7 @@ def check_result(case, result):
             review, = sale["contingentSaleReviews"]
             assert (review["review"]["kind"], review["review"]["code"]) == ("gap","controlledContingentRatable")
             assert "corresponding inclusion" in review["review"]["reason"], review
+            assert review["review"]["authority"] == "§453(g)(1)(B)(i)–(ii), Reg. §15a.453-1(c)", review
         else:
             assert sale["assetResults"] == []
             pending, = sale["contingentSaleReviews"]
