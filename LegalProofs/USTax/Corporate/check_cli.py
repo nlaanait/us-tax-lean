@@ -13914,6 +13914,28 @@ def check_direct_merger(executable: Path) -> None:
     assert run([target], [h], [(2, 10)], reorganizationPlan=False)["code"] == "mergerParties"
     assert run([target], [h], [(2, 10)], assetPlan=dict(target=1, acquirer=9, stockClass=0,
                statutoryMerger=True, commonRequirements=None, shareholders=[h]))["code"] == "mergerFindings"
+    # With no named target there is no merger asset transfer to assess.
+    missing_target = run([target], [h], [(2,10),(3,90)],assetPlan=dict(
+        target=77,acquirer=9,stockClass=0,statutoryMerger=True,commonRequirements=True,shareholders=[h]))
+    assert missing_target["code"] == "mergerTarget",missing_target
+
+    # The direct A plan is economically posted and the target has 80% at
+    # its issue. The ordinary filing path still needs this overlapping
+    # target's §351 statement, even with no separate companion issue.
+    direct_target = party(1,100,40,80,20)
+    direct_holder = holder(2,80,20,[block(1,100,50)])
+    direct_plan = dict(target=1,acquirer=9,stockClass=0,statutoryMerger=True,commonRequirements=True,
+        shareholders=[direct_holder],targetPreDistributionHoldings=table([(1,80),(8,20)]))
+    direct_reporting = dict(acquirer=dict(name="Acquirer",ownReturn=9),transferors=[
+        dict(owner=1,taxpayer=dict(name="Target",ownReturn=1))],classes=[
+        dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],completeAttachmentsOn=[],
+        grandfatheredAgreement=False)
+    direct_filing = run([direct_target],[direct_holder],[(2,80),(8,20)],assetPlan=direct_plan,
+                        reporting=direct_reporting)
+    assert direct_filing["status"] == "assetReorganization",direct_filing
+    assert direct_filing["merger"]["targetExchangeGain"] == 0 and direct_filing["companion"] is None,direct_filing
+    assert direct_filing["merger"]["shareholders"][0]["recognized"] == 20,direct_filing
+    assert direct_filing["reporting"]["code"] == "compoundReporting",direct_filing
     # In a direct acquisitive D reorganization the target group controls by vote OR value.
     # The same C-qualified purchase is treated as D at exactly 50%. With cash, C tests
     # voting consideration against the gross property denominator including assumed debt.
