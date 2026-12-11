@@ -590,6 +590,27 @@ def check_v1_transfers(executable: Path):
     observed_input_pairs["bindingOldShareQuantity"] = [binding_gains[3],binding_gains[4]]
     settled_register = [holding(0,25),holding(1,21),holding(1,2,stock_class=1),
                         holding(2,9),holding(3,3)]
+    # Buyer 3 also receives five newly issued shares from the corporate
+    # contributor. Restore just those five in the control register.
+    delivery = dict(corporateTransferor=0,shareholder=3,stockClass=0,shares=5)
+    seller = party(1,[lot(1,80,40)],stockValue=80,issuedClasses=b20["issuedClasses"])
+    prior = [holding(0,2),holding(1,4),holding(2,7)]
+    delivery_sale = dict(approval,preIssueHoldings=prior)
+    restored = [holding(0,27),holding(1,21),holding(2,7),holding(3,3)]
+    delivered = [holding(0,22),*restored[1:-1],holding(3,8)]
+    combined = run([a25,seller],delivered,bindingOldShareSale=delivery_sale,
+                   distributions=[delivery],audit=True,**binding)
+    assert combined["status"] == "qualified",combined
+    trace = combined["postings"][0]["section351Trace"]["control"]
+    assert trace["passes"] and trace["holdings"] == restored,trace
+    assert combined["bindingOldShareSale"]["shares"] == 3,combined
+    misplaced = run([a25,seller],restored,bindingOldShareSale=delivery_sale,
+                    distributions=[delivery],**binding)
+    assert (misplaced["kind"],misplaced["code"]) == ("invalid","excessDistribution"),misplaced
+    wrong_votes = [holding(0,22),*restored[1:],holding(4,5,votes=2)]
+    inconsistent = run([a25,seller],wrong_votes,bindingOldShareSale=delivery_sale,
+                       distributions=[dict(delivery,shareholder=4)],**binding)
+    assert (inconsistent["kind"],inconsistent["code"]) == ("invalid","invalidClass"),inconsistent
     for malformed in (dict(approval,settledOn=20250701),dict(approval,shares=5),
                       dict(approval,buyer=0),dict(approval,seller=2),dict(approval,cashPaidToSeller=0),
                       dict(approval,preIssueHoldings=old+old[:1])):

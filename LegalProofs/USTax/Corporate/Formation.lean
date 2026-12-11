@@ -2371,6 +2371,17 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
 private def taxableExchange (x : Exchange) (reason : String) : Except FormationReview FormationResult :=
   FormationResult.taxable reason <$> taxablePostings x
 
+private def undoShareholderDelivery (held : Holding) (distributed : Nat) : Holding :=
+  {held with shares := held.shares - distributed}
+
+/-- Reversing the target distribution leaves the separately acquired old block
+and its voting rights with the buyer. -/
+theorem undoShareholderDelivery_overlap (held : Holding) (old issued : Nat)
+    (total : held.shares = old + issued) :
+    (undoShareholderDelivery held issued).shares = old ∧
+    (undoShareholderDelivery held issued).votesPerShare = held.votesPerShare := by
+  simp [undoShareholderDelivery, total]
+
 private def controlTable (x : Exchange) : Except FormationReview (List Holding) := do
   if let some table := x.qualified355ControlTable then
     if !x.distributions.isEmpty then throw (review .invalid "conflictingControlTables" "§351(c)" "choose one §351(c) adjustment")
@@ -2399,7 +2410,7 @@ private def controlTable (x : Exchange) : Except FormationReview (List Holding) 
     let alreadyHeld := table.any (fun h => h.owner == d.corporateTransferor && h.stockClass == d.stockClass)
     table := table.map fun h =>
       if h.stockClass != d.stockClass then h
-      else if h.owner == d.shareholder then {h with shares := h.shares-d.shares}
+      else if h.owner == d.shareholder then undoShareholderDelivery h d.shares
       else if h.owner == d.corporateTransferor then {h with shares := h.shares+d.shares}
       else h
     if !alreadyHeld then table := {held with owner := d.corporateTransferor, shares := d.shares} :: table
@@ -2994,13 +3005,19 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
       !x.parties.any (fun p => p.id == s.seller) || x.parties.any (fun p => p.id == s.buyer) then
     throw (if newIssue.isSome then invalidNew else invalidOld)
   else pure (⟨h⟩ : PLift _)
+  -- For one documented §351(c)(1) delivery, checkedFormationHoldings
+  -- restores the issue before the old-block ledger is reconciled.
+  let tracedDistribution := match x.distributions with
+    | [d] => newIssue.isNone && x.parties.any (fun p => p.id == d.corporateTransferor &&
+        p.issuedClasses.any (fun r => r.stockClass == d.stockClass))
+    | _ => false
   if x.foreignParty || x.international.isSome || x.foreignAssetTransfer.isSome ||
       x.awardPropertySubscription.isSome || x.recordHoldingsForAwards.isSome ||
       x.priorShareSurrender.isSome || x.surrenderIssuerNewShares.isSome ||
       x.bankruptcyStockForDebt || x.reorganizationPlan || x.assetPlan.isSome ||
       x.forwardTriangularMerger.isSome || x.relatedAcquisition.isSome || x.stockSaleSeries.isSome ||
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
-      !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
+      (!x.distributions.isEmpty && !tracedDistribution) || x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
       x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome || x.preferredTransition.isSome ||
@@ -3014,7 +3031,11 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
         !(p.restrictedServiceAwards.getD []).isEmpty || !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
         p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty) then
     throw (review .gap "bindingOldShareSaleInteraction" "§351(a), §368(c)"
-      "the binding share sale route requires an ordinary domestic issuance and a separate cash purchase from a shareholder")
+      "reconcile the separate cash purchase with the additional issuance, distribution, or special regime")
+  if tracedDistribution then
+    -- Reversal can remove an entire shareholder row. Check its actual
+    -- voting rights before it disappears from the adjusted register.
+    let _ ← checkedFormationHoldings {x with distributions := []}
   let final ← checkedFormationHoldings x
   let issue := newIssue.elim final (·.originalIssueHoldings)
   let key := bindingHoldingKey
@@ -3095,7 +3116,7 @@ private def documentedRatablePositions (x : Exchange) : List Position :=
 
 /-- Restore only the shares distributed by the corporate target. The separate
 binding cash sale of an old survivor block stays settled in this register.
-The target and its shareholders are distinct from the buyer and seller. -/
+A shareholder buying an old block retains it when the target distribution is reversed. -/
 private def mergerBindingRegister (x : Exchange) (s : BindingOldShareSale)
     (m : DirectAssetPlan) : Option (List ShareDistribution) := do
   guard (x.reorganizationPlan && x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
@@ -3103,7 +3124,7 @@ private def mergerBindingRegister (x : Exchange) (s : BindingOldShareSale)
     x.courtG.isNone && x.courtPayments.isNone && x.cashNoncorporateInterestPurchase.isNone &&
     x.cashDebtPurchase.isNone && m.target != s.seller && m.target != s.buyer &&
     m.acquirer != s.seller && m.acquirer != s.buyer &&
-    m.shareholders.all (fun h => h.owner != s.seller && h.owner != s.buyer) &&
+    m.shareholders.all (fun h => h.owner != s.seller) &&
     x.parties.all (fun p => !p.lots.isEmpty && p.stockValue > 0))
   return (m.shareholders.filter (·.sharesReceived > 0)).map fun h =>
     ⟨m.target,h.owner,m.stockClass,h.sharesReceived⟩
@@ -4957,6 +4978,9 @@ def courtPost (p : Transferor) (pay : CourtPayment) (typeG : Option Bool) : Cour
     typeG.map (fun _ => 0),realized,recognized,stockBasis,warrants,warrantBasis,basisUnits,dividend,exchangeGain,gross,taxable,(pay.property issued).map (·.post false),
     (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources⟩
 
+private def agreedTarget (a b : Option (Bool × Nat)) :=
+  if a = b then a else none
+
 /-- Project the §351 qualification of the target alone out of the ordinary
 restored exchange. A pending downstream settlement can have fixed gain. -/
 private def mergerTarget351 (owner : Nat) : FormationResult → Option (Bool × Nat)
@@ -4968,7 +4992,31 @@ private def mergerTarget351 (owner : Nat) : FormationResult → Option (Bool × 
   | .qualifiedGainPending rows rest => match rows.find? (·.owner == owner) with
     | some row => row.gain.map fun gain => (true,gain.section357c)
     | none => mergerTarget351 owner rest
+  | .pendingZeroOwners disputed _ low high =>
+      if disputed.contains owner then none else
+      match high with
+      | none => mergerTarget351 owner low
+      | some other => agreedTarget (mergerTarget351 owner low) (mergerTarget351 owner other)
+  | .noncorporatePoolAlternatives _ low high =>
+      agreedTarget (mergerTarget351 owner low) (mergerTarget351 owner high)
+  | .pendingCourtGControlGroup target _ sales low high =>
+      if owner == target then none else if sales.any (·.owner == owner) then some (false,0)
+      else agreedTarget (mergerTarget351 owner low) (mergerTarget351 owner high)
+  | .cashSalesPendingFormation sales _ =>
+      if sales.any (·.owner == owner) then some (false,0) else none
   | _ => none
+
+theorem mergerTarget351_poolAgreement (owner : Nat) (values : NoncorporatePoolAlternatives)
+    (low high : FormationResult) (answer : Bool × Nat)
+    (l : mergerTarget351 owner low = some answer) (h : mergerTarget351 owner high = some answer) :
+    mergerTarget351 owner (.noncorporatePoolAlternatives values low high) = some answer := by
+  simp [mergerTarget351, agreedTarget, l, h]
+
+theorem mergerTarget351_zeroDisagreement (owner : Nat) (owners : List Nat)
+    (issue : FormationReview) (low high : FormationResult) (outside : owners.contains owner = false)
+    (diff : mergerTarget351 owner low ≠ mergerTarget351 owner high) :
+    mergerTarget351 owner (.pendingZeroOwners owners issue low (some high)) = none := by
+  simp [mergerTarget351, agreedTarget, outside, diff]
 
 /-- Direct domestic statutory merger. The target distributes all consideration,
 and its shareholders take bases by reference to their own surrendered shares.
@@ -5193,7 +5241,9 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
           "allocate recognized liability gain to the remaining parcels with room for a basis increase"))
     if m.targetDivisiveDistribution.any (·.jointlyQualifies) then return withGain excess
     let restored := {x with holdings := table, reorganizationPlan := false, assetPlan := none}
-    let ordinary ← captureLeg (formProportionate restored)
+    let ordinary ← captureLeg do
+      if let some conditional ← zeroOwnerCompanions restored then return conditional
+      formProportionate restored
     -- Even allowing every named party to count cannot cure a failed maximum
     -- group. A missing loss determination for an acquired asset need not
     -- mask that failure. The restored exchange above still validates inputs.
@@ -5211,7 +5261,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
         "supply the actual pre-distribution register or a dated legal finding for the joint D and section 355 distribution"))
     | none =>
       let issue := match ordinary with
-        | .undeterminedLeg why => why
+        | .undeterminedLeg why | .cashSalesPendingFormation _ why | .pendingZeroOwners _ why .. => why
         | _ => review .gap "mergerDebtSection351" "§357(c)(1)(A), §351"
           "determine the target's independent section 351 status for its assumed debt"
       return (none,fixedBases,some issue)

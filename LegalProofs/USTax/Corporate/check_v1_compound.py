@@ -1302,6 +1302,23 @@ def check_v1_compound(executable: Path) -> None:
             assert debt_post["targetDebtReview"]["code"]=="mergerDebtBasisAllocation",res
         amounts(res["companion"],0 if control==80 else 60,amount_denominator=units)
 
+        if route == "A" and parcels == 1:
+            # The zero-value owner's pre-existing vote can be irrelevant,
+            # or decisive if the other transferors hold exactly 79 votes.
+            disputed = dict(party,id=7,stockValue=0,cash=0,otherBoot=0,
+                            lots=[dict(machine,id=35,value=0,basis=5)],
+                            zeroValueFacts=[dict(lot=35,title="conveyed")])
+            for votes in (0,1):
+                register = owners[:-1]+[holding(8,100-control-votes)]
+                if votes:
+                    register.append(holding(7,votes))
+                conditional = run(dict(tx_debt,parties=[indebted,other,disputed],holdings=register))
+                merged = conditional["merger"]
+                if control == 79 and votes:
+                    assert merged["targetExchangeGain"] is None and merged["targetDebtReview"]["code"] == "zeroExchangeEvidence",conditional
+                else:
+                    assert merged == debt_post,conditional
+
         if parcels == 1:
             # A founder sells previously owned survivor stock at closing. The
             # target's delivery to its shareholders is restored separately.
@@ -1332,8 +1349,32 @@ def check_v1_compound(executable: Path) -> None:
                     assert answer["bindingOldShareSale"]["cashPaidToSeller"]==13*sold*scale,answer
                 wrong = tied(dict(documented,bindingOldShareSale=dict(sale,shares=sold+1)))
                 assert (wrong["kind"],wrong["code"])==("invalid","bindingOldShareSaleLedger"),wrong
-                overlap = tied(dict(documented,bindingOldShareSale=dict(sale,buyer=2)))
+                overlap = tied(dict(documented,assetPlan=None,bindingOldShareSale=dict(sale,buyer=2)))
                 assert overlap["code"]=="bindingOldShareSaleInteraction",overlap
+                same_buyer = dict(documented,bindingOldShareSale=dict(sale,buyer=2))
+                misplaced = tied(same_buyer)
+                assert (misplaced["kind"],misplaced["code"]) == ("invalid","bindingOldShareSaleLedger"),misplaced
+                combined = [holding(0,control-issued),holding(2,issued+sold),holding(8,19)]
+                updated_plan = dict(binding_plan)
+                expected_route = route
+                if route != "A":
+                    updated_plan.update(targetPreDistributionHoldings=[
+                        holding(0,control-issued),holding(1,issued),holding(2,sold),holding(8,19)],
+                        acquisitiveTransfer=dict(binding_plan["acquisitiveTransfer"],
+                            targetGroupAfter={k:dict(owned=issued+sold,outstanding=100)
+                                              for k in ("votes","value")}))
+                    expected_route = "D" if issued+sold >= 50 else "C"
+                combined_answer = tied(dict(same_buyer,holdings=combined,assetPlan=updated_plan))
+                assert combined_answer["merger"] == dict(answer["merger"],reorganizationType=expected_route),combined_answer
+                amounts(combined_answer["companion"],0 if control==80 else 60,amount_denominator=scale)
+                if mode:
+                    assert combined_answer["bindingOldShareSale"] == dict(answer["bindingOldShareSale"],buyer=2)
+                independent = tied(dict(tx_debt,holdings=combined,assetPlan=updated_plan))
+                assert {k:v for k,v in combined_answer.items() if k != "bindingOldShareSale"} == independent
+                if route != "A":
+                    understated = dict(updated_plan,acquisitiveTransfer=binding_plan["acquisitiveTransfer"])
+                    rejected = tied(dict(same_buyer,holdings=combined,assetPlan=understated))
+                    assert (rejected["kind"],rejected["code"]) == ("invalid","acquisitiveVotes"),rejected
 
             # The survivor pays all $100 for stock of a third corporation.
             # Attribution applies at the §304 threshold; the seller's
