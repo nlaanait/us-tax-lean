@@ -9814,7 +9814,12 @@ private def assessIssuance (x : Exchange)
       if (completeSwap && p.otherBoot + p.debt != (p.lots.map (·.value)).sum) || conflictingLoss then throw barterTrace
       if (!ordinaryBarter p && (barterAndSeparateIssue p).isNone &&
           !(x.integration == .independent && ineligibleBarterBoot p)) || !barterContext x p then
-        throw (review .gap "barterInteraction" "§351(a), §§1031, 304" "allocate the traced barter through other consideration, encumbrances or linked exchanges before applying the separate rules")
+        -- In a documented single domestic price of qualifying like-kind realty
+        -- plus stock, with §368(c) control, the same transfer fits both sets
+        -- of eligibility facts. Independent review must establish which boot
+        -- rule governs the transferor and what follows for §351(f) and basis.
+        throw (review .gap "barterInteraction" "§351(a), §§1031, 304"
+          "allocate the traced barter through other consideration, encumbrances or linked exchanges; where the same domestic realty transfer meets §351 control and §1031 qualified-use and like-kind findings, identify which boot rule governs the single exchange")
   if x.soleOwnerFixedSenior.isSome && x.soleOwnerContribution.isNone then throw fixedSeniorTrace
   for p in x.parties do
     if let some rows := p.continuingCouponPayments then validateContinuingCoupons x p rows

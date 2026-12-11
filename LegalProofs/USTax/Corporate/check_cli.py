@@ -3378,6 +3378,12 @@ def check_property_barters(executable: Path) -> None:
                 else:
                     assert seller["assetResults"] == [dict(lot=1,recognized=80,corporateBasis=100)],seller
                     assert seller["stockCost"] == 40 and seller["corporateBootRealized"] == 40,seller
+        if founder_shares == 72:
+            dual_realty = dict(shared,propertyBarters=[terms("usLand")])
+            for parties in ([dual_realty,subscriber],[subscriber,dual_realty]):
+                pending = run(parties,holdings=ownership)
+                assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
+                assert "which boot rule governs the single exchange" in pending["reason"],pending
         loss_property = dict(shared,propertyBarters=[terms("equipment")],
                              distributedAssets=[dict(lot=8,value=60,basis=75)])
         loss = run([loss_property,subscriber],holdings=ownership)
