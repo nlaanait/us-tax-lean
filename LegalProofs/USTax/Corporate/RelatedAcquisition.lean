@@ -324,6 +324,8 @@ structure DividendSource304 where
   foreignCorporation : Bool
   connectedStep : Option Bool := none
   principalAvoidancePurpose : Option Bool := none
+  /-- Date of the candidate control observation if it concerns an earlier step. -/
+  controlMeasuredOn : Option Nat := none
   availableEP : Option Nat := none
   /-- Eligible §304(b)(5)(B) numerator for this candidate as a foreign acquirer. -/
   neitherTaxedNorCfcEP : Option Nat := none
@@ -385,6 +387,25 @@ theorem dividendProjection304_conserves (price a b i j : Nat) :
       by_cases bz : b = 0 <;>
         simp [dividendProjection304,Nat.min_eq_right ha,Nat.min_eq_right hb,hz,bz,
           show a ≠ price by omega,show price-a ≠ 0 by omega] <;> omega
+
+/-- Once the two domestic roles use one established legal account, the
+second role cannot distribute its earnings and profits another time. -/
+def reconciledDividendProjection304 (price : Nat) (first second : SourceChoice304)
+    (excluded : Option Bool) : DividendProjection304 :=
+  dividendProjection304 price first
+    (if first.corporation == second.corporation then {second with availableEP := some 0} else second) excluded
+
+theorem reconciledDividendProjection304_once (price account corporation : Nat) :
+    let p := reconciledDividendProjection304 price ⟨corporation,some account,none,false⟩
+      ⟨corporation,some account,none,false⟩ none
+    p.acquiringDividend = some (min price account) ∧ p.issuingDividend = some 0 ∧
+      p.excess = some (price-account) := by
+  by_cases h : price ≤ account
+  · have zero : price-account = 0 := by omega
+    simp [reconciledDividendProjection304, dividendProjection304, Nat.min_eq_left h, zero]
+  · have small : account ≤ price := by omega
+    have nonzero : price-account ≠ 0 := by omega
+    simp [reconciledDividendProjection304, dividendProjection304, Nat.min_eq_right small, nonzero]
 
 def commonProjection304 [BEq α] (rows : List DividendProjection304)
     (get : DividendProjection304 → Option α) : Option α := do
@@ -503,6 +524,13 @@ structure StandaloneTargetBlockPrices where
   recordReference : String
   deriving Repr, BEq
 
+/-- A contemporaneous domestic reconciliation of a legal corporation that
+appears in both dividend roles under the antiavoidance analysis. -/
+structure SharedDividendAccount where
+  corporation : Nat
+  recordReference : String
+  deriving Repr, BEq
+
 structure RelatedAcquisition where
   /-- Additional identified blocks sold by this same seller for one cash price,
   in a standalone purchase or purchase series. The named lot is the first block. -/
@@ -561,6 +589,7 @@ structure RelatedAcquisition where
   redemption : Option RedemptionFacts304 := none
   proprietaryGroup : Option ProprietaryGroup304 := none
   potentialAcquiringSource : Option DividendSource304 := none
+  sharedDividendAccount : Option SharedDividendAccount := none
   potentialIssuingSource : Option DividendSource304 := none
   /-- Earnings of the actual purchaser available after §316 and prior distributions. -/
   acquiringAvailableEP : Option Nat := none
@@ -931,6 +960,7 @@ structure RelatedPosting where
   /-- Actual purchased target blocks for a multi-block cash exchange. -/
   purchasedTargetBlocks : Option (List IssuerSaleSlice304) := none
   dividendSources : Option (List DividendProjection304) := none
+  dividendSourceReview : Option FormationReview := none
   deemedLotCategories : Option DeemedLotCategories := none
   owner : Nat
   lot : Nat

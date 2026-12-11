@@ -606,7 +606,7 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
             (laterMerger := companion.any (fun r => match r with
               | .directReorganization .. => true
               | _ => false))
-        | _, none => .error compoundReport
+        | _, none => .error (r.dividendSourceReview.getD compoundReport)
       return match deemed with
         | .ok report => {base with deemedContribution := some report}
         | .error issue => {base with deemedReview := some issue}
@@ -1277,7 +1277,8 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
     let b := match r with | none => {} | some high => awardFilings x f high
     AwardFilings.combine (awardFilings x f distributor) (AwardFilings.agree a b)
   | .relatedRedemption _ | .undeterminedLeg _ | .pendingJointRedemption _ _ _
-  | .pendingJointNoteCompanionCost .. | .pendingJointNotePrice _ _ | .bindingOldShareDisposition .. | .otherTreatment _ => {}
+  | .pendingJointNoteCompanionCost .. | .pendingJointNotePrice .. | .pendingPurchaseDateControl ..
+  | .bindingOldShareDisposition .. | .otherTreatment _ => {}
 termination_by result => sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
 
@@ -1615,6 +1616,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
       return ← formationFilingCore remaining r facts denominator snapshotToAssessmentScale
   | .pendingJointNoteCompanionCost _ _ _ _ _ costReview => throw costReview
+  | .pendingPurchaseDateControl _ _ _ _ _ _ _ _ _ controlReview => throw controlReview
   | .pendingJointNotePrice _ priceReview => throw priceReview
   | _ => filingForIssuance x result f denominator snapshotToAssessmentScale
 termination_by sizeOf result

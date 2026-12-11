@@ -7204,9 +7204,89 @@ def check_related_and_liabilities(executable: Path) -> None:
     assert amounts == {(5,4):(35000,15000,0),(6,4):(12000,15000,23000),
                        (5,7):(35000,9000,6000),(6,7):(12000,9000,29000)}
     assert p["excessOverEP"] is None
-    for field,trace in (("potentialAcquiringSource",dict(acq,corporation=4)),
-                        ("potentialIssuingSource",dict(iss,corporation=5))):
-        assert run(sale,relatedAcquisition=dict(facts,**{field:trace}))["code"]=="combinedRelatedAcquisition"
+    for field,trace,pool in (("potentialAcquiringSource",dict(acq,corporation=4),15000),
+                             ("potentialIssuingSource",dict(iss,corporation=5),35000)):
+        overlap = dict(facts,**{field:trace})
+        limited = run(sale,relatedAcquisition=overlap)
+        assert limited["status"] == "pendingPurchaseDateControl", limited
+        assert limited["cashPrice"] == 50000 and limited["exchangeTreatment"] is False, limited
+        assert (limited["recordedRoute"],limited["candidateRoute"]) == ("brotherSister","subsidiary"), limited
+        assert limited["review"]["kind"] == "missing" and limited["review"]["code"] == "purchaseDateControlConflict", limited
+        assert "posting" not in limited and limited["sellerRealizedGain"] is None, limited
+        assert limited["commonDividend"] is None, limited
+        limited_filing = run(sale,relatedAcquisition=overlap,reporting=rep)["reporting"]
+        assert limited_filing["kind"] == "missing" and limited_filing["code"] == "purchaseDateControlConflict", limited_filing
+        ledger = dict(corporation=trace["corporation"],recordReference="Same corporation: acquisition-date eligible earnings and profits ledger")
+        rejected = run(sale,relatedAcquisition=dict(overlap,sharedDividendAccount=ledger))
+        assert rejected["code"] == "sharedDividendAccountFacts" and rejected["kind"] == "invalid", rejected
+        matched = dict(trace,availableEP=pool,principalAvoidancePurpose=True)
+        verified = dict(facts,issuerInAcquirer=control(100,100),sharedDividendAccount=ledger,**{field:matched})
+        settled = run(sale,relatedAcquisition=verified)["posting"]
+        assert settled["priority"]["redemptionProperty"] == 50000 and settled["exchangeTreatment"] is False, settled
+        assert settled["acquiringDividend"] == pool and settled["issuingDividend"] == 0, settled
+        assert settled["excessOverEP"] == 50000-pool and "dividendSourceReview" not in settled, settled
+        source, = settled["dividendSources"]
+        assert source["acquiringSource"] == source["issuingSource"] == trace["corporation"], source
+        unverified = dict(verified,sharedDividendAccount=None)
+        unresolved_account = run(sale,relatedAcquisition=unverified)["posting"]
+        assert unresolved_account["dividendSourceReview"]["code"] == "sharedDividendAccountRecords", unresolved_account
+        for negative in (dict(connectedStep=False),dict(principalAvoidancePurpose=False)):
+            separated = dict(verified,**{field:dict(matched,**negative)})
+            ordinary_pools = run(sale,relatedAcquisition=separated)["posting"]
+            assert "dividendSourceReview" not in ordinary_pools, ordinary_pools
+            assert (ordinary_pools["acquiringDividend"],ordinary_pools["issuingDividend"],
+                    ordinary_pools["excessOverEP"]) == (35000,15000,0), ordinary_pools
+        ambiguous = dict(verified,**{field:dict(matched,principalAvoidancePurpose=None)})
+        outcome = run(sale,relatedAcquisition=ambiguous)["posting"]
+        assert outcome["dividendSourceReview"]["code"] == "sharedDividendAccountPurpose", outcome
+        amounts = {(p["acquiringDividend"],p["issuingDividend"],p["excess"]) for p in outcome["dividendSources"]}
+        assert amounts == {(35000,15000,0),(pool,0,50000-pool)}, outcome
+        same_ep_wrong_time = dict(verified,issuerInAcquirer=control(0,0))
+        assert run(sale,relatedAcquisition=same_ep_wrong_time)["code"] == "sharedDividendAccountFacts"
+        dated = dict(trace,controlMeasuredOn=template["date"])
+        for proven_negative in (dict(connectedStep=False),dict(principalAvoidancePurpose=False)):
+            contradicted = dict(facts,**{field:dict(dated,**proven_negative)})
+            cash_post = run(sale,relatedAcquisition=contradicted)
+            assert cash_post["cashPrice"] == 50000 and cash_post["exchangeTreatment"] is False, cash_post
+            assert cash_post["review"]["code"] == "purchaseDateControlConflict" and "posting" not in cash_post, cash_post
+            dividend = cash_post["commonDividend"]
+            assert (dividend["acquiringSource"],dividend["issuingSource"]) == (5,4), dividend
+            assert (dividend["acquiringDividend"],dividend["issuingDividend"],dividend["excess"]) == (35000,15000,0), dividend
+        historical = dict(facts,**{field:dict(trace,controlMeasuredOn=20240101,principalAvoidancePurpose=True)})
+        current = run(sale,relatedAcquisition=historical)["posting"]
+        assert (current["acquiringDividend"],current["issuingDividend"],current["excessOverEP"]) == (35000,15000,0), current
+        assert "dividendSourceReview" not in current and current["acquiredLotBasis"] == 10000, current
+        false_reference = dict(verified,sharedDividendAccount=dict(ledger,recordReference=" "))
+        assert run(sale,relatedAcquisition=false_reference)["code"] == "sharedDividendAccountFacts"
+        exact_sale = dict(facts,redemption=dict(facts["redemption"],otherExchangeGround=True),**{field:dated})
+        sale_entry = run(sale,relatedAcquisition=exact_sale)
+        assert sale_entry["exchangeTreatment"] is True and sale_entry["sellerRealizedGain"] == 40000, sale_entry
+        assert "posting" not in sale_entry, sale_entry
+        independent = dict(exact_sale,sellersInIssuer=control(49,49),sellersInAcquirer=control(49,49))
+        for ground in (True,False,None):
+            redemption = dict(facts["redemption"],otherExchangeGround=ground)
+            for negative in (dict(connectedStep=False),dict(principalAvoidancePurpose=False)):
+                disputed = dict(independent,redemption=redemption,**{field:dict(dated,**negative)})
+                pending = run(sale,relatedAcquisition=disputed)
+                assert pending["status"] == "pendingPurchaseDateControl", pending
+                assert pending["review"]["code"] == "purchaseDateControlConflict", pending
+                assert (pending["recordedRoute"],pending["candidateRoute"]) == ("ordinary","subsidiary"), pending
+                assert pending["cashPrice"] == 50000 and "posting" not in pending, pending
+                assert pending["commonDividend"] is None, pending
+                assert pending["exchangeTreatment"] == (True if ground is True else None), pending
+                assert pending["sellerRealizedGain"] == (40000 if ground is True else None), pending
+
+                zero_control = dict(disputed,**{field:dict(dated,control=control(0,0),**negative)})
+                zero_post = run(sale,relatedAcquisition=zero_control)
+                assert zero_post["status"] == "taxable", zero_post
+                ordinary_lot, = zero_post["postings"][0]["assetResults"]
+                assert ordinary_lot["recognized"] == 40000 and ordinary_lot["corporateBasis"] == 50000, zero_post
+
+                full_control = dict(disputed,issuerInAcquirer=control(100,100))
+                subsidiary = run(sale,relatedAcquisition=full_control)["posting"]
+                assert subsidiary["priority"]["redemptionProperty"] == 50000, subsidiary
+                assert subsidiary["redeemedCorporation"] == 4 and subsidiary["exchangeTreatment"] == ground, subsidiary
+                assert subsidiary["sellerRealizedGain"] == (40000 if ground is True else None), subsidiary
     bad = dict(facts,potentialAcquiringSource=dict(domestic,corporation=5))
     assert run(sale,relatedAcquisition=bad)["code"]=="dividendSourceTrace"
     for key,bad,code in [("neitherTaxedNorCfcEP",101,"foreignDividendMeasure")]:

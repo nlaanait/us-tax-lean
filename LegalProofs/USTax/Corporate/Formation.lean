@@ -2101,6 +2101,9 @@ inductive FormationResult where
   | undeterminedLeg (issue : FormationReview)
   | pendingRedemptionBasis (before : List Settlement) (owner remainingLower remainingUpper : Nat) (issue : FormationReview)
       (taxableCompanions : List TaxableSettlement := [])
+  | pendingPurchaseDateControl (owner lot cash date : Nat) (recorded connected : AcquisitionRoute)
+      (exchangeTreatment : Option Bool) (sellerRealizedGain : Option Int)
+      (commonDividend : Option DividendProjection304) (issue : FormationReview)
   | pendingJointNotePrice (bounds : JointNotePriceBounds) (issue : FormationReview)
   | pendingJointNoteCompanionCost (owner fee : Nat) (beforeCost : FormationResult)
       (invariantGain : Option QualifiedExchangeGain) (assetBasis : List LiabilityBasisRange)
@@ -5795,9 +5798,31 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
   let tracedSources := a.potentialAcquiringSource.isSome || a.potentialIssuingSource.isSome
   let sources := a.potentialAcquiringSource.toList ++ a.potentialIssuingSource.toList
   let sourceIds := sources.map (·.corporation)
-  if !sourceIds.Nodup || a.potentialAcquiringSource.any (·.corporation == a.issuer) ||
-      a.potentialIssuingSource.any (·.corporation == a.acquirer) then throw combinedIssue
-  if sources.any (fun t => !t.control.valid) || a.potentialAcquiringSource.any (·.corporation == a.acquirer) ||
+  let crossRole := a.potentialAcquiringSource.filter (·.corporation == a.issuer) |>.orElse fun _ =>
+    a.potentialIssuingSource.filter (·.corporation == a.acquirer)
+  let crossRoleDomestic := crossRole.isSome && sources.length == 1 &&
+    crossRole.all (fun t => !t.foreignCorporation) && !x.foreignParty && x.international.isNone &&
+    x.integration == .independent && x.parties.length == 1 && seller.lots.length == 1 &&
+    !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.founderTransfers.isEmpty &&
+    seller.cash == lot.value && seller.stockValue+seller.otherBoot+seller.debt+seller.deductibleDebt+
+      seller.nonqualifiedPreferred+seller.services+seller.nonsecurityClaim+seller.accruedInterest == 0 &&
+    seller.purchaseNote.isNone && seller.issuerDebtFacts.isNone && a.debts.isEmpty &&
+    a.bankFormation.isNone && a.redemptionSchedule.isNone && a.corporateDividend.isNone
+  if !sourceIds.Nodup || (crossRole.isSome && !crossRoleDomestic) then throw combinedIssue
+  let historicalControl := fun (t : DividendSource304) =>
+    t.controlMeasuredOn.any (fun d => calendarDate d && d < x.date)
+  let disputedSourceControl := crossRole.any (fun t =>
+    !historicalControl t && !t.control.sameRatio a.issuerInAcquirer)
+  if let some account := a.sharedDividendAccount then
+    let reconciled := crossRole.any fun t =>
+      let actualEP := if t.corporation == a.issuer then a.issuingAvailableEP else a.acquiringAvailableEP
+      t.corporation == account.corporation && !disputedSourceControl &&
+        t.availableEP.isSome && t.availableEP == actualEP
+    if !crossRoleDomestic || !reconciled || account.recordReference.trimAscii.isEmpty then
+      throw (review .invalid "sharedDividendAccountFacts" "§304(b)(2), Reg. §1.304-4(b)"
+        "match the same domestic corporation, acquisition-date control and eligible earnings across both roles in its documented account")
+  if sources.any (fun t => !t.control.valid || t.controlMeasuredOn.any (fun d => !calendarDate d || d > x.date)) ||
+      a.potentialAcquiringSource.any (·.corporation == a.acquirer) ||
       a.potentialIssuingSource.any (·.corporation == a.issuer) ||
       a.potentialIssuingSource.any (·.neitherTaxedNorCfcEP.isSome) ||
       a.potentialAcquiringSource.any (fun t => !t.foreignCorporation && t.neitherTaxedNorCfcEP.isSome) ||
@@ -5841,6 +5866,32 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
     throw (review .invalid "retainedParentShares" "Reg. §1.304-3(a)" "identify a subsidiary purchase and the individual seller’s directly retained parent shares")
   if parentSchedule && a.distributionStockBasis.any (· > lot.basis) && a.retainedParentBasis.isSome then
     throw (review .invalid "parentBasisLimit" "§301(c), §304(a)(2)" "basis identified on the surrendered parent shares exceeds their total adjusted basis")
+  if route != .ordinary || disputedSourceControl then
+    if let some r := a.redemption then
+      if !(r.votesBefore.valid && r.votesAfter.valid && r.commonBefore.valid && r.commonAfter.valid) ||
+          (!r.ownsAnyIssuerStockAfter && r.votesAfter.owned + r.commonAfter.owned > 0) then
+        throw (review .invalid "redemptionOwnership" "§304(b)(1), §302" "inconsistent issuing-corporation redemption ownership")
+  -- The same issuer-to-acquirer edge controls §304(a)(2) priority in
+  -- either account direction. Nexus and avoidance purpose select E&P
+  -- substitution only. A live conflict in that edge can change the sale.
+  if let some trace := crossRole.filter (fun _ => disputedSourceControl) then
+    let alternate := ({a with issuerInAcquirer := trace.control}).route
+    if alternate != route then
+      let relatedExchange := a.redemption.bind RedemptionFacts304.exchangeTreatment
+      let ordinaryPossible := alternate == .ordinary || route == .ordinary
+      let sharedExchange := if !ordinaryPossible || relatedExchange == some true then relatedExchange else none
+      let sharedGain := if sharedExchange == some true then some ((seller.cash : Int)-lot.basis) else none
+      -- Both related routes use the same actual purchaser-first pools if
+      -- the special substitution cannot apply. Purchase priority and
+      -- corporate basis may differ even though these amounts agree.
+      let commonDividend := if !ordinaryPossible && sharedExchange == some false &&
+          (trace.connectedStep == some false || trace.principalAvoidancePurpose == some false) then
+        some (dividendProjection304 seller.cash
+          ⟨a.acquirer,a.acquiringAvailableEP,none,false⟩ ⟨a.issuer,a.issuingAvailableEP,none,false⟩ none)
+        else none
+      return .pendingPurchaseDateControl seller.id lot.id seller.cash x.date route alternate sharedExchange sharedGain commonDividend
+        (review .missing "purchaseDateControlConflict" "§304(a)(1)–(2), (c), Reg. §1.304-4(b)"
+          "reconcile the issuer’s control of the acquirer on the purchase date before assigning a sale or redemption route; connected-step and avoidance-purpose evidence alone addresses earnings substitution")
   if route == .ordinary then
     let result ← if a.ratableCashExchange.getD false && seller.purchaseNote.isSome &&
         x.founderTransfers.isEmpty && x.international.isNone && !x.foreignParty then
@@ -5854,10 +5905,6 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
     if !calendarDate b.acquiredBankControlOn || !b.propertyRecipientsInHoldingCompany.valid ||
         !b.sellerInHoldingCompany.valid || b.securities > seller.otherBoot - rightsValue seller then
       throw (review .invalid "bankFormationFacts" "§304(b)(3)(C),(D)" "invalid bank control date, ownership or securities amount")
-  if let some r := a.redemption then
-    if !(r.votesBefore.valid && r.votesAfter.valid && r.commonBefore.valid && r.commonAfter.valid) ||
-        (!r.ownsAnyIssuerStockAfter && r.votesAfter.owned + r.commonAfter.owned > 0) then
-      throw (review .invalid "redemptionOwnership" "§304(b)(1), §302" "inconsistent issuing-corporation redemption ownership")
   let totalDebt := seller.debt + seller.deductibleDebt
   -- Acquirer shares alone do not supply redemption property under §317(a).
   if seller.stockValue + issuerBoot > 0 && seller.cash + (seller.otherBoot - rightsValue seller) + totalDebt == 0 &&
@@ -5934,10 +5981,27 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
   if priority.redemptionProperty == 0 then return result
   let treatment := a.redemption.bind RedemptionFacts304.exchangeTreatment
   let notice := x.international.bind (·.notice304)
-  let buyers := dividendSources304 ⟨a.acquirer,a.acquiringAvailableEP,notice.map (·.neitherTaxedNorCfcEP),notice.isSome⟩ a.potentialAcquiringSource
-  let issuers := dividendSources304 ⟨a.issuer,a.issuingAvailableEP,none,false⟩ a.potentialIssuingSource
+  let currentSource := fun (t : DividendSource304) =>
+    if crossRole.any (·.corporation == t.corporation) && historicalControl t then
+      {t with control := a.issuerInAcquirer} else t
+  let buyers := dividendSources304 ⟨a.acquirer,a.acquiringAvailableEP,notice.map (·.neitherTaxedNorCfcEP),notice.isSome⟩
+    (a.potentialAcquiringSource.map currentSource)
+  let issuers := dividendSources304 ⟨a.issuer,a.issuingAvailableEP,none,false⟩
+    (a.potentialIssuingSource.map currentSource)
+  let overlapLive := buyers.any fun buyer => issuers.any (·.corporation == buyer.corporation)
+  let dividendSourceReview := if treatment == some true then none
+    else if disputedSourceControl || (overlapLive && a.sharedDividendAccount.isNone) then some
+      (review .missing "sharedDividendAccountRecords" "§304(b)(2), Reg. §1.304-4(b)"
+        "reconcile the corporation identified in both roles, its control at the relevant step and the eligible same-period E&P account. The purchase amount and established redemption character remain available.")
+    else if overlapLive &&
+        crossRole.any (fun t => t.principalAvoidancePurpose.isNone || t.connectedStep.isNone) then some
+      (review .missing "sharedDividendAccountPurpose" "Reg. §1.304-4(b)"
+        "establish the connected step and principal avoidance purpose for the proposed substitution of the reconciled account")
+    else none
   let mut projections := []
-  for buyer in buyers do
+  let postedBuyers := if disputedSourceControl || (overlapLive && a.sharedDividendAccount.isNone)
+    then [] else buyers
+  for buyer in postedBuyers do
     let alternatives ← do
       if !buyer.foreignCorporation then pure [none] else do
         if buyer.availableEP.isNone && !tracedSources then
@@ -5950,7 +6014,8 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
           else pure [some false,some true]
         | none => pure (if ceiling == 0 then [some false] else [some false,some true])
     for excluded in alternatives do
-      projections := projections ++ issuers.map (fun issuer => dividendProjection304 priority.redemptionProperty buyer issuer excluded)
+      projections := projections ++ issuers.map (fun issuer =>
+        reconciledDividendProjection304 priority.redemptionProperty buyer issuer excluded)
   let excluded := commonProjection304 projections (·.acquirerPoolExcluded)
   let acquirerDividend := if treatment == some false then commonProjection304 projections (·.acquiringDividend) else none
   let issuerDividend := if treatment == some false then commonProjection304 projections (·.issuingDividend) else none
@@ -5960,7 +6025,8 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
   let fullPurchase := cashSale || purchaseDebt.isSome
   -- Reg. §1.362-4(h), Example 7: settle the deemed §351 issuance before
   -- applying §301 to its redemption. The two bases can differ by the built-in loss.
-  let deemed ← if fullPurchase && route == .brotherSister && treatment == some false then do
+  let deemed ← if fullPurchase && route == .brotherSister && treatment == some false &&
+      !disputedSourceControl then do
     let contributor : Transferor := {
       id := seller.id, lots := [lot], stockValue := lot.value
       reduceStock := a.reduceDeemedStock.getD seller.reduceStock}
@@ -6068,6 +6134,7 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
   let posting : RelatedPosting := {
     owner := seller.id, lot := lot.id, priority, exchangeTreatment := treatment,
     dividendSources := if tracedSources && treatment != some true then some projections else none,
+    dividendSourceReview,
     deemedLotCategories := do
       let q ← deemed
       let b ← q.lots.find? (·.lot == lot.id)

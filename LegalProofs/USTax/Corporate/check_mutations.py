@@ -286,7 +286,7 @@ open Legal.USTax.Corporate
 #guard (FormationTests.sourced304 (some true)).map (fun r => (r.redeemedCorporation,r.acquiringDividend,r.issuingDividend)) ==
   some (5,some 50000,some 0)
 """
-    yield ("Formation", "notice.isSome⟩ a.potentialAcquiringSource", "notice.isSome⟩ none", source_probe)
+    yield ("Formation", "notice.isSome⟩\n    (a.potentialAcquiringSource.map currentSource)", "notice.isSome⟩ none", source_probe)
     proprietary_probe = """import LegalProofs.USTax.Corporate.RelatedAcquisition
 open Legal.USTax.Corporate
 def g : ProprietaryGroup304 := {

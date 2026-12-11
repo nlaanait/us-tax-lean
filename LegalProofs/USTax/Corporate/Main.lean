@@ -57,7 +57,7 @@ instance : ToJson StatementSet351 where
     ("corporationExceptionReturns",toJson report.corporationExceptionReturns),
     ("permanentRecords",toJson report.permanentRecords),
     ("amountDenominator",toJson report.amountDenominator)]
-deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, JointNoteOrganizationCost, JointNoteFacilitativeCost, StandaloneTargetBlockPrices, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
+deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, JointNoteOrganizationCost, JointNoteFacilitativeCost, StandaloneTargetBlockPrices, SharedDividendAccount, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
 deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio
 deriving instance FromJson, ToJson for InKindRedemption
 deriving instance FromJson for AwardPriceExchange
@@ -114,6 +114,7 @@ private def withoutKey (key : String) : Json → Json
 
 private def relatedPostingJson (posting : RelatedPosting) : Json :=
   let encoded := toJson posting
+  let encoded := if posting.dividendSourceReview.isNone then withoutKey "dividendSourceReview" encoded else encoded
   if posting.jointNoteDistributedAssetLots.isSome then encoded else
     ["redemptionPropertyGain311","redemptionPropertyAssets","jointNoteDistributedAssetLots"].foldl
       (fun j key => withoutKey key j) encoded
@@ -716,6 +717,16 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     Json.mkObj [("status","pendingJointNoteCompanionCost"),("affectedOwner",toJson owner),("unclassifiedCost",toJson fee),
       ("beforeCost",formationJson x beforeCost),("invariantGain",toJson gain),("corporateBasisRanges",toJson assetBasis),
       ("review",reviewJson issue)]
+  | .pendingPurchaseDateControl owner lot cash date recorded connected exchange gain dividend issue =>
+    let routeName := fun r : AcquisitionRoute => match r with
+      | .ordinary => "ordinary"
+      | .brotherSister => "brotherSister"
+      | .subsidiary => "subsidiary"
+    Json.mkObj [("status","pendingPurchaseDateControl"),("owner",toJson owner),("lot",toJson lot),
+      ("cashPrice",toJson cash),("purchaseDate",toJson date),
+      ("recordedRoute",toJson (routeName recorded)),("candidateRoute",toJson (routeName connected)),
+      ("exchangeTreatment",toJson exchange),("sellerRealizedGain",toJson gain),
+      ("commonDividend",toJson dividend),("review",reviewJson issue)]
   | .pendingJointNotePrice bounds issue =>
     Json.mkObj [("status","pendingJointNotePrice"),("jointNotePriceBounds",toJson bounds),("review",reviewJson issue)]
   | .pendingJointRedemption owner lots issue =>
