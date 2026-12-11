@@ -1410,6 +1410,10 @@ def check_father_and_son(executable: Path) -> None:
         rejected = award_series(malformed,dict(awards_base,awardPriceClosings=dated_records))
         expected = "awardPriceLinkedClosing" if contradictory == "unmodeledCompanion" else "awardPriceShareEvidence"
         assert rejected["code"] == expected, rejected
+    unelected_companion = deepcopy(dated)
+    unelected_companion["founderTransfers"][1]["serviceFacts"]["restrictedIssuerAward"]["validElection"] = False
+    unsupported = award_series(unelected_companion,dict(awards_base,awardPriceClosings=dated_records))
+    assert (unsupported["kind"],unsupported["code"]) == ("gap","awardPriceLinkedClosing"),unsupported
     wrong_value = deepcopy(dated)
     wrong_value["founderTransfers"][1]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"].update(
         sameShareValueAsOriginal=True)
@@ -2213,7 +2217,30 @@ def check_founder_blocks(executable: Path) -> None:
         priceExchange=dict(propertyShares=10, independentClosingAfterFounderIssuance=True,
             domesticOperatingIssuer=True, noBindingStockDisposition=True))))
     chained = run([20,50,40], [gift,later])
-    assert (chained["kind"], chained["code"]) == ("gap", "awardPriceLinkedClosing"), chained
+    assert chained["status"] == "pendingIndependentAward",chained
+    assert chained["awardReview"]["code"] == "awardPriceTaxOwnership",chained
+    original_gift = chained["originalFormation"]
+    gift_event, = original_gift["knownFounderTransfers"]
+    assert gift_event["payer"] == 0 and gift_event["recipient"] == 1,gift_event
+    assert gift_event["grossGift"] == 6000*chained["amountDenominator"],gift_event
+    assert gift_event["recipientGainBasis"] == 3000*chained["amountDenominator"],gift_event
+    candidate = transaction([20,50,40],[gift,later])
+    award = later["serviceFacts"]["restrictedIssuerAward"]
+    award["priceExchange"]["postAwardTaxHoldings"] = candidate["holdings"]
+    posted = cli_json([executable],input=json.dumps(candidate),text=True)
+    rows = posted.get("formationPostings",posted.get("postings"))
+    assert rows,posted
+    payer = next(p for p in rows if p["owner"]==1)
+    service, = payer["founderServices"]
+    employee_award = service["restrictedAward"]
+    unit = posted["amountDenominator"]
+    assert service["compensationIncome"] == 2000*unit,service
+    assert employee_award["priceSection351"] is False,employee_award
+    assert employee_award["priceProperties"][0]["employeeRecognizedGain"] == 700*unit,employee_award
+    award["priceExchange"]["postAwardTaxHoldings"] = [
+        dict(h,shares=h["shares"]+1) if h["owner"]==2 else h for h in candidate["holdings"]]
+    wrong_register = cli_json([executable],input=json.dumps(candidate),text=True)
+    assert wrong_register["code"] == "awardPriceShareEvidence",wrong_register
     # The complete priced exit uses the gift block's loss basis below
     # its transfer-date FMV and realizes zero at that lower boundary.
     for price, realized in ((4000, -2000), (6000, 0)):

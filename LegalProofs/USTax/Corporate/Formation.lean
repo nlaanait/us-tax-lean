@@ -4759,9 +4759,17 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     x.relatedAcquisition.isNone && x.stockSaleSeries.isNone &&
     !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.qualified355ControlTable.isNone
   let singleAwardClosing := x.founderTransfers.length == 1 && independentAwardContext
+  let independentElectedAward := fun (t : FounderShareTransfer) =>
+    (t.serviceFacts.bind (·.restrictedIssuerAward)).any fun a =>
+      a.validElection && a.priceExchange.any (·.independentClosingAfterFounderIssuance)
+  let tracedGiftThenAward := x.founderTransfers.any (·.purpose == .gift) &&
+    x.founderTransfers.any independentElectedAward &&
+    x.founderTransfers.zipIdx.all (fun (t,i) =>
+      t.purpose == .gift || (independentElectedAward t && t.sourceTransfer.any (fun source =>
+        source < i && x.founderTransfers[source]?.any (fun earlier =>
+          earlier.purpose == .gift && earlier.recipient == t.payer))))
   let sequentialAwards := x.founderTransfers.length > 1 && independentAwardContext &&
-    x.founderTransfers.all (fun t => (t.serviceFacts.bind (·.restrictedIssuerAward)).any fun a =>
-      a.validElection && a.priceExchange.any (·.independentClosingAfterFounderIssuance))
+    (x.founderTransfers.all independentElectedAward || tracedGiftThenAward)
   let awardClosing := fun (t : FounderShareTransfer) =>
     (t.serviceFacts.bind (·.restrictedIssuerAward)).bind (·.priceExchange)
   let closingDate := fun t => ((awardClosing t).bind (·.closing)).getD x.date
@@ -5066,7 +5074,8 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     let awardLedgerMatches := fun tax =>
       if sequentialAwards then
         let outside := before.filterMap fun h =>
-          let issued := (opening.find? (fun b => b.owner == h.owner && b.stockClass == h.stockClass)).elim 0 (·.shares)
+          let issued := ((opening.filter (fun b => b.owner == h.owner &&
+            b.stockClass == h.stockClass)).map (·.shares)).sum
           if h.shares > issued then some {h with shares := h.shares-issued} else none
         let issued := blocks.map fun b =>
           (⟨b.owner,b.stockClass,b.shares,
