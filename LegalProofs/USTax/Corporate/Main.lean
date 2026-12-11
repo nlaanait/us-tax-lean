@@ -58,7 +58,7 @@ instance : ToJson StatementSet351 where
     ("permanentRecords",toJson report.permanentRecords),
     ("amountDenominator",toJson report.amountDenominator)]
 deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, JointNoteOrganizationCost, JointNoteFacilitativeCost, StandaloneTargetBlockPrices, SharedDividendAccount, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
-deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio
+deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio, AwardPriceShareholderDelivery
 deriving instance FromJson, ToJson for InKindRedemption
 deriving instance FromJson for AwardPriceExchange
 
@@ -80,7 +80,13 @@ instance : ToJson AwardPriceExchange where
       award.closing.map (fun date => ("closing",toJson date)),
       award.closingShareValue.map (fun value => ("closingShareValue",toJson value)),
       award.sameShareValueAsOriginal.map (fun same => ("sameShareValueAsOriginal",toJson same))]
-    Json.mkObj (original ++ dated.filterMap id)
+    let paidAssets := [
+      award.actualShareholderDelivery.map (fun delivery => ("actualShareholderDelivery",toJson delivery)),
+      award.investmentValueInPaidProperty.map (fun value => ("investmentValueInPaidProperty",toJson value)),
+      award.retainedInvestmentAssetsTotal.map (fun value => ("retainedInvestmentAssetsTotal",toJson value)),
+      award.paidRestrictedSharesFairValue.map (fun value => ("paidRestrictedSharesFairValue",toJson value)),
+      award.issuerStockInPaidProperty.map (fun present => ("issuerStockInPaidProperty",toJson present))]
+    Json.mkObj (original ++ (dated ++ paidAssets).filterMap id)
 
 deriving instance FromJson, ToJson for RestrictedFounderAward
 deriving instance FromJson, ToJson for CompleteGRASale, DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
@@ -166,7 +172,7 @@ deriving instance ToJson for StocklessReferralOwner
 deriving instance ToJson for StocklessOperatingTransfer
 
 deriving instance ToJson for BindingOldShareDisposition
-deriving instance ToJson for PendingOutboundBasis, DomesticExcessLot
+deriving instance ToJson for PendingOutboundBasis, DomesticExcessLot, KnownAwardPriceCompensation
 deriving instance ToJson for CourtJointBasis, CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
 deriving instance ToJson for SaleClosingFiling, RedemptionFilingView, RedemptionFilingAlternatives, AwardPriceClosingFiling, Filing351
 
@@ -495,10 +501,11 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   | .pendingFounderGiftPools pools issue original =>
     Json.mkObj [("status","pendingFounderGiftPools"),("giftPools",toJson pools),("basisReview",reviewJson issue),
       ("originalFormation",formationJson x original)]
-  | .pendingIndependentAward index payer employee asset issue original =>
-    Json.mkObj [("status","pendingIndependentAward"),("awardIndex",toJson index),("payer",toJson payer),
+  | .pendingIndependentAward index payer employee asset issue compensation original =>
+    let j := Json.mkObj [("status","pendingIndependentAward"),("awardIndex",toJson index),("payer",toJson payer),
       ("owner",toJson employee),("asset",toJson asset),("awardReview",reviewJson issue),
       ("originalFormation",formationJson x original)]
+    compensation.elim j (fun row => j.setObjVal! "knownCompensation" (toJson row))
   | .shareSurrender issuer issue rows other =>
     Json.mkObj [("status","shareSurrender"),("issuer",toJson issuer),("issue",toJson issue),("holders",toJson rows),
       ("companion",formationJson x other)]

@@ -242,6 +242,19 @@ structure AwardPricePortfolio where
   otherAssetsValue : Nat
   deriving Repr, BEq
 
+/-- Identifies property physically delivered to the shareholder at the
+award closing under the already effective payment terms. -/
+structure AwardPriceShareholderDelivery where
+  parcels : List Nat
+  closingReference : String
+  deriving Repr, BEq
+
+/-- Section 83 income fixed despite an unresolved price-asset exchange. -/
+structure KnownAwardPriceCompensation where
+  closing : Nat
+  employeeCompensation : Nat
+  deriving Repr, BEq
+
 /-- Identified property shares within a mixed employee award. The issuer
 receives unencumbered parcels under the payment
 rule of Reg. §1.83-6(d)(1) before immediately distributing it to the founder.
@@ -265,6 +278,16 @@ structure AwardPriceExchange where
   /-- Documented qualifying investment assets among the portfolio's other
   assets, measured immediately before payment and retained through closing. -/
   retainedInvestmentAssetsValue : Option Nat := none
+  actualShareholderDelivery : Option AwardPriceShareholderDelivery := none
+  /-- Complete classified investment value in the retained nonoperating assets. -/
+  retainedInvestmentAssetsTotal : Option Nat := none
+  /-- Established investment-asset FMV within the paid property while at the issuer. -/
+  investmentValueInPaidProperty : Option Nat := none
+  /-- Aggregate §1001 FMV of the identified paid nonvested stock as actually
+  transferred. Restrictions on the consideration are reflected here. -/
+  paidRestrictedSharesFairValue : Option Nat := none
+  /-- Whether any price property is the issuer's own stock. -/
+  issuerStockInPaidProperty : Option Bool := none
   /-- Joint §362(e)(2)(C) election for this separate award exchange. -/
   reduceStock : Option Bool := none
   /-- Established diversification under Reg. §1.351-1(c), including indirect
@@ -291,6 +314,20 @@ def AwardPriceExchange.controlAndPortfolio (e : AwardPriceExchange)
       5 * assets > 4 * (portfolio.operatingAssetsValue + portfolio.otherAssetsValue + parcelValue)) then
     return false
   none
+
+def AwardPriceExchange.classifiedRetainedInvestments (e : AwardPriceExchange)
+    (portfolio : AwardPricePortfolio) : Option Nat :=
+  e.retainedInvestmentAssetsTotal.orElse fun _ =>
+    if portfolio.otherAssetsValue == 0 then some 0 else none
+
+/-- Test the stock of investment assets after the price leaves and while
+the issuer holds it. Both ratios require complete investment values. -/
+def AwardPriceExchange.portfolioInstants (e : AwardPriceExchange)
+    (price : Nat) (portfolio : AwardPricePortfolio) : Option (Bool × Bool) := do
+  let retained ← e.classifiedRetainedInvestments portfolio
+  let paid ← e.investmentValueInPaidProperty
+  let retainedFMV := portfolio.operatingAssetsValue + portfolio.otherAssetsValue
+  return (decide (5*retained > 4*retainedFMV), decide (5*(retained+paid) > 4*(retainedFMV+price)))
 
 theorem AwardPriceExchange.failed_control_independent_of_portfolio
     (e : AwardPriceExchange) (employee parcelValue : Nat) (portfolio : AwardPricePortfolio)
@@ -480,6 +517,9 @@ def FounderServiceFacts.scale (f : FounderServiceFacts) (k : Nat) : FounderServi
       priceExchange := a.priceExchange.map fun e => {e with
         closingShareValue := e.closingShareValue.map (k*·)
         retainedInvestmentAssetsValue := e.retainedInvestmentAssetsValue.map (k * ·)
+        investmentValueInPaidProperty := e.investmentValueInPaidProperty.map (k * ·)
+        retainedInvestmentAssetsTotal := e.retainedInvestmentAssetsTotal.map (k * ·)
+        paidRestrictedSharesFairValue := e.paidRestrictedSharesFairValue.map (k * ·)
         portfolioBeforePayment := e.portfolioBeforePayment.map fun p => {p with
           operatingAssetsValue := k*p.operatingAssetsValue
           otherAssetsValue := k*p.otherAssetsValue}}

@@ -2078,6 +2078,7 @@ inductive FormationResult where
   | pendingFounderGiftPools (pools : List FounderGiftPool) (issue : FormationReview)
       (issuance : FormationResult)
   | pendingIndependentAward (awardIndex payer employee asset : Nat) (issue : FormationReview)
+      (knownCompensation : Option KnownAwardPriceCompensation)
       (originalFormation : FormationResult)
   | shareSurrender (issuer issue : Nat) (rows : List SurrenderPosting) (companion : FormationResult)
   | abandonedProperty (losses : List AbandonmentPosting) (companion : FormationResult)
@@ -4944,7 +4945,7 @@ def FormationResult.founderIssuance : FormationResult → FounderIssuanceMeasure
   | .taxable _ ts => founderIssuanceMeasures [] ts
   | .mixed qs ts | .pendingFounderFormation qs ts _ => founderIssuanceMeasures qs ts
   | .pendingDebtAllocation issuance .. | .pendingNoteSources issuance _
-  | .pendingIndependentAward _ _ _ _ _ issuance | .pendingFounderGift _ _ issuance | .pendingFounderGiftPools _ _ issuance
+  | .pendingIndependentAward _ _ _ _ _ _ issuance | .pendingFounderGift _ _ issuance | .pendingFounderGiftPools _ _ issuance
   | .stockPurchaseWithFormation _ issuance => founderIssuance issuance
   | _ => founderIssuanceMeasures [] []
 
@@ -5470,7 +5471,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
         throw invalid
       let closingValueReview := review .missing "awardPriceClosingValue" "§83(a),(b), Reg. §1.83-2(a)"
         "establish the share fair market value at the dated award transfer or that the original class value still applies"
-      pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset closingValueReview]
+      pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset closingValueReview none]
       -- Ownership and source shares are known even when the compensation and
       -- basis allocations still depend on the closing value.
       blocks := blocks.map fun b => if b.owner == t.payer then {b with basis := none} else b
@@ -5519,6 +5520,14 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               tax.any (fun h => h.shares == 0 || !x.holdings.any (fun existing =>
                 existing.stockClass == h.stockClass && existing.votesPerShare == h.votesPerShare))) ||
               e.portfolioBeforePayment.any (·.closing != closingDate t) ||
+              e.investmentValueInPaidProperty.any (· > a.totalPrice) ||
+              e.retainedInvestmentAssetsTotal.any (fun v =>
+                e.portfolioBeforePayment.all (·.otherAssetsValue < v) ||
+                  e.retainedInvestmentAssetsValue.any (· > v)) ||
+              e.actualShareholderDelivery.any (fun delivery =>
+                delivery.closingReference.trimAscii.isEmpty || !delivery.parcels.Nodup ||
+                delivery.parcels.length != a.priceProperties.length ||
+                !delivery.parcels.all (fun id => a.priceProperties.any (·.asset == id))) ||
               e.retainedInvestmentAssetsValue.any (fun v =>
                 e.portfolioBeforePayment.all (·.otherAssetsValue < v)) then throw invalid
           let investmentInteraction := e.postAwardTaxHoldings.any (controls [t.recipient]) &&
@@ -5535,7 +5544,37 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             if terminalUnelected && e.postAwardTaxHoldings.all awardLedgerMatches then
               throw (review .missing "awardPriceUnvestedRegister" "§83(a)–(b), Reg. §1.83-1(a)"
                 "supply the actual tax register after the final unelected award, including who owns the nonvested shares and whether the separately priced shares have vested")
-            if outsideScope || (!a.validElection && e.postAwardTaxHoldings.isSome) then
+            if outsideScope then throw scope
+            if !a.validElection && e.postAwardTaxHoldings.isSome then
+              let physicalControl := controls [t.recipient] x.holdings
+              let tax := e.postAwardTaxHoldings.getD []
+              let taxControl := controls [t.recipient] tax
+              if taxControl != physicalControl then
+                -- Austin did not apply the §1361 outstanding-stock rule to
+                -- establish §368(c) control or decide the original exchange.
+                throw {scope with
+                  authority := "§§83(a), 351(a), 368(c); Austin, T.C. Memo. 2017-69"
+                  message := "determine whether the separately priced nonvested shares count toward §368(c) control when the physical and §83 registers cross the control threshold"}
+              let withoutAward := x.holdings.filterMap fun h =>
+                let shares := if h.owner == t.recipient && h.stockClass == cls
+                  then h.shares-t.shares else h.shares
+                if shares > 0 then some {h with shares} else none
+              if !taxControl && bindingRegisterMatches withoutAward tax then
+                -- Either ownership view fails §351. Section 83 delays the
+                -- compensation, not the independently established disposition.
+                let some price := e.paidRestrictedSharesFairValue | throw (
+                  review .missing "awardPriceRestrictedFMV" "§§83(a), 1001; Rev. Rul. 2007-49"
+                    "establish the fair market value of the separately paid shares as actually restricted for the employee's taxable property disposition")
+                if e.issuerStockInPaidProperty == some true then
+                  throw {scope with message :=
+                    "determine whether tendered stock of this issuer falls under §1036 or another stock-disposition rule"}
+                if e.issuerStockInPaidProperty.isNone &&
+                    !a.priceProperties.all (·.collectible408m == some true) then
+                  throw (review .missing "awardPricePropertyKind" "§§1001, 1036"
+                    "identify whether the property delivered for the paid shares includes the issuer's own stock")
+                if price == a.totalPrice then return false
+                throw {scope with message :=
+                  "settle the taxable price distribution when the value of the restricted shares differs from the payment property's fair market value"}
               throw scope
             let some tax := e.postAwardTaxHoldings |
               throw (review .missing "awardPriceTaxOwnership" "§83(b), §351(a), Reg. §1.83-1(a)"
@@ -5544,9 +5583,34 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             if hasControl && e.diversifiesInterests != some false && e.portfolioBeforePayment.isNone then
               throw (review .missing "awardPriceClosingPortfolio" "§351(e), Reg. §1.351-1(c)"
                 "establish the operating and other assets present immediately before payment for these shares")
-            let classification := if linked.isSome then some hasControl else
-              e.portfolioBeforePayment.elim (some hasControl) (e.controlAndPortfolio t.recipient a.totalPrice)
-            let some qualifies := classification | throw scope
+            let instants := e.portfolioBeforePayment.bind (e.portfolioInstants a.totalPrice)
+            let actualDelivery := e.actualShareholderDelivery.isSome
+            let determinedCompany := if actualDelivery then do
+              let p ← e.portfolioBeforePayment
+              let retained ← e.classifiedRetainedInvestments p
+              return decide (5*retained > 4*(p.operatingAssetsValue + p.otherAssetsValue))
+            else instants.bind fun (later,intermediate) =>
+              if later == intermediate then some later else none
+            let agreed := determinedCompany.bind fun company =>
+              if !company then some true
+              else if e.diversifiesInterests == some true then some false else none
+            let classification := if linked.isSome || !hasControl then some hasControl
+              else if e.diversifiesInterests == some false then some true
+              else agreed.orElse fun _ =>
+                e.portfolioBeforePayment.elim (some hasControl) (e.controlAndPortfolio t.recipient
+                  (if actualDelivery then 0 else a.totalPrice))
+            let some qualifies := classification | do
+              -- The deemed intermediate ownership and redistribution can
+              -- change the asset result in either direction. Determine only
+              -- the outcomes common to both instants unless actual records
+              -- establish a later event under the existing closing terms.
+              if !actualDelivery && e.diversifiesInterests == some true &&
+                  instants.any (fun (later,intermediate) => later != intermediate) then
+                throw {scope with
+                  authority := "§351(e), Reg. §§1.351-1(c)(2), 1.83-6(d)(1)"
+                  message := "determine whether the investment-company asset test includes the known payment during deemed intermediate ownership or uses the portfolio after deemed redistribution"}
+              throw (review .missing "awardPricePortfolioComposition" "§351(e), Reg. §1.351-1(c)"
+                "identify investment assets and diversification at the independent award closing, including actual planned delivery to the shareholder where applicable")
             if a.priceProperties.any (fun p => p.separateTaxableDisposition.any (· == qualifies)) then throw invalid
             if qualifies && awardPriceNetLoss a.priceProperties > 0 && e.reduceStock.isNone then
               throw awardPriceBasisElection
@@ -5554,9 +5618,12 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
           match determination with
           | .error issue =>
             if issue.kind == .invalid then throw issue
+            let compensation := if a.validElection || e.postAwardTaxHoldings.isSome then
+              some (⟨closingDate t,if a.validElection then value-a.totalPrice else 0⟩ : KnownAwardPriceCompensation)
+              else none
             if !sequentialAwards then
-              return .pendingIndependentAward index t.payer t.recipient parcel.asset issue first
-            pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset issue]
+              return .pendingIndependentAward index t.payer t.recipient parcel.asset issue compensation first
+            pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset issue compensation]
             uncharacterizedAwardBasis := true
             serviceResult := postService facts none true
           | .ok qualifies =>
@@ -5588,7 +5655,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
           if let .error issue := serviceResult then
             if let some parcel := a.priceProperties.find? (fun p =>
                 p.marketValue != p.employeeBasis && p.separateTaxableDisposition != some true) then
-              pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset issue]
+              pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset issue none]
               -- Continue with only route-independent ownership and payer
               -- allocation; the employee basis is not safe to propagate.
               uncharacterizedAwardBasis := true
@@ -10825,9 +10892,9 @@ private def projectForeignCompanion (owner : Nat) (foundersIndependent : Bool)
     if !foundersIndependent then throw foreignInteraction
     pure (.pendingFounderFormation (qualified.filter (·.owner != owner))
       (taxable.filter (·.owner != owner)) transfers)
-  | .pendingIndependentAward index payer employee parcel issue original =>
+  | .pendingIndependentAward index payer employee parcel issue compensation original =>
     if !foundersIndependent || payer == owner || employee == owner then throw foreignInteraction
-    pure (.pendingIndependentAward index payer employee parcel issue
+    pure (.pendingIndependentAward index payer employee parcel issue compensation
       (← projectForeignCompanion owner foundersIndependent original))
   | .pendingNoteSources formation payments =>
     if !foundersIndependent then throw foreignInteraction

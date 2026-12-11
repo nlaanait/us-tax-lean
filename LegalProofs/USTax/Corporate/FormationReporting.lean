@@ -326,7 +326,7 @@ private def founderIssuanceResult : FormationResult → FormationResult
   | .qualifiedPending qs _ => .qualified qs
   | .pendingFounderFormation qs ts _ => .mixed qs ts
   | .pendingDebtAllocation before .. | .pendingNoteSources before _ => founderIssuanceResult before
-  | .pendingIndependentAward _ _ _ _ _ before | .pendingFounderGift _ _ before | .pendingFounderGiftPools _ _ before |
+  | .pendingIndependentAward _ _ _ _ _ _ before | .pendingFounderGift _ _ before | .pendingFounderGiftPools _ _ before |
     .awardAndPropertyIssue _ _ _ before _ =>
     founderIssuanceResult before
   | result => result
@@ -1300,7 +1300,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
   | .successiveIssue _ _ first _ => awardFilings x f first
   | .separateContractClosings .. => {}
   | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original => awardFilings x f original
-  | .pendingIndependentAward index _ owner _ issue original =>
+  | .pendingIndependentAward index _ owner _ issue _ original =>
     -- §1.362-4(g)(1) classifies the parcel before the basis election. The
     -- evaluator reaches this review only after resolving §351 qualification.
     let price := if issue.code == awardPriceBasisElection.code then
@@ -1666,7 +1666,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       return {toStatementSet351 := emptyStatements, actualReview := some issue}
     let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
     return ← formationFilingCore remaining other facts denominator snapshotToAssessmentScale
-  | .pendingIndependentAward _ _ _ _ _ original | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original =>
+  | .pendingIndependentAward _ _ _ _ _ _ original | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original =>
     formationFilingCore x original f denominator snapshotToAssessmentScale
   | .awardAndPropertyIssue _ _ _ original _ =>
     formationFilingCore {x with awardPropertySubscription := none} original f denominator snapshotToAssessmentScale

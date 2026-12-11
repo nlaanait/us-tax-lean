@@ -797,8 +797,59 @@ def check_father_and_son(executable: Path) -> None:
             portfolio["operatingAssetsValue"] = operating
             result = candidate_result()
             if not outsider and operating == 249:
-                assert result["awardReview"]["code"] == "awardPriceCompanionScope", result
+                assert (result["awardReview"]["kind"],result["awardReview"]["code"]) == (
+                    "missing","awardPricePortfolioComposition"),result
                 assert result["originalFormation"] == multi_missing["originalFormation"], result
+                assert result["knownCompensation"] == dict(closing=candidate["date"],
+                    employeeCompensation=5000*result["amountDenominator"]),result
+                exchange_facts.update(diversifiesInterests=True,investmentValueInPaidProperty=1000)
+                timing = candidate_result()
+                assert timing["awardReview"]["code"] == "awardPriceCompanionScope",timing
+                assert "deemed intermediate ownership" in timing["awardReview"]["reason"],timing
+                assert timing["knownCompensation"] == result["knownCompensation"],timing
+                exchange_facts["investmentValueInPaidProperty"] = 0
+                _, _, _, agree_below = paid_rows(candidate_result())
+                assert agree_below["priceSection351"] is True,agree_below
+                portfolio.update(operatingAssetsValue=19,otherAssetsValue=81)
+                exchange_facts["retainedInvestmentAssetsTotal"] = 81
+                reverse_timing = candidate_result()
+                assert reverse_timing["awardReview"]["code"] == "awardPriceCompanionScope",reverse_timing
+                assert "deemed intermediate ownership" in reverse_timing["awardReview"]["reason"],reverse_timing
+                exchange_facts["actualShareholderDelivery"] = dict(
+                    parcels=[17,23,24],closingReference="Existing agreement and actual shareholder delivery")
+                later_company = candidate_result()
+                _, _, _, paid_later = paid_rows(later_company)
+                assert paid_later["priceSection351"] is False,paid_later
+                assert sum(c["employeeRecognizedGain"] for c in paid_later["priceProperties"]) == (
+                    300*later_company["amountDenominator"]),paid_later
+                assert not any(c["issuerDistributionGain"] for c in paid_later["priceProperties"]),paid_later
+                exchange_facts.pop("actualShareholderDelivery")
+                exchange_facts["investmentValueInPaidProperty"] = 1000
+                _, _, _, agree_above = paid_rows(candidate_result())
+                assert agree_above["priceSection351"] is False,agree_above
+                exchange_facts.pop("retainedInvestmentAssetsTotal")
+                portfolio.update(operatingAssetsValue=249,otherAssetsValue=0)
+                actual = dict(parcels=[24,17,23],closingReference="Closing receipt for direct delivery to shareholder")
+                exchange_facts["actualShareholderDelivery"] = actual
+                settled = candidate_result()
+                _, _, service, row = paid_rows(settled)
+                assert row["priceSection351"] is True,settled
+                assert service["compensationIncome"] == 5000*settled["amountDenominator"],service
+                assert service["providerStockBasis"] == 6400*settled["amountDenominator"],service
+                assert sum(c["issuerDistributionGain"] for c in row["priceProperties"]) == (
+                    300*settled["amountDenominator"]),row
+                assert not any(c["employeeRecognizedGain"] for c in row["priceProperties"]),row
+                documented_award["amountPaidToPayingFounder"] = 1
+                mixed_price = candidate_result()
+                assert mixed_price["code"] == "awardPriceShareEvidence",mixed_price
+                documented_award["amountPaidToPayingFounder"] = 0
+                exchange_facts["investmentValueInPaidProperty"] = 1001
+                assert candidate_result()["code"] == "awardPriceShareEvidence"
+                exchange_facts["investmentValueInPaidProperty"] = 1000
+                exchange_facts["actualShareholderDelivery"] = dict(actual,parcels=[17,23,99])
+                assert candidate_result()["code"] == "awardPriceShareEvidence"
+                for field in ("actualShareholderDelivery","investmentValueInPaidProperty","diversifiesInterests"):
+                    exchange_facts.pop(field)
             else:
                 assert paid_rows(result)[3]["priceSection351"] is (not outsider)
         portfolio["operatingAssetsValue"] = 10000
@@ -953,7 +1004,30 @@ def check_father_and_son(executable: Path) -> None:
         documented_award["priceExchange"]["postAwardTaxHoldings"] = [
             dict(h, shares=h["shares"] - 60) if h["owner"] == 1 else h
             for h in candidate["holdings"]]
-        assert candidate_result()["awardReview"]["code"] == "awardPriceCompanionScope"
+        unelected_known = candidate_result()
+        assert unelected_known["knownCompensation"] == dict(closing=candidate["date"],
+            employeeCompensation=0),unelected_known
+        if outsider:
+            assert (unelected_known["awardReview"]["kind"],unelected_known["awardReview"]["code"]) == (
+                "missing","awardPriceRestrictedFMV"),unelected_known
+            recorded = documented_award["priceExchange"]
+            recorded["paidRestrictedSharesFairValue"] = 1000
+            missing_asset_kind = candidate_result()
+            assert missing_asset_kind["awardReview"]["code"] == "awardPricePropertyKind",missing_asset_kind
+            recorded["issuerStockInPaidProperty"] = False
+            settled_unelected = candidate_result()
+            _, _, service, price_row = paid_rows(settled_unelected)
+            units = settled_unelected["amountDenominator"]
+            assert service["compensationIncome"] == 0,service
+            assert price_row["employee"]["employeeOwnsAtClosing"] is False,price_row
+            assert price_row["priceSection351"] is False,price_row
+            assert price_row["priceProperties"][0]["employeeRecognizedGain"] == 700*units,price_row
+            assert price_row["priceProperties"][0]["issuerReceiptBasis"] == 1000*units,price_row
+            recorded.pop("paidRestrictedSharesFairValue")
+            recorded.pop("issuerStockInPaidProperty")
+        else:
+            assert unelected_known["awardReview"]["code"] == "awardPriceCompanionScope",unelected_known
+            assert "§368(c) control" in unelected_known["awardReview"]["reason"],unelected_known
         documented_award["priceExchange"]["postAwardTaxHoldings"] = None
         no_election = candidate_result()
         assert no_election["status"]=="pendingIndependentAward", no_election
@@ -1169,8 +1243,10 @@ def check_father_and_son(executable: Path) -> None:
             assert row["priceProperties"][0]["employeeRecognizedGain"] == 700 * high_concentration["amountDenominator"]
             assert [r["lots"] for r in (f,s)] == [r["lots"] for r in (father,son)]
         else:
-            assert high_concentration["awardReview"]["code"]=="awardPriceCompanionScope", high_concentration
+            assert high_concentration["awardReview"]["code"] == "awardPricePortfolioComposition",high_concentration
             assert high_concentration["originalFormation"]==no_election["originalFormation"], high_concentration
+            assert high_concentration["knownCompensation"] == dict(closing=candidate["date"],
+                employeeCompensation=5000*high_concentration["amountDenominator"]),high_concentration
             # The retained portfolio crosses 80% even if the payment counts
             # entirely as a noninvestment asset at closing.
             price = documented_award["priceExchange"]

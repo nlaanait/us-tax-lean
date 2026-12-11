@@ -407,7 +407,7 @@ def undocumentedFounderPrice (route : Option Bool) : Exchange :=
         priceProperties := [⟨17,1000,300,route,none,none,none⟩]}}}}
 
 def undocumentedPriceReview (route : Option Bool) : Option (Nat × String) := do
-  let .pendingIndependentAward _ _ _ asset why _ ← (assessFormation (undocumentedFounderPrice route)).toOption | none
+  let .pendingIndependentAward _ _ _ asset why _ _ ← (assessFormation (undocumentedFounderPrice route)).toOption | none
   return (asset,why.code)
 
 theorem founderPrice_evidence_required :
@@ -457,7 +457,7 @@ private def founderPriceWithoutPortfolio (outsider : Bool) : Exchange :=
         priceExchange := a.priceExchange.map fun e => {e with portfolioBeforePayment := none}}}}}
 
 #guard (match assessFormation (founderPriceWithoutPortfolio false) with
-  | .ok (.pendingIndependentAward _ _ _ 17 issue _) => issue.code == "awardPriceClosingPortfolio"
+  | .ok (.pendingIndependentAward _ _ _ 17 issue _ _) => issue.code == "awardPriceClosingPortfolio"
   | _ => false)
 #guard (match postings (founderPriceWithoutPortfolio true) with
   | some (father :: _) => father.founderServices.any (fun s => s.restrictedAward.any (·.priceSection351 == some false))
@@ -493,8 +493,8 @@ private def pendingFounderPrices (firstAsset secondAsset : Nat) : Exchange :=
 
 private def pendingFounderPriceOrder (a b : Nat) : Bool :=
   match assessFormation (pendingFounderPrices a b) with
-  | .ok (.pendingIndependentAward 0 0 1 first firstIssue
-      (.pendingIndependentAward 1 0 1 second secondIssue (.qualified [_, _]))) =>
+  | .ok (.pendingIndependentAward 0 0 1 first firstIssue _
+      (.pendingIndependentAward 1 0 1 second secondIssue _ (.qualified [_, _]))) =>
     first == a && second == b && firstIssue == awardPriceExchangeEvidence && secondIssue == awardPriceExchangeEvidence
   | _ => false
 
