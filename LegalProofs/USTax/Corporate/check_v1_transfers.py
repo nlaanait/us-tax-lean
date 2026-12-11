@@ -735,9 +735,67 @@ def check_v1_transfers(executable: Path):
         dict(lots=[1,3],allotments=[])})])
     invalid = run([a25,empty_right],settled_register,bindingOldShareSale=approval,**binding)
     assert (invalid["kind"],invalid["code"]) == ("invalid","zeroValueStockTrace"), invalid
-    unsupported = run([a25,b20],settled_register,bindingOldShareSale=approval,
-                      reorganizationPlan=True,**binding)
-    assert (unsupported["kind"],unsupported["code"]) == ("gap","bindingOldShareSaleInteraction"), unsupported
+    no_plan = run([a25,b20],settled_register,bindingOldShareSale=approval,
+                  reorganizationPlan=True,**binding)
+    assert no_plan["status"] == "stockPurchaseWithFormation", no_plan
+    assert no_plan["formation"]["code"] == "bindingReorganizationIssue", no_plan
+    assert no_plan["stockPurchase"]["cashPaidToSeller"] == 12, no_plan
+    filing_facts = dict(acquirer=dict(name="Issuer", ownReturn=80),
+        transferors=[dict(owner=i, taxpayer=dict(name=f"Owner {i}", ownReturn=i+80)) for i in (0,1)],
+        classes=[dict(stockClass=0, valuePerShare=4, venue="neither")],
+        rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    filing = run([a25,b20],settled_register,bindingOldShareSale=approval,
+                 reorganizationPlan=True,reporting=filing_facts,**binding)["reporting"]
+    assert filing["actualReview"]["code"] == "bindingReorganizationIssue", filing
+    assert filing["transferorStatements"] == [] and filing["corporationStatement"] is None, filing
+    deemed = dict(issued=[], classes=[], valueDenominator=1, rulings=[],
+                  completeAttachmentsOn=[], grandfatheredAgreement=False)
+    orphan_filing = run([a25,b20],settled_register,bindingOldShareSale=approval,
+        reorganizationPlan=True,reporting=dict(filing_facts,deemed304=deemed),**binding)
+    assert orphan_filing["reporting"]["code"] == "unexpectedDeemedReport", orphan_filing
+    for basis, loss_allowed, realized, recognized in ((8, None, 3, 3), (20, None, -9, None),
+                                                        (20, False, -9, 0), (20, True, -9, -9)):
+        tax = dict(separateTaxableSale=True, soldBlockBasis=basis, sellerCosts=1, buyerCosts=2, capitalLossAllowed=loss_allowed)
+        sale = dict(approval, taxFacts=tax)
+        result = run([a25,b20], settled_register, bindingOldShareSale=sale,
+                     reorganizationPlan=True, **binding)
+        assert result["formation"] == no_plan["formation"], result
+        stock_sale = result["stockPurchase"]
+        assert (stock_sale["sellerAdjustedBasis"], stock_sale["sellerNetProceeds"], stock_sale["sellerRealized"],
+                stock_sale["sellerRecognized"], stock_sale["buyerBasis"]) == (basis,11,realized,recognized,14), stock_sale
+        assert ("saleReview" in stock_sale) == (recognized is None), stock_sale
+    unresolved_treatment = run([a25,b20],settled_register,bindingOldShareSale=dict(
+        approval,taxFacts=dict(soldBlockBasis=8,sellerCosts=1,buyerCosts=2)),
+        reorganizationPlan=True,**binding)["stockPurchase"]
+    assert unresolved_treatment["sellerNetProceeds"] == 11 and unresolved_treatment["sellerAdjustedBasis"] == 8
+    assert unresolved_treatment["sellerRecognized"] is None and unresolved_treatment["buyerBasis"] is None
+    for taxable in (True, False):
+        facts = dict(separateTaxableSale=taxable, soldBlockBasis=8, sellerCosts=1, buyerCosts=2)
+        evidence = dict(approval,taxFacts=facts)
+        untraced = run([a25,b20],settled_register,bindingOldShareSale=evidence,
+                       reorganizationPlan=True,reporting=filing_facts,**binding)
+        quoted = untraced["stockPurchase"]
+        assert [quoted[k] for k in ("cashPaidToSeller","sellerCosts","buyerCosts","sellerAdjustedBasis",
+                                     "sellerNetProceeds")] == [12,1,2,8,11], quoted
+        assert quoted["sellerRecognized"] == (3 if taxable else None), quoted
+        assert quoted["buyerBasis"] == (14 if taxable else None), quoted
+        if not taxable:
+            assert quoted["saleReview"]["code"] == "bindingOldShareAlternativeTreatment", quoted
+        assert untraced["reporting"] == filing, untraced
+        resolved = run([a25,b20],settled_register,bindingOldShareSale=evidence,reporting=filing_facts,**binding)
+        ordinary = run([a25,b20],settled_register,bindingOldShareSale=approval,reporting=filing_facts,**binding)
+        posted = resolved.pop("bindingOldShareDisposition")
+        money_fields = {"cashPaidToSeller", "sellerCosts", "buyerCosts", "sellerAdjustedBasis",
+                        "sellerNetProceeds", "sellerRealized", "sellerRecognized", "buyerBasis"}
+        def normalized(row, units):
+            return {key: Fraction(value,units) if key in money_fields and value is not None else value
+                    for key,value in row.items()}
+        assert normalized(posted,resolved["amountDenominator"]) == normalized(
+            quoted,untraced["amountDenominator"]), (posted,quoted)
+        assert resolved == ordinary, resolved
+    wrong_old = run([a25,b20],settled_register,bindingOldShareSale=dict(approval,shares=5),
+                    reorganizationPlan=True,**binding)
+    assert (wrong_old["kind"],wrong_old["code"]) == ("invalid","bindingOldShareOpeningBlock"), wrong_old
     separate_price = run([a25,b20],settled_register,audit=True,
                          bindingOldShareSale=dict(approval,cashPaidToSeller=13,closingReference=None),**binding)
     units = separate_price["amountDenominator"]

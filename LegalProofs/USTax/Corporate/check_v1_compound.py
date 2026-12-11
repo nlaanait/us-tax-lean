@@ -1452,10 +1452,35 @@ def check_v1_compound(executable: Path) -> None:
                 amounts(answer["companion"],0 if control==80 else 60,amount_denominator=scale)
                 if mode:
                     assert answer["bindingOldShareSale"]["cashPaidToSeller"]==13*sold*scale,answer
+                with_tax = tied(dict(documented,bindingOldShareSale=dict(sale,taxFacts=dict(
+                    separateTaxableSale=True,soldBlockBasis=5*sold,sellerCosts=1,buyerCosts=2))))
+                disposition = with_tax.pop("bindingOldShareDisposition")
+                assert disposition["sellerRecognized"] == (8*sold-1)*scale, disposition
+                assert disposition["buyerBasis"] == (13*sold+2)*scale, disposition
+                assert with_tax == answer, with_tax
+                if route == "A" and control == 80 and not mode:
+                    filing = dict(acquirer=dict(name="Issuer",ownReturn=90),
+                        transferors=[dict(owner=i,taxpayer=dict(name=str(i),ownReturn=i+90)) for i in (0,1)],
+                        classes=[dict(stockClass=0,valuePerShare=per_share,venue="neither")],
+                        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+                    baseline_filing = tied(dict(documented,reporting=filing))["reporting"]
+                    alternate = dict(separateTaxableSale=False,soldBlockBasis=5*sold,sellerCosts=1,buyerCosts=2)
+                    with_alternate = tied(dict(documented,reporting=filing,
+                        bindingOldShareSale=dict(sale,taxFacts=alternate)))
+                    disposition = with_alternate["bindingOldShareDisposition"]
+                    assert disposition["sellerRecognized"] is None and disposition["buyerBasis"] is None, disposition
+                    assert disposition["saleReview"]["code"] == "bindingOldShareAlternativeTreatment", disposition
+                    assert with_alternate["reporting"] == baseline_filing, with_alternate
                 wrong = tied(dict(documented,bindingOldShareSale=dict(sale,shares=sold+1)))
                 assert (wrong["kind"],wrong["code"])==("invalid","bindingOldShareSaleLedger"),wrong
                 overlap = tied(dict(documented,assetPlan=None,bindingOldShareSale=dict(sale,buyer=2)))
-                assert overlap["code"]=="bindingOldShareSaleInteraction",overlap
+                assert overlap["status"] == "stockPurchaseWithFormation", overlap
+                assert overlap["formation"]["code"] == "bindingReorganizationIssue", overlap
+                old_sale = overlap["stockPurchase"]
+                assert old_sale["status"] == "bindingOldShareDisposition", old_sale
+                assert old_sale["cashPaidToSeller"] == 13*sold and old_sale["shares"] == sold, old_sale
+                assert old_sale["sellerAdjustedBasis"] is None and old_sale["buyerBasis"] is None, old_sale
+                assert old_sale["saleReview"]["code"] == "bindingOldShareTaxFacts", old_sale
                 same_buyer = dict(documented,bindingOldShareSale=dict(sale,buyer=2))
                 misplaced = tied(same_buyer)
                 assert (misplaced["kind"],misplaced["code"]) == ("invalid","bindingOldShareSaleLedger"),misplaced

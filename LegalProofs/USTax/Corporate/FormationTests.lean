@@ -199,6 +199,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.cashDebtInstrumentPurchase ..) => "cashDebtInstrumentPurchase"
   | .ok (.cashNoncorporateInterestPurchase ..) => "cashNoncorporateInterestPurchase"
   | .ok (.mixed _ _) => "mixed"
+  | .ok (.bindingOldShareDisposition ..) => "bindingOldShareDisposition"
   | .ok (.stockPurchaseWithFormation ..) => "combined"
   | .ok (.principalUnderwriting ..) => "principal"
   | .ok (.courtPlan ..) | .ok (.courtAttributeReductions ..) => "courtPlan"

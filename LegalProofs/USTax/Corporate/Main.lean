@@ -98,7 +98,7 @@ deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, Condu
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
 deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
-  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
+  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
 deriving instance FromJson, ToJson for SuccessiveIssue, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
@@ -148,6 +148,7 @@ deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting
 deriving instance ToJson for StocklessReferralOwner
 deriving instance ToJson for StocklessOperatingTransfer
 
+deriving instance ToJson for BindingOldShareDisposition
 deriving instance ToJson for PendingOutboundBasis, DomesticExcessLot
 deriving instance ToJson for CourtJointBasis, CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
 deriving instance ToJson for SaleClosingFiling, RedemptionFilingView, RedemptionFilingAlternatives, AwardPriceClosingFiling, Filing351
@@ -371,6 +372,11 @@ private def exampleInput : Exchange := {
 }
 
 
+
+private def bindingDispositionJson (sale : BindingOldShareDisposition)
+    (saleReview : Option FormationReview) : Json :=
+  let posting := (toJson sale).setObjVal! "status" (toJson "bindingOldShareDisposition")
+  saleReview.elim posting (fun issue => posting.setObjVal! "saleReview" (reviewJson issue))
 
 private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   match result with
@@ -623,6 +629,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       let j := j.setObjVal! "portfolioReview" (toJson (portfolioReview.map reviewJson))
       let j := j.setObjVal! "ifInterestIncluded" (formationJson x companion)
       j.setObjVal! "ifInterestExcluded" (formationJson x other)
+  | .bindingOldShareDisposition sale saleReview => bindingDispositionJson sale saleReview
   | .stockPurchaseWithFormation purchase formation =>
     Json.mkObj [("status","stockPurchaseWithFormation"),("stockPurchase",formationJson x purchase),
                 ("formation",formationJson x formation)]
@@ -705,6 +712,13 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
           ("cashPaidToSeller",toJson (sale.cashPaidToSeller * exact.denominator)),
           ("agreementDate",toJson x.agreementDate), ("settledOn",toJson sale.settledOn),
           ("closingReference",toJson sale.closingReference)])
+      | _, _ => j
+    let j := match x.bindingOldShareSale,exact.result with
+      | _, .stockPurchaseWithFormation (.bindingOldShareDisposition ..) _ => j
+      | some evidence, _ =>
+        if evidence.taxFacts.isNone then j else
+          let (sale,why) := (evidence.scaleAmounts exact.denominator).disposition
+          j.setObjVal! "bindingOldShareDisposition" (bindingDispositionJson sale why)
       | _, _ => j
     let j := if exact.zeroValueHistory.isEmpty then j else
       j.setObjVal! "zeroValueHistory" (toJson (exact.zeroValueHistory.map fun (event : Nat × ZeroValueFact) =>

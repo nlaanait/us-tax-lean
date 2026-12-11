@@ -906,6 +906,9 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
   match result with
   | .stockSaleSeries rows => seriesFiling x physical rows none f denominator
   | .stockPurchaseWithFormation (.stockSaleSeries rows) companion => seriesFiling x physical rows (some companion) f denominator
+  | .stockPurchaseWithFormation (.bindingOldShareDisposition ..) (.undeterminedLeg planReview) =>
+    if f.deemed304.isSome || f.saleClosings304.isSome then throw unexpectedIssue
+    return {toStatementSet351 := emptyStatements, actualReview := some planReview}
   | .stockPurchaseWithFormation purchase companion => purchaseFiling x purchase (some companion) f denominator
   | .relatedRedemption _ => purchaseFiling x result none f denominator
   | .courtPlan .. =>
@@ -1183,7 +1186,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
     let b := match r with | none => {} | some high => awardFilings x f high
     AwardFilings.combine (awardFilings x f distributor) (AwardFilings.agree a b)
   | .relatedRedemption _ | .undeterminedLeg _ | .pendingJointRedemption _ _ _
-  | .pendingJointNotePrice _ _ | .otherTreatment _ => {}
+  | .pendingJointNotePrice _ _ | .bindingOldShareDisposition .. | .otherTreatment _ => {}
 termination_by result => sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
 

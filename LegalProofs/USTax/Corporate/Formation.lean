@@ -1198,6 +1198,33 @@ structure AwardPropertySubscription where
   existingPoolDiversifies : Option Bool := none
   deriving Repr, BEq
 
+/-- Facts for the identified stock sold, apart from merger consideration. -/
+structure BindingOldShareTaxFacts where
+  /-- The buyer is neither the issuer nor an acquiring corporation to which
+  §304 applies, and the cash sale is taxable independently of the plan. -/
+  separateTaxableSale : Option Bool := none
+  soldBlockBasis : Option Nat := none
+  sellerCosts : Option Nat := none
+  buyerCosts : Option Nat := none
+  capitalLossAllowed : Option Bool := none
+  deriving Repr
+
+structure BindingOldShareDisposition where
+  seller : Nat
+  buyer : Nat
+  stockClass : Nat
+  shares : Nat
+  settledOn : Nat
+  cashPaidToSeller : Nat
+  sellerAdjustedBasis : Option Nat
+  sellerCosts : Option Nat
+  buyerCosts : Option Nat
+  sellerNetProceeds : Option Int
+  sellerRealized : Option Int
+  sellerRecognized : Option Int
+  buyerBasis : Option Nat
+  deriving Repr, BEq
+
 /-- Closing evidence for a separately paid, binding sale of identified
 preexisting shares. The pre-issue register precedes both the issuance and sale. -/
 structure BindingOldShareSale where
@@ -1209,6 +1236,7 @@ structure BindingOldShareSale where
   settledOn : Nat
   closingReference : Option String := none
   preIssueHoldings : List Holding
+  taxFacts : Option BindingOldShareTaxFacts := none
   deriving Repr
 
 /-- The negotiated price can differ from independently established issue FMV.
@@ -1964,6 +1992,7 @@ inductive FormationResult where
   | contingentRightValueRange (owner lot lower upper : Nat)
       (atLower atUpper : FormationResult)
   | relatedRedemption (posting : RelatedPosting)
+  | bindingOldShareDisposition (sale : BindingOldShareDisposition) (saleReview : Option FormationReview)
   | stockPurchaseWithFormation (purchase formation : FormationResult)
   | cashDebtInstrumentPurchase (seller lot obligor : Nat) (sale : Option CashDebtPurchasePosting)
       (purchaseReview portfolioReview : Option FormationReview) (companion : FormationResult)
@@ -9914,11 +9943,64 @@ private def assessFormationAtKnownValues (x : Exchange) : Except FormationReview
   if let some f := x.foreignAssetTransfer then return ← assessSeparateForeignAsset x f
   assessHistoricalSurrender x
 
+/-- The separately paid closing is an economic sale posting at this stage
+only when its taxpayer-specific tax character has been established. Net cash
+and the documented basis and expenses survive any other characterization. -/
+def BindingOldShareSale.disposition (s : BindingOldShareSale) :
+    BindingOldShareDisposition × Option FormationReview := Id.run do
+  let basis := s.taxFacts.bind (·.soldBlockBasis)
+  let sellerCosts := s.taxFacts.bind (·.sellerCosts)
+  let buyerCosts := s.taxFacts.bind (·.buyerCosts)
+  let net := sellerCosts.map (fun n => (s.cashPaidToSeller : Int)-n)
+  let treatment := s.taxFacts.bind (·.separateTaxableSale)
+  let ordinary := treatment == some true
+  let realized := if ordinary then (do return (← net) - (← basis)) else none
+  let recognized := realized.bind fun n => if n ≥ 0 then some n else
+    (s.taxFacts.bind (·.capitalLossAllowed)).map fun allowed => if allowed then n else 0
+  let cost := if ordinary then buyerCosts.map (s.cashPaidToSeller+·) else none
+  let saleIssue := if treatment == some false then some
+    (review .missing "bindingOldShareAlternativeTreatment" "§§301, 302, 304, 1001, 1012"
+      "identify the purchaser's capacity and the governing redemption, related purchase or nonrecognition provision for the established nonordinary sale")
+    else if recognized.isSome && cost.isSome then none else some
+    (review .missing "bindingOldShareTaxFacts" "§1001, §1012"
+      "establish independent taxable sale treatment, the identified sold-block basis, closing costs and any required loss finding")
+  return (⟨s.seller,s.buyer,s.stockClass,s.shares,s.settledOn,s.cashPaidToSeller,basis,sellerCosts,
+    buyerCosts,net,realized,recognized,cost⟩,saleIssue)
+
+/-- Without the reorganization's original issue and distribution register,
+only the separately settled cash purchase can be assessed. Its opening
+source block can be checked without treating the final holdings as an issue register. -/
+private def bindingPurchaseBeforeUntracedPlan (x : Exchange) (s : BindingOldShareSale) :
+    Except FormationReview FormationResult := do
+  validateExchangeContext x
+  let _ ← checkedFormationHoldings x
+  let invalid := review .invalid "bindingOldShareOpeningBlock" "§1001, §1012"
+    "reconcile the direct old-share sale date, payment, buyer, seller and opening source block without using the untraced plan's final ownership"
+  if x.integration != .bindingSale || s.seller == s.buyer || s.shares == 0 ||
+      s.cashPaidToSeller == 0 || s.settledOn != x.date ||
+      !x.parties.any (fun p => p.id == s.seller) || x.parties.any (fun p => p.id == s.buyer) ||
+      !(s.preIssueHoldings.map bindingHoldingKey).Nodup ||
+      s.preIssueHoldings.any (fun h => h.shares == 0 || s.preIssueHoldings.any (fun other =>
+        h.stockClass == other.stockClass && h.votesPerShare != other.votesPerShare)) ||
+      !s.preIssueHoldings.any (fun h => h.owner == s.seller && h.stockClass == s.stockClass && s.shares ≤ h.shares) then
+    throw invalid
+  let (sale,saleIssue) := s.disposition
+  let planIssue := review .missing "bindingReorganizationIssue" "§351(a),(c), §368"
+    "identify the reorganization form and separately trace its original share issue and surviving or distributed blocks before testing control"
+  return .stockPurchaseWithFormation (.bindingOldShareDisposition sale saleIssue) (.undeterminedLeg planIssue)
+
 def assessFormation (x : Exchange) : Except FormationReview FormationResult := do
   if let some s := x.bindingOldShareSale then
     if x.bindingNewShareSale.isSome then
       throw (review .invalid "multipleBindingShareSales" "§351(a), §368(c)"
         "submit one separately documented old or new block for this binding sale")
+    if x.reorganizationPlan && x.assetPlan.isNone && x.forwardTriangularMerger.isNone &&
+        x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
+        x.ordinary355ControlTable.isNone && x.distributor355.isNone &&
+        !x.bankruptcyStockForDebt && x.courtPayments.isNone && x.courtG.isNone &&
+        !x.foreignParty && x.international.isNone && x.foreignAssetTransfer.isNone &&
+        x.relatedAcquisition.isNone && x.stockSaleSeries.isNone then
+      return ← bindingPurchaseBeforeUntracedPlan x s
     if let some dists := x.assetPlan.bind (mergerBindingRegister x s) then
       let table ← controlTable {x with distributions := dists}
       validateBindingShareSale {x with holdings := table, reorganizationPlan := false, assetPlan := none} s

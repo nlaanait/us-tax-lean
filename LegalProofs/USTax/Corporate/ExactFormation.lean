@@ -87,6 +87,14 @@ private def scaleAcquisition (k : Nat) (a : RelatedAcquisition) : RelatedAcquisi
           issuingAvailableEP := a.issuingAvailableEP.map (k*·)
           bankFormation := a.bankFormation.map fun b => {b with securities := k*b.securities}}
 
+def BindingOldShareSale.scaleAmounts (sale : BindingOldShareSale) (k : Nat) : BindingOldShareSale :=
+  {sale with
+    cashPaidToSeller := k*sale.cashPaidToSeller
+    taxFacts := sale.taxFacts.map fun facts => {facts with
+      soldBlockBasis := facts.soldBlockBasis.map (k*·)
+      sellerCosts := facts.sellerCosts.map (k*·)
+      buyerCosts := facts.buyerCosts.map (k*·)}}
+
 def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
   let positions (ps : List Position) := ps.map fun p => {p with value := k*p.value}
   let values (as : List ValuedAsset) := as.map fun a => {a with value := k*a.value}
@@ -104,10 +112,9 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           priorShareSurrender := x.priorShareSurrender.map (·.scale k)
           cashDebtPurchase := x.cashDebtPurchase.map fun p =>
             {p with remainingMarketDiscount := p.remainingMarketDiscount.map (k*·)}
-          bindingOldShareSale := x.bindingOldShareSale.map fun sale =>
-            {sale with cashPaidToSeller := k*sale.cashPaidToSeller}
+          bindingOldShareSale := x.bindingOldShareSale.map (·.scaleAmounts k)
           bindingNewShareSale := x.bindingNewShareSale.map fun row =>
-            {row with sale := {row.sale with cashPaidToSeller := k*row.sale.cashPaidToSeller}
+            {row with sale := row.sale.scaleAmounts k
                       priceEvidence := match row.priceEvidence with
                         | .issueFairValue => .issueFairValue
                         | .separatePrices value propertyPrice salePrice =>
