@@ -794,6 +794,8 @@ structure ForeignRedemptionPosting where
   gainTreatedAsDividend1248 : Nat
   deferredUnderAgreement : Nat
   acquirerPoolExcluded : Option Bool
+  /-- Open authority for the selected 2025 transition interpretation. -/
+  independentAuthorityReview : FormationReview
   deriving Repr, BEq
 
 structure ParentBasisRange where

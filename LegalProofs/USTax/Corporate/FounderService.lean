@@ -715,10 +715,14 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
             (review .missing "awardPriceForfeitureRefund" "§§83, 358, 1001"
               "establish the cash price refunded for the paid shares, including an express zero refund")
           else
+            -- The paid shares have §358 basis from a qualifying exchange.
+            -- Once the actual refund and destination are known, federal
+            -- authority must settle the amount-paid forfeiture rule and
+            -- any issuer redemption separately from the service shares.
             let message := if a.forfeitedToPayingFounder == some true then
-              "determine whether the return of the paid shares uses the §83(b) amount-paid measure or ordinary realization against their §358 basis"
+              "determine whether the known return of the paid shares uses the §83(b) amount-paid measure or ordinary realization against their §358 basis"
               else
-                "determine whether the issuer reacquisition of the paid shares follows the §83(b) forfeiture measure or the applicable redemption rules"
+                "determine whether the known issuer reacquisition of the paid shares follows the §83(b) amount-paid forfeiture measure or §§302 and 301, and how §358 basis is recovered or retained"
             some {awardPriceCompanionScope with message}
           else none,
         employee := emp, inclusionDate := inclusion, providerTaxYearEnd := providerEnd,
@@ -744,6 +748,8 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
       -- Fink assigns surrendered basis to surviving shares. The deemed
       -- capital contribution under §1.83-6(d) can have no surviving payer
       -- shares, and a gift-source block can have two applicable bases.
+      -- The independent question also covers an eventual qualifying
+      -- exchange of the surviving stock with a dual-basis adjustment.
       some (review .gap "founderServiceCarryover" "Reg. §1.83-6(d), §§1015, 1016"
         (if retained.isEmpty then
           "determine recovery of the remaining contributed basis when the compensation transfer exhausts the payer's issuer stock"

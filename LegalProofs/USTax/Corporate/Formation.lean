@@ -347,8 +347,9 @@ structure MarketDiscountPosting where
   unincludedAccrued : Nat
   ordinaryInterestRecognized : Nat
   deferredToStock : Option Nat
-  /-- For a stock-only recapitalization, the statutory §1245 analogy in
-  §1276(d)(1)(B) is used with the substituted-stock rule in §1276(c)(2)(B). -/
+  /-- The recapitalization projection assumes that §1276(d)(1)(B)'s
+  §1245 analogy can work with the substituted-stock rule in §1276(c)(2)(B).
+  Independent authority for applying the analogy to the particular stock remains open. -/
   stockDeferralAuthority : Option String := none
   deriving Repr, BEq
 
@@ -2108,8 +2109,11 @@ private def Transferor.continuingCouponPayments (p : Transferor) :=
 private def Transferor.couponSecurities (p : Transferor) : List DatedIssuerSecurity :=
   p.datedSecurity.toList ++ (p.continuingCouponPayments.getD []).map (·.security)
 
+/-- The purchased-coupon assignment and proof that the principal remains
+outstanding identify the obligation being satisfied. They do not decide
+whether that obligation was separately evidenced by a security under §351(d)(2). -/
 private def purchasedArrearsIssue := review .gap "purchasedArrearsBasis" "§351(d)(2)–(3), Reg. §1.61-7(c)"
-  "characterize the purchased claim settled in shares while principal remains outstanding and determine the holder’s recovery and stock basis"
+  "determine whether the standalone purchased claim paid in shares while bond principal survives is indebtedness evidenced by a qualifying security under §351(d)(2), and how the holder recovers its basis and takes basis in the shares"
 
 private def issuerInterestInclusion := review .invalid "issuerInterestInclusion" "§351(d)(3), §61"
   "previously included interest exceeds the interest paid"
@@ -2274,7 +2278,8 @@ private def issuerDebtPosting (p : Transferor) (qualifies351 : Bool) : Except Fo
     let qualifies := posted.treatment == .section351
     let deferred := if recap || qualifies then accrued - current else 0
     let authority := if recap then
-      some "§1276(d)(1)(B), (c)(2)(B): statutory §1245(b)(3) analogy, implementing regulation unverified"
+      some ("conditional on independent authority for whether §1276(d)(1)(B)'s §1245(b)(3) " ++
+        "recapitalization analogy applies to unrecognized discount on substituted §354 stock under §1276(c)(2)(B)")
       else if qualifies && deferred > 0 then
         some "§1276(c)(2)(B), §7701(a)(45): ordinary income on later disposition of the exchanged-basis stock"
       else none
@@ -2303,7 +2308,12 @@ private def rightsValue (t : Transferor) := t.issuerPurchaseRights.elim 0 Issuer
 
 private def tangibleBoot (t : Transferor) := t.otherBoot - rightsValue t - t.purchaseNote.elim 0 PurchaseNote.principal - ((t.earnouts.getD []).map (·.valuedRightAmount)).sum
 
-private def qualifiedNoteIssue := review .gap "qualifiedInstallment" "§351(b), §453, §362" "establish the installment basis treatment for this combination of qualified stock, boot, expenses and liabilities"
+/-- The 1984 proposed method supplies one timing treatment. The actual note,
+expenses and liabilities do not resolve whether §362 basis tracks §453
+gain as payments are collected or how both parties must adjust their
+amounts if that proposed method does not govern. -/
+private def qualifiedNoteIssue := review .gap "qualifiedInstallment" "§351(b), §453, §362"
+  "determine when corporate §362 basis follows deferred §453 gain and how both parties schedule later basis and recognition if the 1984 proposed method does not control this stock, boot, expense and liability combination"
 
 private def foreignInteraction := review .gap "foreignExchange" "§367, §362(e)" "resolve the additional international regime, asset classification or interacting transaction legs"
 
@@ -2513,9 +2523,12 @@ private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option
   let aggregate := before358h - reduction
   if let [r] := entries then entries := [{r with stockBasis := aggregate}]
   let zeroClasses := if t.completeZeroShareTrace then t.zeroShareClasses else []
+  -- The relative-FMV formula has zero denominator when every class is
+  -- worthless. Keep the shared basis constraint while federal authority
+  -- for a particular positive class allocation remains open.
   let pendingClassBasis := if t.stockValue == 0 && zeroClasses.length > 1 && aggregate > 0 then
     some (review .gap "zeroValueClassBasis" "Reg. §1.358-2(b)(2)"
-      "the relative-FMV rule does not allocate the known positive aggregate basis among multiple zero-FMV classes")
+      "determine whether federal law supplies a particular positive class allocation when every class has zero FMV; the established aggregate and shared class bounds remain available")
     else none
   let classes ← if t.stockValue > 0 || zeroClasses.isEmpty then do
       let valued ← t.issuedClasses.mapM fun c => do
@@ -5901,7 +5914,15 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       let n ← notice
       let p ← deemed
       let r ← p.internationalLots.head?
-      return ⟨"Notice 2012-15 §4",r.additionalGain367a,min r.additionalGain367a n.earnings1248,r.contingentGraGain.getD 0,excluded⟩}
+      -- The 2025 §1.304-7(d), Example 2 assumes a Notice §4.01 GRA for
+      -- DT's deemed transfer through a foreign partnership. The 2016
+      -- withdrawal cites the Notice for the replacement of the earlier
+      -- proposed approach. The question here is its scope for a direct
+      -- shareholder and the claimed redemption coverage, not the example.
+      let issue := {foreignInteraction with
+        message := "§1.304-7(d), Example 2 assumes a compliant Notice 2012-15 GRA for its deemed partnership transfer; determine the Notice's scope for this direct shareholder's deemed issuance and any claimed redemption coverage"}
+      return ⟨"Notice 2012-15 §4",r.additionalGain367a,min r.additionalGain367a n.earnings1248,
+        r.contingentGraGain.getD 0,excluded,issue⟩}
   if let some note := jointNote then
     let tangiblePrice := fun id => a.jointNoteDistributedAssetLots.map (fun _ => distributedValue id)
     let price : JointTargetPrice304 := ⟨targetCash,note.principal,lot.value-priceProperty,tangiblePrice lot.id⟩
@@ -9043,9 +9064,12 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       (⟨r.contributor,r.acquirer,r.redemptionDate,d,
         r.issuerCashForPurchaseDuty.map fun _ => oldStockValue⟩ : DirectPurchaseObligationPosting)
     else none
+  -- The cash ledger identifies the payment. If the same noncash stock
+  -- passed through the issuer, Kuper and Wall leave its legal incidence
+  -- dependent on whether the issuer was a conduit or used its own property.
   let directReview := if duty.any (·.distributionAmount.isSome) && r.issuerCashForPurchaseDuty.isNone then
     some (review .gap "integratedRedemptionDuty" "§§1001, 301; Wall, 164 F.2d 462"
-      "trace which property and cash satisfy the old-stock price and which property remains in the direct exchange after the issuer paid the primary obligation")
+      "determine whether the issuer used its own property or only routed the same shares as a conduit under Kuper, and trace the cash and property that actually satisfy the old-stock price")
     else if r.equalizingCash > 0 && r.cashPaidToDeparting.isNone then some redemptionCashReview
     else none
   if x.foreignParty then

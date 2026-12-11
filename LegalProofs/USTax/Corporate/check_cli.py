@@ -6744,6 +6744,10 @@ def check_related_and_liabilities(executable: Path) -> None:
         q = run(us,foreignParty=True,international=inter,relatedAcquisition=acquisition)
         p = q["posting"]
         special = p["international"]
+        authority_review = special["independentAuthorityReview"]
+        assert (authority_review["kind"],authority_review["code"],authority_review["authority"]) == (
+            "gap","foreignExchange","§367, §362(e)"), authority_review
+        assert "§1.304-7(d), Example 2" in authority_review["message"] and "direct shareholder" in authority_review["message"], authority_review
         gain = 0 if initial and continuing else 50
         assert (special["gain367a"],special["gainTreatedAsDividend1248"],special["deferredUnderAgreement"]) == (gain,min(gain,10),50-gain)
         assert p["acquiredLotBasis"] == 50+gain

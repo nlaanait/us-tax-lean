@@ -1910,6 +1910,9 @@ def check_v1_transfers(executable: Path):
                 holder_result["marketDiscount"]["ordinaryInterestRecognized"],
                 holder_result["marketDiscount"]["deferredToStock"]) == expected, result
         assert actual["currentInterest"] == 15 and actual["excludedInterestStock"] == 20
+        if recap:
+            question = holder_result["marketDiscount"]["stockDeferralAuthority"]
+            assert "independent authority" in question and "substituted §354 stock" in question, question
         for undetermined in (bond,dict(bond,marketDiscount={"marketDiscount":dict(discount_record,accrued=None)}),
                              dict(bond,marketDiscount={"marketDiscount":dict(discount_record,previouslyIncluded=None)})):
             pending_discount = pay(undetermined)

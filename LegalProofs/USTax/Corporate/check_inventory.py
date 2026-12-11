@@ -225,6 +225,16 @@ def authority_reviews(plan):
     return rows
 
 
+def independent_authority_questions(plan):
+    """Read the G7 index without treating the index as a disposition."""
+    _, heading, section = plan.partition("### G7 independent authority review index")
+    table = section.partition("\n### ")[0]
+    titles = re.findall(r"^\| \*\*([^*]+)\*\* .+? \| .+? \|$", table, re.M)
+    if not heading or not titles or len(titles) != len(set(titles)):
+        raise SystemExit("G7 independent authority review index is missing or has duplicate questions")
+    return [title.removesuffix(".") for title in titles]
+
+
 def result_witnesses(plan, formation):
     """Each constructor must have a distinct JSON witness and a runnable suite."""
     tokens = lean_tokens(formation, formation.read_text())
@@ -598,6 +608,11 @@ def main() -> None:
         if sorted(all_gates) != [f"G{i}" for i in range(1, 9)]:
             raise SystemExit("release checklist missing or duplicated")
         gates = re.findall(r"^\| (G\d+) \| open \|", plan, re.M)
+        if "G7" in gates:
+            questions = independent_authority_questions(plan)
+            print(f"G7 independent authority review remains open for {len(questions)} questions")
+            for title in questions:
+                print(f"  - {title}")
         if gaps or gates or open_referrals or authority_open or pending_pairs:
             raise SystemExit(f"release blocked; implementation gaps: {', '.join(gaps)}; open gates: {', '.join(gates)}; "
                              f"open input distinctions: {', '.join(sorted(pending_pairs)) or 'none'}; "

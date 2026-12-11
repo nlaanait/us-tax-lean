@@ -121,6 +121,9 @@ def ShareSurrender.post (s : ShareSurrender) (formationDate : Nat) :
          else endDate.map (fun _ => 0) : RetainedBasis}
     let long := endDate.map fun d => ((h.surrendered.filter (fun b => d > b.acquired+10000)).map (·.basis)).sum
     let initial := (h.retained.map (·.basis)).sum
+    -- Fink's continuing dominant-owner holding does not settle a
+    -- surrender that exhausts the former owner’s shares or ends control.
+    -- A §1.165-5(i) finding requires actual investment abandonment.
     let why := if capital || endDate.isSome then none else
       some (review .missing "surrenderCharacter" "§§165, 263(a), Commissioner v. Fink"
         "establish capital contribution or actual investment abandonment when retained dominance and purpose do not settle the surrender")
