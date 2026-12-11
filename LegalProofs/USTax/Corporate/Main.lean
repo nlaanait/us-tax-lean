@@ -23,9 +23,18 @@ deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportCla
 deriving instance ToJson for ReportAmount, ReportRecognitionChoice
 deriving instance ToJson for ReviewKind, FormationReview
 
+/-- Independent review must resolve three questions under §1.351-3(a)(3)(iii)
+and (b)(3)(iii): whether installment gain on post-closing collections in
+the exchange year belongs in the statement, whether later-year collections
+affect the original statement or require a correction, and whether annual
+ordinary §367(d) deemed payments count apart from gain on an elected sale
+or a subsequent disposition. The §453 and §367(d) timing authorities
+govern the corresponding income filings without addressing these categories. -/
 private def reportRecognitionTiming := review .gap "reportRecognitionTiming"
   "Reg. §1.351-3(a)(3)(iii), (b)(3)(iii), §§453, 367(d)"
-  "determine whether later installment gain or deemed royalty income counts as recognition on the transfer"
+  ("determine whether to include installment gain on post-closing payments in the exchange year, " ++
+   "whether later-year gain changes or requires correction of the original statement, and whether " ++
+   "annual §367(d) ordinary deemed royalty income counts separately from an elected current sale or later disposition gain")
 
 instance : ToJson ReportTotals where
   toJson totals := Id.run do
