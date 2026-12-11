@@ -7802,12 +7802,45 @@ private def postBarters (x : Exchange) (p : Transferor) :
   if (rows.map (·.cashToOwner)).sum != p.cash || (rows.map (·.cashToCorporation)).sum != paid then throw barterTrace
   return (rows,[])
 
+/-- Equipment on either side rules out §1031. A complete domestic
+one-parcel price paid in issuer shares and other property is an ordinary
+exchange with noncash boot, even if the closing record calls it a barter. -/
+private def ineligibleBarterBoot (p : Transferor) : Bool := Id.run do
+  let some [contract] := p.propertyBarters | return false
+  let [lot] := p.lots | return false
+  let [outgoing] := p.distributedAssets.getD [] | return false
+  let supported := fun k => k == BarterKind.equipment || k == .usLand
+  return contract.surrenderedLot == lot.id && contract.receivedLot == outgoing.lot &&
+    contract.surrenderedLot != contract.receivedLot &&
+    supported contract.surrenderedKind && supported contract.receivedKind &&
+    (contract.surrenderedKind == .equipment || contract.receivedKind == .equipment) &&
+    (match lot.exposure with | .operating _ => true | _ => false) &&
+    p.stockValue > 0 && p.otherBoot > 0 && p.otherBoot == outgoing.value &&
+    p.stockValue + p.otherBoot + p.cash == lot.value &&
+    p.debt+p.deductibleDebt+p.nonqualifiedPreferred+p.services+p.nonsecurityClaim+p.accruedInterest == 0 &&
+    p.debtAllocation.isEmpty && p.preferredIssues.isEmpty && p.purchaseNote.isNone &&
+    p.issuerPurchaseRights.isNone && p.issuerDebtFacts.isNone && (p.earnouts.getD []).isEmpty &&
+    p.expenseSchedule.isNone && p.operatingPurchaseDebt.isNone && p.zeroValueFacts.isNone &&
+    p.restrictedServiceAwards.isNone && p.investmentContract.isNone &&
+    p.investmentContractPrice.isNone && p.investmentContractLots.isNone
+
 private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool := false)
     (unsettledForeignOwner : Option Nat := none) : Except FormationReview FormationResult := do
   let input := {input with relatedAcquisition := input.relatedAcquisition.map fun a =>
     match inferredWholeStockNotePrice input a with
     | some price => {a with separateNotePrice := some price, ratableCashExchange := none}
     | none => a}
+  let nonlikeBoot := fun p => input.integration == .independent && barterContext input p && ineligibleBarterBoot p
+  let input := if input.parties.any nonlikeBoot then
+    {input with parties := input.parties.map fun p =>
+      if nonlikeBoot p then
+        let allowed := (p.propertyBarters.getD []).filterMap fun contract =>
+          if contract.transferor.lossAllowed == some true &&
+              p.lots.any (fun lot => lot.id == contract.surrenderedLot && lot.basis > lot.value) then
+            some contract.surrenderedLot else none
+        {p with allowableLossLots := (p.allowableLossLots ++ allowed).eraseDups}
+      else p}
+    else input
   for p in input.parties do
     if cashAssetSeller input p && !p.debtAllocation.isEmpty then
       let ids := p.debtAllocation.map Prod.fst
@@ -7816,7 +7849,7 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
         throw (review .invalid "cashPurchaseDebt" "§1001(b), Reg. §1.1001-2"
           "reconcile ordinary purchase-price debt to the gross price and identify each encumbered lot once")
     if let some denied := p.section267CashLossLots then
-      if !denied.isEmpty && (!(cashAssetSeller input p || stocklessRightsPurchase input p false) || !denied.Nodup ||
+      if !denied.isEmpty && (!(cashAssetSeller input p || stocklessRightsPurchase input p false || nonlikeBoot p) || !denied.Nodup ||
           denied.any (fun id => p.allowableLossLots.contains id || !p.lots.any (fun l => l.id == id &&
             (l.basis > l.value || (p.expenseSchedule.isSome && l.basis > 0))))) then throw cashLossFacts
   let input ← if input.parties.any (fun p => rightsValue p > 0) then do
@@ -9434,8 +9467,12 @@ private def assessIssuance (x : Exchange)
         p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty && p.issuerPurchaseRights.isNone &&
         p.issuerDebtFacts.isNone && p.expenseSchedule.isNone && p.operatingPurchaseDebt.isNone &&
         p.investmentContract.isNone && p.investmentContractPrice.isNone && p.investmentContractLots.isNone
-      if completeSwap && p.otherBoot + p.debt != (p.lots.map (·.value)).sum then throw barterTrace
-      if (!ordinaryBarter p && (barterAndSeparateIssue p).isNone) || !barterContext x p then
+      let conflictingLoss := ineligibleBarterBoot p && p.propertyBarters.any (fun terms =>
+        terms.any (fun contract => contract.transferor.lossAllowed == some false &&
+          p.allowableLossLots.contains contract.surrenderedLot))
+      if (completeSwap && p.otherBoot + p.debt != (p.lots.map (·.value)).sum) || conflictingLoss then throw barterTrace
+      if (!ordinaryBarter p && (barterAndSeparateIssue p).isNone &&
+          !(x.integration == .independent && ineligibleBarterBoot p)) || !barterContext x p then
         throw (review .gap "barterInteraction" "§351(a), §§1031, 304" "allocate the traced barter through other consideration, encumbrances or linked exchanges before applying the separate rules")
   if x.soleOwnerFixedSenior.isSome && x.soleOwnerContribution.isNone then throw fixedSeniorTrace
   for p in x.parties do

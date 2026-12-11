@@ -3284,12 +3284,64 @@ def check_property_barters(executable: Path) -> None:
                 assert {p["subject"]["name"] for p in result["reporting"]["transferorStatements"]} == {"A","B"},result
             else:
                 assert owner["assetResults"] == [dict(lot=6,recognized=50,corporateBasis=60)],owner
-    # The asset is explicitly paid in part with common stock. A separate
-    # barter label cannot determine the parcel's character or carve out boot.
-    shared = dict(a,stockValue=40,otherBoot=60,propertyBarters=[first_terms],
-                  distributedAssets=[dict(lot=8,value=60,basis=20)])
-    pending = run([shared,b])
-    assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
+    # Stock and equipment pay for the same parcel, so there is no second
+    # exchange to split off. Section 1031 remains a live issue for realty.
+    shared = dict(a,lots=[lot(1,100,20)],stockValue=40,otherBoot=60,
+        issuedClasses=[dict(stockClass=0,shares=8,value=40)],
+        distributedAssets=[dict(lot=8,value=60,basis=20)])
+    for founder_shares in (71,72):
+        price = founder_shares*5
+        subscriber = dict(b,stockValue=price,lots=[lot(2,price,120)],
+                          issuedClasses=[dict(stockClass=0,shares=founder_shares,value=price)])
+        ownership = [dict(owner=j,stockClass=0,shares=n,votesPerShare=1)
+                     for j,n in ((0,8),(1,founder_shares),(2,92-founder_shares))]
+        for kinds in (("equipment","equipment"),("usLand","equipment"),("equipment","usLand")):
+            priced = dict(shared,propertyBarters=[terms(kinds[0],receivedKind=kinds[1])])
+            for parties in ([priced,subscriber],[subscriber,priced]):
+                out = run(parties,holdings=ownership,reporting=dual_reporting)
+                assert out["status"] == ("qualified" if founder_shares==72 else "taxable"),out
+                seller = next(p for p in out["postings"] if p["owner"]==0)
+                distributed, = seller["distributedAssetPostings"]
+                assert (distributed["lot"],distributed["recipientBasis"],distributed["corporateRealized"]) == (8,60,40),seller
+                if founder_shares == 72:
+                    assert (seller["exchangeGain"]["section351b"],seller["aggregateStockBasis"],
+                            seller["lots"][0]["corporateBasis"],distributed["recognized311"]) == (60,20,80,40),seller
+                    assert {p["subject"]["name"] for p in out["reporting"]["transferorStatements"]} == {"A","B"},out
+                else:
+                    assert seller["assetResults"] == [dict(lot=1,recognized=80,corporateBasis=100)],seller
+                    assert seller["stockCost"] == 40 and seller["corporateBootRealized"] == 40,seller
+        loss_property = dict(shared,propertyBarters=[terms("equipment")],
+                             distributedAssets=[dict(lot=8,value=60,basis=75)])
+        loss = run([loss_property,subscriber],holdings=ownership)
+        seller = next(p for p in loss["postings"] if p["owner"]==0)
+        distributed, = seller["distributedAssetPostings"]
+        assert (distributed["recipientBasis"],distributed["corporateRealized"]) == (60,-15),seller
+        assert distributed["recognized311"] == (0 if founder_shares==72 else None),seller
+        if founder_shares==71:
+            assert seller["corporateBootRealized"] == -15,seller
+        loss_lot = dict(shared,lots=[lot(1,100,120)])
+        if founder_shares == 72:
+            for elected,stock_basis,inside in ((False,60,100),(True,40,120)):
+                candidate = dict(loss_lot,reduceStock=elected,propertyBarters=[terms("equipment")])
+                posted = run([candidate,subscriber],holdings=ownership)
+                assert posted["status"] == "qualified",posted
+                seller = next(p for p in posted["postings"] if p["owner"]==0)
+                assert (seller["exchangeGain"]["section351b"],seller["aggregateStockBasis"],
+                        seller["lots"][0]["corporateBasis"]) == (0,stock_basis,inside),seller
+        else:
+            for allowed in (True,False,None):
+                record = terms("equipment",transferor=dict(use,lossAllowed=allowed),unrelated=allowed)
+                candidate = dict(loss_lot,propertyBarters=[record],
+                    section267CashLossLots=[1] if allowed is False else None)
+                posted = run([candidate,subscriber],holdings=ownership)
+                if allowed is None:
+                    assert (posted["kind"],posted["code"]) == ("missing","allowableLoss"),posted
+                else:
+                    seller = next(p for p in posted["postings"] if p["owner"]==0)
+                    assert seller["assetResults"] == [
+                        dict(lot=1,recognized=-20 if allowed else 0,corporateBasis=100)],seller
+        pending = run([dict(shared,propertyBarters=[first_terms]),subscriber],holdings=ownership)
+        assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
     contingent = dict(a,propertyBarters=[first_terms],debt=2,
         earnouts=[dict(lot=1,rightValue=0,qualifyingDebt=0,sellingCosts=0,recapture=0,
                        years=[],terms={"maximum":{"grossPrice":150}},ended=False)])
