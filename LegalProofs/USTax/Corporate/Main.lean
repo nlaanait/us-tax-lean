@@ -618,6 +618,11 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     j.setObjVal! "attributeReviews" (toJson (pending.map fun (owner,why) =>
       Json.mkObj [("debtor",toJson owner),("review",reviewJson why)]))
   | .courtPlan typeG payments remainder =>
+    let payments := payments.map fun p =>
+      let j := withoutKey "creditorBasisReview" (toJson p)
+      match p.creditorBasisReview with
+      | some issue => j.setObjVal! "creditorBasisReview" (reviewJson issue)
+      | none => j
     Json.mkObj [("status","courtPlan"),("authority","26 USC 351(e)(2)"),("typeG",toJson typeG),
                 ("creditorPayments",toJson payments),("remainingExchange",formationJson x remainder)]
   | .cashDebtInstrumentPurchase seller lot obligor sale issue portfolioReview companion ifExcluded =>

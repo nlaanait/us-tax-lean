@@ -827,6 +827,7 @@ structure CourtPaymentPosting where
   debtorCollateral : List CourtCollateralPosting
   noteAssetSources : Option (List (Nat × Nat)) := none
   replacementSecurity : Option CourtReplacementSecurityPosting := none
+  creditorBasisReview : Option FormationReview := none
   deriving Repr, BEq
 
 /-- One stock block immediately before the transfer. The surrounding register identifies its class. -/
@@ -6441,7 +6442,7 @@ def courtPost (p : Transferor) (pay : CourtPayment) (typeG : Option Bool) : Cour
   return ⟨typeG,p.id,pay.creditor,pay.claimId,pay.stockClass,pay.shares,pay.value issued,pay.cashPaid,assets,
     typeG.map (fun _ => 0),realized,recognized,stockBasis,warrants,warrantBasis,basisUnits,dividend,exchangeGain,gross,taxable,
     ((pay.property issued).filter (fun a => !pay.replacementSecurity.any (·.lot == a.lot))).map (·.post false),
-    (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources,replacement⟩
+    (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources,replacement,none⟩
 
 /-- Direct domestic statutory merger. The target distributes all consideration,
 and its shareholders take bases by reference to their own surrendered shares.
@@ -6860,17 +6861,13 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
           !(r.property issued).any (fun note => note.lot == security.lot && note.value == security.newStatedPrincipal) then
         throw (review .invalid "courtReplacementSecurity" "§§354(a), 356(d), 358"
           "identify the old security principal and fair value and match the at-par replacement note to its creditor")
-      -- Reg. §1.358-2(a)(2)(iii)(A) can require deemed stock and further
-      -- transfers when what the holder actually receives is worth less than
-      -- the surrendered security. For an above-value receipt, §§1001 and
-      -- 356 use the actual payment once its entirety is traced to the exchange.
-      let shortfall := r.claimPayment < security.surrenderedFairValue
+      -- For an above-value receipt, §§1001 and 356 use the actual payment
+      -- once its entirety is traced to the exchange.
       let untracedSurplus := security.surrenderedFairValue < r.claimPayment &&
         !security.exclusiveExchangeReference.any (fun ref => !ref.trimAscii.isEmpty)
-      if x.reorganizationPlan && (shortfall || untracedSurplus) then
-        throw {courtPlanGap with message := if shortfall then
-          "identify deemed issuing-corporation stock and its subsequent ownership and basis under Reg. §1.358-2(a)(2)(iii)"
-          else "trace the value received above the surrendered security's fair value to the exchange rather than a separate payment or benefit"}
+      if x.reorganizationPlan && untracedSurplus then
+        throw {courtPlanGap with message :=
+          "trace the value received above the surrendered security's fair value to the exchange rather than a separate payment or benefit"}
     if r.claim.any (fun c => c.otherExcluded.any (fun n => n > c.adjustedIssuePrice-r.claimPayment || c.title11Discharge && n != 0)) then
       throw (review .invalid "courtDischargeExclusion" "§108(a),(d)(2)" "alternative exclusions cannot exceed discharge or duplicate the title 11 exclusion")
     if onlyWarrants then continue
@@ -7215,6 +7212,19 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
   let traced := payments.filterMap fun r => (x.parties.find? (·.id == r.debtor)).map fun p => (p,r)
   let posts ← traced.mapM fun (p,r) => do
     let post := courtPost p r (if gOwner.any (· != r.debtor) then some false else typeG)
+    -- Deemed shares under Reg. §1.358-2(a)(2)(iii)(A) affect §358 basis.
+    -- They do not add received consideration to §§1001 and 356.
+    if post.typeG != some false && r.replacementSecurity.any
+        (fun n => r.claimPayment < n.surrenderedFairValue) then
+      let replacement := post.replacementSecurity.map fun n =>
+        {n with basis := n.amountTreatedAsBoot.filter (· == n.newStatedPrincipal)}
+      return {post with
+        creditorStockBasis := none
+        creditorWarrantBasis := if post.commonWarrantValue == 0 then some 0 else none
+        creditorBasisDenominator := 1
+        replacementSecurity := replacement
+        creditorBasisReview := some {courtPlanGap with
+          message := "trace deemed issuing-corporation stock under Reg. §1.358-2(a)(2)(iii)(A) and its later disposition or recapitalization to allocate the creditor's basis if §§354 and 356 apply"}}
     let stockBasis ← post.creditorStockBasis.mapM fun b => allocate b 1 post.creditorBasisDenominator
     let warrantBasis ← post.creditorWarrantBasis.mapM fun b => allocate b 1 post.creditorBasisDenominator
     let replacement ← post.replacementSecurity.mapM fun n => do

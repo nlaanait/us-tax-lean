@@ -8378,19 +8378,34 @@ def check_court_plan(executable: Path) -> None:
                 unequal["courtPayments"][0]["replacementSecurity"].update(
                     surrenderedFairValue=surrendered_value, exclusiveExchangeReference=evidence)
                 reply = run(unequal)
-                open_case = is_g and (surrendered_value > 130 or not evidence)
-                if open_case:
+                if is_g and surrendered_value == 120 and not evidence:
                     assert (reply["kind"], reply["code"]) == ("gap", "partialBankruptcy"), reply
-                    expected = "deemed issuing-corporation stock" if surrendered_value > 130 else "trace the value received"
-                    assert expected in reply["reason"], reply
+                    assert "trace the value received" in reply["reason"], reply
                     continue
                 [unequal_creditor] = reply["creditorPayments"]
                 unequal_units = reply["amountDenominator"]
-                for field in ("creditorRealized", "creditorRecognized", "creditorStockBasis", "grossDischarge"):
+                for field in ("creditorRealized", "creditorRecognized", "grossDischarge"):
                     assert Fraction(unequal_creditor[field], unequal_units) == Fraction(credibility[field], den), reply
                 unequal_note = unequal_creditor["replacementSecurity"]
-                assert Fraction(unequal_note["basis"], unequal_units) == Fraction(note["basis"], den), reply
                 assert Fraction(unequal_note["amountTreatedAsBoot"], unequal_units) == Fraction(note["amountTreatedAsBoot"], den), reply
+                if is_g and surrendered_value == 131:
+                    issue = unequal_creditor["creditorBasisReview"]
+                    assert (issue["kind"], issue["code"]) == ("gap", "partialBankruptcy"), issue
+                    assert issue["authority"] == "§351(e)(2)", issue
+                    assert "Reg. §1.358-2(a)(2)(iii)(A)" in issue["reason"], issue
+                    assert unequal_creditor["creditorStockBasis"] is None and unequal_note["basis"] is None, reply
+                    assert unequal_creditor["debtorShareDispositionRecognized"] == 0, reply
+                    loss = deepcopy(unequal)
+                    loss["courtPayments"][0]["claim"]["holderBasis"] = 150
+                    loss_answer = run(loss)
+                    [loss_creditor] = loss_answer["creditorPayments"]
+                    assert Fraction(loss_creditor["creditorRealized"], loss_answer["amountDenominator"]) == -20, loss_answer
+                    assert loss_creditor["creditorRecognized"] == 0, loss_answer
+                    assert loss_creditor["creditorStockBasis"] is None, loss_answer
+                else:
+                    assert "creditorBasisReview" not in unequal_creditor, reply
+                    assert Fraction(unequal_creditor["creditorStockBasis"], unequal_units) == Fraction(credibility["creditorStockBasis"], den), reply
+                    assert Fraction(unequal_note["basis"], unequal_units) == Fraction(note["basis"], den), reply
 
     cash_plan = deepcopy(full)
     cash_plan.update(reorganizationPlan=True, courtG=dict(corporatePartiesAndContinuity=True,
