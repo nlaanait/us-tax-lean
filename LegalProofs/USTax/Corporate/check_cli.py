@@ -13886,7 +13886,12 @@ def check_direct_merger(executable: Path) -> None:
     assert filed["reporting"].get("actualReview") is None, filed
     audited = acquisition([failed_target],[failed_holder],cap,49,49,liquidation=records,reporting=filing,mode=("--v1",))
     assert audited["liquidation"] == filed["liquidation"] and audited["reporting"] == filed["reporting"], audited
-    assert acquisition([failed_target],[failed_holder],cap,49,49)["code"] == "reorganization"
+    for voting, message in ((True,"below the C threshold"),(False,"fails C voting consideration")):
+        no_documents = acquisition([failed_target],[failed_holder],cap,49,49,voting=voting)
+        assert no_documents["code"] == "reorganization" and "excludes direct A" in no_documents["reason"], no_documents
+        assert message in no_documents["reason"] and "complete liquidation" in no_documents["reason"], no_documents
+    failed_assets = acquisition([failed_target],[failed_holder],cap,49,49,substantial=False)
+    assert "substantially-all" in failed_assets["reason"] and "stock cancellation" in failed_assets["reason"],failed_assets
     assert acquisition([failed_target],[failed_holder],cap,50,49)["merger"]["reorganizationType"] == "D"
     assert acquisition([failed_target],[failed_holder],cap,50,49,liquidation=records)["code"] == "liquidationWithReorganization"
     c_target = dict(failed_target,stockValue=80,cash=10)
@@ -13900,6 +13905,55 @@ def check_direct_merger(executable: Path) -> None:
         assert (o["targetSaleRecognized"],o["acquirerCostBasis"],o["shareholderRecognized"],
                 o["shareholderStockBasis"],o["targetDistributionRecognized"]) == (60,100,54,78,-1), o
         assert response["reporting"] == filed["reporting"], response
+    sold_lot = dict(failed_target["lots"][0],basis=130)
+    sold_at_loss = dict(failed_target,lots=[sold_lot])
+    acquisition_basis = dict(reference="Original lot ledger and signed liquidation plan",
+        acquisitionBasis=130,acquisitionValue=110,planAdopted=20250630)
+    recent = dict(acquisition_basis,kind="contribution",acquisitionDate=20230701,principalLossPurpose=False)
+    exactly_two_years = dict(recent,acquisitionDate=20230630)
+    taxable_purchase = dict(kind="taxableCost",reference="Original taxable purchase invoice",
+                            acquisitionDate=sold_lot["acquired"])
+    for history,expected in (
+            (None,None),(taxable_purchase,-30),(recent,-10),(exactly_two_years,-30),
+            (dict(exactly_two_years,principalLossPurpose=True),-10),
+            (dict(recent,planAdopted=None,principalLossPurpose=True),-10),
+            (dict(exactly_two_years,planAdopted=None,principalLossPurpose=True),-10),
+            (dict(exactly_two_years,principalLossPurpose=None),None),
+            (dict(exactly_two_years,planAdopted=None,principalLossPurpose=None,acquisitionValue=130),-30),
+            (dict(exactly_two_years,planAdopted=None,principalLossPurpose=None,acquisitionValue=150),-30),
+            (dict(recent,acquisitionValue=90),0)):
+        terms = dict(decline,soldLotHistory=history)
+        sold = acquisition([sold_at_loss],[reduced],cap,49,49,liquidation=terms,reporting=filing,mode=("--v1",))
+        o = sold["liquidation"]
+        assert (o["targetSaleRealized"],o["targetSaleRecognized"],o["targetDistributionRecognized"],
+                o["shareholderRecognized"],o["acquirerCostBasis"],o["shareholderStockBasis"]) == (
+                 -30,expected,-1,54,100,78), o
+        if expected is None:
+            assert o["saleLossReview"]["code"] == "liquidationSaleLossHistory",o
+        else:
+            assert o["saleLossReview"] is None,o
+        assert sold["reporting"] == filed["reporting"],sold
+    cash_only = acquisition([dict(sold_at_loss,section267CashLossLots=[1])],[reduced],cap,49,49,
+        liquidation=dict(decline,soldLotHistory=taxable_purchase))
+    assert cash_only["code"] == "cashSaleLossFacts", cash_only
+    wrong_lot = acquisition([dict(sold_at_loss,allowableLossLots=[77])],[reduced],cap,49,49,
+        liquidation=dict(decline,soldLotHistory=taxable_purchase))
+    assert wrong_lot["code"] == "failedAcquisitiveLiquidation", wrong_lot
+    cleared = dict(sold_at_loss,allowableLossLots=[1])
+    assert acquisition([cleared],[reduced],cap,49,49,
+        liquidation=dict(decline,soldLotHistory=taxable_purchase))["liquidation"]["targetSaleRecognized"] == -30
+    assert acquisition([cleared],[reduced],cap,49,49,
+        liquidation=dict(decline,soldLotHistory=recent))["liquidation"]["targetSaleRecognized"] == -10
+    assert acquisition([cleared],[reduced],cap,49,49,
+        liquidation=dict(decline,soldLotHistory=dict(recent,acquisitionValue=90)))["liquidation"]["targetSaleRecognized"] == 0
+    bad_gain_list = acquisition([dict(failed_target,allowableLossLots=[1])],[reduced],cap,49,49,liquidation=decline)
+    assert bad_gain_list["code"] == "failedAcquisitiveLiquidation",bad_gain_list
+    assert acquisition([cleared],[reduced],cap,49,49,
+        liquidation=decline)["liquidation"]["targetSaleRecognized"] is None
+    for bad_date in (20260101,sold_lot["acquired"]-10000):
+        invalid_history = acquisition([sold_at_loss],[reduced],cap,49,49,
+            liquidation=dict(decline,soldLotHistory=dict(recent,acquisitionDate=bad_date)))
+        assert invalid_history["code"] == "failedAcquisitiveLiquidation", invalid_history
     # If only voting shares and assumed liabilities are received, ordinary debt alone
     # does not activate the 80% cash-boot condition, even at 70% voting consideration.
     seller = dict(party(1, 100, 40, 70, 0), debt=30)

@@ -61,6 +61,25 @@ structure MergerDivisiveDistributionFinding where
   jointlyQualifies : Bool
   deriving Repr, BEq
 
+/-- Direct acquisition history of the sold lot as held by the liquidating
+target, excluding substituted-basis property. -/
+inductive LiquidatingLotHistoryKind where
+  | taxableCost
+  | contribution
+  deriving Repr, BEq
+
+structure LiquidatingLotHistory where
+  kind : LiquidatingLotHistoryKind
+  reference : String
+  /-- Actual target acquisition, which can follow the beginning of a
+  contributed lot's carryover holding period. -/
+  acquisitionDate : Nat
+  acquisitionBasis : Option Nat := none
+  acquisitionValue : Option Nat := none
+  planAdopted : Option Nat := none
+  principalLossPurpose : Option Bool := none
+  deriving Repr, BEq
+
 /-- One solvent C corporation sold property to an unrelated domestic issuer
 and then cancelled its sole domestic individual owner's shares in a complete
 2025 liquidation. The two records establish distinct taxpayer dispositions. -/
@@ -86,6 +105,7 @@ structure FailedAcquisitiveLiquidation where
   /-- Ordinary borrowing principal assumed as part of the actual lot price,
   with no separate discharge or missing opening-basis inclusion. -/
   debtTreatedAsSaleProceeds : Bool
+  soldLotHistory : Option LiquidatingLotHistory := none
   deriving Repr, BEq
 
 structure FailedAcquisitivePosting where
@@ -96,7 +116,9 @@ structure FailedAcquisitivePosting where
   liquidationDate : Nat
   acquiredLot : Nat
   saleAmountRealized : Nat
-  targetSaleRecognized : Nat
+  targetSaleRealized : Int
+  targetSaleRecognized : Option Int
+  saleLossReview : Option FormationReview
   targetDistributionRecognized : Int
   acquirerCostBasis : Nat
   acquirerOwnShareRecognized : Nat
@@ -332,7 +354,11 @@ def MergerShareholder.post (h : MergerShareholder) (target acquirer : Nat) (asse
 def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
   {m with
     failedAcquisitiveLiquidation := m.failedAcquisitiveLiquidation.map fun f =>
-      {f with stockValueAtDistribution := f.stockValueAtDistribution * k}
+      {f with
+        stockValueAtDistribution := f.stockValueAtDistribution * k
+        soldLotHistory := f.soldLotHistory.map fun h => {h with
+          acquisitionBasis := h.acquisitionBasis.map (k * ·)
+          acquisitionValue := h.acquisitionValue.map (k * ·)}}
     shareholders := m.shareholders.map fun h => {h with
     cash := k*h.cash, ratableEP := h.ratableEP.map (k*·)
     targetProperty := h.targetProperty.map fun a => {a with value := k*a.value, basis := k*a.basis}

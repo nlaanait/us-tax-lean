@@ -5,7 +5,6 @@ import LegalProofs.USTax.Corporate.FormationReporting
 namespace Legal.USTax.Corporate
 open Lean
 
-deriving instance ToJson for FailedAcquisitivePosting
 deriving instance FromJson, ToJson for CourtBasisAuthorityKind, CourtBasisAuthority, CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtSecuredBasisOrder, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
 deriving instance ToJson for CourtAttributeCut, CourtDebtBalance, CourtLotCut, CourtSuccessorBasis, CourtCreditCut, CourtAttributeRange, CourtParcelRange
 
@@ -22,7 +21,7 @@ deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleO
 deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
 deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, AwardPriceClosingFacts, ReportingFacts
 deriving instance ToJson for ReportAmount, ReportRecognitionChoice
-deriving instance ToJson for ReviewKind, FormationReview
+deriving instance ToJson for ReviewKind, FormationReview, FailedAcquisitivePosting
 
 /-- Independent review must resolve three questions under §1.351-3(a)(3)(iii)
 and (b)(3)(iii): whether installment gain on post-closing collections in
@@ -106,7 +105,7 @@ deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBoun
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, ConduitDistributionFacts, ConduitDirectValue, StockConduitRedemption
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
-deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, FailedAcquisitiveLiquidation, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
+deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, LiquidatingLotHistoryKind, LiquidatingLotHistory, FailedAcquisitiveLiquidation, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
   Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
 deriving instance FromJson, ToJson for SuccessiveIssue, Exchange
 private def withoutKey (key : String) : Json → Json

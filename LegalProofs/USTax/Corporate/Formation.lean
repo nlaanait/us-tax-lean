@@ -6786,8 +6786,16 @@ different first-step basis analysis. -/
 private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Transferor) :
     Except FormationReview FormationResult := do
   let reviewFacts := review .invalid "failedAcquisitiveLiquidation" "§§331, 334(a), 336; Reg. §1.1001-2"
-    "reconcile the separate purchase and complete liquidation records, actual stock ownership, consideration and liquidation date"
-  let some f := m.failedAcquisitiveLiquidation | throw mergerGap
+    "reconcile the separate purchase and complete liquidation records, stock ownership, consideration, date and any loss lists"
+  let some f := m.failedAcquisitiveLiquidation | do
+    let failed := if m.acquisitiveTransfer.any (fun a =>
+        a.substantiallyAll != some true || a.completeDistribution != some true) then
+      "the submitted plan findings fail the substantially-all or complete distribution requirement for C and D"
+    else if m.acquisitiveTransfer.any (fun a => !a.votingStockFor368) then
+      "the submitted stock fails C voting consideration and the target group lacks D control"
+    else "the submitted voting consideration is below the C threshold and the target group lacks D control"
+    throw {mergerGap with message := "the submitted form excludes direct A treatment; " ++ failed ++
+      "; establish the actual asset-sale price, complete liquidation and stock cancellation or identify another applicable regime"}
   let ([lot],[holder]) := (t.lots,m.shareholders) | throw mergerGap
   let [block] := holder.blocks | throw mergerGap
   if !m.acquisitiveTransfer.any (fun a => a.substantiallyAll == some true && a.completeDistribution == some true) ||
@@ -6799,8 +6807,7 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
       !(t.earnouts.getD []).isEmpty || t.operatingPurchaseDebt.isSome || t.propertyBarters.isSome ||
       t.investmentContract.isSome || t.restrictedServiceAwards.isSome ||
       !f.targetSolventDomesticCCorporation || !f.ordinaryTaxRegimesOnly ||
-      !f.onlyRemainingAssetsAreSaleProceeds || (t.debt > 0 && !f.debtTreatedAsSaleProceeds) ||
-      lot.basis > lot.value then
+      !f.onlyRemainingAssetsAreSaleProceeds || (t.debt > 0 && !f.debtTreatedAsSaleProceeds) then
     throw mergerGap
   if f.saleReference.trimAscii.toString.isEmpty || f.liquidationReference.trimAscii.toString.isEmpty ||
       !calendarDate f.liquidationDate || f.liquidationDate / 10000 != 2025 || f.liquidationDate < x.date ||
@@ -6822,6 +6829,42 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
       !matchesOwnership f.ownershipAfterSale || m.targetPreDistributionHoldings.any (fun table => !matchesOwnership table) then
     throw reviewFacts
   if controls [t.id] f.ownershipAfterSale then throw mergerGap
+  let lossHistory := f.soldLotHistory
+  let saleRealized : Int := (lot.value : Int) - lot.basis
+  let recognizedSale := if lot.basis ≤ lot.value then some saleRealized
+    else lossHistory.bind fun h => match h.kind with
+      | .taxableCost => some saleRealized
+      | .contribution => do
+        let openingExcess : Option Nat := do
+          pure ((← h.acquisitionBasis) - (← h.acquisitionValue))
+        if openingExcess == some 0 then return saleRealized
+        let deemed : Option Bool := h.planAdopted.bind fun adopted =>
+          let cutoff := adopted - 20000
+          -- Use the statutory calendar boundary. If an anniversary falls
+          -- on an unavailable leap day, both adjacent dates yield the
+          -- same finding except for acquisition on the following March 1.
+          let marchFirst := cutoff / 10000 * 10000 + 301
+          if calendarDate cutoff || adopted / 10000 ≤ 2 then some (decide (h.acquisitionDate > cutoff))
+          else if h.acquisitionDate > marchFirst then some true
+          else if h.acquisitionDate < marchFirst then some false
+          else none
+        let lossPlan ← if deemed == some true || h.principalLossPurpose == some true then some true
+          else if deemed == some false then h.principalLossPurpose else none
+        let openingCut ← if lossPlan then openingExcess else some 0
+        pure (-(Int.ofNat ((lot.basis - openingCut) - lot.value)))
+  -- This mixed price has already passed the cash-only loss validation.
+  -- General clearance identifies a realized loss lot. A mandatory
+  -- §336(d)(2) basis reduction may still eliminate its loss.
+  if !t.allowableLossLots.Nodup || t.allowableLossLots.any (· != lot.id) ||
+      (!t.allowableLossLots.isEmpty && saleRealized ≥ 0) ||
+      lossHistory.any (fun h => h.reference.trimAscii.toString.isEmpty || !calendarDate h.acquisitionDate ||
+        h.acquisitionDate > x.date || h.acquisitionDate < lot.acquired ||
+        (h.kind == .taxableCost && h.acquisitionDate != lot.acquired) ||
+        h.planAdopted.any (fun d => !calendarDate d || d > f.liquidationDate)) then
+    throw reviewFacts
+  let saleLoss := if recognizedSale.isSome then none else
+    some (review .missing "liquidationSaleLossHistory" "§336(d)(2)"
+      "establish the sold lot's taxable acquisition or trace its contribution basis, value, liquidation plan date and any required loss-purpose finding")
   let cash := t.cash
   let stockAtDistribution := f.stockValueAtDistribution
   let books : Books := {assets := [(0,cash),(1,t.stockValue)], stock := [(holder.owner,block.basis)]}
@@ -6837,8 +6880,9 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
   let some (_,gain) := outcome.shareholderResult.head? | throw reviewFacts
   let some (_,_,basis) := outcome.received[1]? | throw reviewFacts
   return .taxableAcquisitiveLiquidation
-    ⟨t.id,m.acquirer,holder.owner,x.date,f.liquidationDate,lot.id,lot.value,lot.value-lot.basis,
-      outcome.corporateResult,lot.value,0,cash,holder.sharesReceived,stockAtDistribution,gain,basis⟩
+    ⟨t.id,m.acquirer,holder.owner,x.date,f.liquidationDate,lot.id,lot.value,
+      saleRealized,recognizedSale,saleLoss,outcome.corporateResult,
+      lot.value,0,cash,holder.sharesReceived,stockAtDistribution,gain,basis⟩
 
 /-- Direct domestic statutory merger. The target distributes all consideration,
 and its shareholders take bases by reference to their own surrendered shares.
