@@ -1176,8 +1176,12 @@ def rightsForStock (cash warrants : Nat) := {stockSale304 sale304Facts with
   | .ok (.taxable _ [p]) => p.assetResults == [(0,60,100)] && p.bootPropertyBasis == some 100
   | _ => false
 #guard match assessFormation (rightsForStock 10 20) with
-  | .ok (.stockPurchaseWithFormation (.relatedRedemption p) (.undeterminedLeg i)) =>
-    p.priority.redemptionProperty == 10 && p.acquiringDividend == some 10 && i.code == "combinedRelatedAcquisition"
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r)
+      (.pendingRedemptionBasis [p] 0 30 40 issue [])) =>
+    r.priority.redemptionProperty == 10 && r.acquiringDividend == some 10 &&
+      r.beforeRedemptionBasis == some 40 && r.acquiredLotBasis == some 60 &&
+      p.lots.map (·.recognized) == [20] && p.aggregateStockBasis == 40 &&
+      p.bootPropertyBasis == 20 && issue.code == "jointRedemptionBasis304"
   | _ => false
 
 def relatedPreferredPrice (cash : Nat) : Exchange :=
