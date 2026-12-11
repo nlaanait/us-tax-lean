@@ -72,6 +72,8 @@ private def scaleAcquisition (k : Nat) (a : RelatedAcquisition) : RelatedAcquisi
   {a with potentialAcquiringSource := a.potentialAcquiringSource.map source
           potentialIssuingSource := a.potentialIssuingSource.map source
           separateCashPrice := a.separateCashPrice.map (k*·)
+          standaloneTargetBlockPrices := a.standaloneTargetBlockPrices.map (fun schedule =>
+            {schedule with cashByLot := schedule.cashByLot.map (fun (id, price) => (id,k*price))})
           separateNotePrice := a.separateNotePrice.map (k*·)
           jointNoteRedemptionSellingCosts := a.jointNoteRedemptionSellingCosts.map (k*·)
           jointNoteShareholderOrganizationCost := a.jointNoteShareholderOrganizationCost.map (fun c => {c with amount := k*c.amount})

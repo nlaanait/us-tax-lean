@@ -4078,6 +4078,66 @@ def check_related_and_liabilities(executable: Path) -> None:
         assert report["corporationStatement"] is None and report["transferorStatements"] == [], report
         assert report["deemedContribution"] is None and report["actualReview"] is None, report
 
+    # The independently identified FMVs are still $30k/$20k when the
+    # actual contract says $29.4k/$19.6k. Check the price on both tax paths.
+    discounted = dict(complete,cash=49000)
+    prices = [[0,29400],[1,19600]]
+    def block_price_schedule(prices):
+        return dict(cashByLot=prices,bonaFideCashOnly=True,recordReference="Signed closing statement and block prices")
+    for ownership, reverse in product((49,50),(False,True)):
+        terms = dict(bundle,sellersInAcquirer=control(ownership,25),standaloneTargetBlockPrices=block_price_schedule(prices[::-1] if reverse else prices))
+        party = dict(discounted,lots=discounted["lots"][::-1] if reverse else discounted["lots"])
+        result = run_bundle(party,relatedAcquisition=terms,holdings=holdings(ownership),reporting=filing)
+        if ownership == 49:
+            assert result["status"] == "taxable", result
+            row, = result["postings"]
+        else:
+            assert result["status"] == "relatedRedemption", result
+            row = result["posting"]
+            assert row["sellerRealizedGain"] == 40000 and row["acquiredLotBasis"] == 49000, row
+        checked = sorted((b["lot"],b["proceeds"],b["sellerBasis"],b["recognized"],b["buyerBasis"])
+                         for b in row["targetPurchaseAmounts"])
+        assert checked == [(0,29400,5000,24400,29400),(1,19600,4000,15600,19600)], result
+        assert result["reporting"]["corporationStatement"] is None, result
+        assert sorted((b["lot"],b["originalFMV"]) for b in row["targetPurchaseAmounts"]) == [(0,30000),(1,20000)], row
+        assert row["owner"] == 0 and result["reporting"]["transferorStatements"] == [], result
+    for finding in (dict(bonaFideCashOnly=False),dict(recordReference=" ")):
+        unconfirmed = dict(bundle,standaloneTargetBlockPrices=dict(block_price_schedule(prices),**finding))
+        review = run_bundle(discounted,relatedAcquisition=unconfirmed,holdings=holdings(50))
+        assert review["code"] == "combinedRelatedAcquisition" and review["kind"] == "gap", review
+
+    # Actual contract proceeds can make a losing block despite total gain.
+    for ownership, loss in product((49,50),("allow","deny","open")):
+        terms = dict(bundle,sellersInAcquirer=control(ownership,25),
+                     standaloneTargetBlockPrices=block_price_schedule([[0,4000],[1,45000]]))
+        party = dict(discounted,allowableLossLots=[0] if loss == "allow" else [],
+                     section267CashLossLots=[0] if loss == "deny" else None)
+        result = run_bundle(party,relatedAcquisition=terms,holdings=holdings(ownership))
+        row = result["postings"][0] if ownership == 49 else result["posting"]
+        low, high = sorted(row["targetPurchaseAmounts"],key=lambda b: b["lot"])
+        assert (low["proceeds"],low["originalFMV"],low["realized"],low["recognized"],low["buyerBasis"]) == (
+            4000,30000,-1000,{"allow":-1000,"deny":0,"open":None}[loss],4000), row
+        assert (high["proceeds"],high["originalFMV"],high["recognized"]) == (45000,20000,41000), row
+        assert (low["lossReview"] or {}).get("code") == ("targetStockLossTreatment" if loss == "open" else None), row
+        if ownership == 50:
+            assert row["sellerRealizedGain"] == 40000, row
+
+    dividend = dict(bundle,sellersInAcquirer=control(50,25),standaloneTargetBlockPrices=block_price_schedule(prices),
+                    redemption=dict(reduction,votesAfter=fraction(80),commonAfter=fraction(80),otherExchangeGround=False))
+    branch = run_bundle(discounted,relatedAcquisition=dividend,holdings=holdings(50),reporting=filing)
+    row = branch["posting"]
+    assert row["exchangeTreatment"] is False and row["priority"]["redemptionProperty"] == 49000, row
+    assert row["acquiringDividend"] == 10000 and row["targetBasisReview"]["code"] == "combinedRelatedAcquisition", row
+    for key in ("targetPurchaseAmounts","deemedTargetBlocks","beforeRedemptionBasis",
+                "sellerBasisOfStockSold","sellerBasisAddedToAcquirerStock","acquiredLotBasis","returnedBasis",
+                "gainAboveBasis","sellerRealizedGain","constructiveOwnershipBasis"):
+        assert row[key] is None, (key,row)
+    assert branch["reporting"]["corporationStatement"] is None, branch
+    for bad_prices in ([], [[0,29400],[1,19601]], [[0,29400],[0,19600]], [[0,49000],[1,0]]):
+        bad = run_bundle(discounted,relatedAcquisition=dict(bundle,standaloneTargetBlockPrices=block_price_schedule(bad_prices)),
+                         holdings=holdings(50))
+        assert bad["code"] == "standaloneTargetBlockPrice", bad
+
     observed_input_pairs["standaloneTargetControl304"] = [block_routes[49],block_routes[50]]
     at_control = dict(bundle,sellersInAcquirer=control(50,25))
     issuer_controls = dict(at_control,issuerInAcquirer=control(50,75),sellersInAcquirer=control(100,100),

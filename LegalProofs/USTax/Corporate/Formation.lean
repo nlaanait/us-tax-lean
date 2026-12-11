@@ -5522,6 +5522,9 @@ private def validatePurchaseIdentity (a : RelatedAcquisition) (lot : Lot) : Exce
 private def corporateDividendReturnIssue := review .missing "corporateDividendReturn" "§1059(b), §301(c)"
   "supply the redeemed block basis, gross inclusions, allowable dividend deductions and available earnings and profits"
 
+private def targetBlockPriceIssue := review .invalid "standaloneTargetBlockPrice" "§§1001(b), 1012, 304(a)"
+  "identify one positive contract price for each separately priced target stock block and reconcile the sum to total cash"
+
 private def splitNoteIssue := review .gap "splitInstallmentNote" "§351, §453"
   "complete the joint redemption and companion basis trace or the purchaser note's distribution under the court plan"
 
@@ -5587,6 +5590,7 @@ private def mixedJointNotePrice (x : Exchange) (seller : Transferor) (a : Relate
 private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := false) : Except FormationReview FormationResult := do
   let ordinary := fun () => if x.founderTransfers.isEmpty then formProportionate x (priorCashSale := priorCashSale) else formDisproportionate x
   let some a := x.relatedAcquisition | return ← ordinary ()
+  if a.standaloneTargetBlockPrices.isSome then throw targetBlockPriceIssue
   let some seller := x.parties.find? (fun p => p.id == a.owner) | throw missingRelatedSeller
   let some lot := seller.lots.find? (fun l => l.id == a.lot) | throw missingRelatedLot
   validatePurchaseIdentity a lot
@@ -6370,7 +6374,8 @@ private def bareBindingZeroCompanions (x : Exchange) :
 
 private def financedStockTerms := review .invalid "financedStockTerms" "§304(b)(3), §453" "identify a separate domestic stock purchase, its total price and its traced at-par note principal"
 
-private def targetPurchaseAmounts (p : Transferor) (priceBasis : Bool) : List TargetPurchaseAmount304 :=
+private def targetPurchaseAmounts (p : Transferor) (priceBasis : Bool)
+    (originalFMV : List (Nat × Nat) := []) : List TargetPurchaseAmount304 :=
   p.lots.map fun l =>
     let realized := (l.value : Int)-l.basis
     let denied := (p.section267CashLossLots.getD []).contains l.id
@@ -6380,7 +6385,7 @@ private def targetPurchaseAmounts (p : Transferor) (priceBasis : Bool) : List Ta
     let lossReview := if recognized.isSome then none else some
       (review .missing "targetStockLossTreatment" "§§1001, 267, 1091"
         "establish the block's related-party and other loss disallowances")
-    ⟨l.id,l.value,l.basis,realized,recognized,if priceBasis then some l.value else none,lossReview⟩
+    ⟨l.id,l.value,l.basis,realized,recognized,if priceBasis then some l.value else none,lossReview,originalFMV.lookup l.id⟩
 
 private def standaloneTargetBlocks := review .invalid "standaloneTargetBlocks" "§304(a), §1001"
   "identify every dated positive-price block sold by the same seller from the issuing corporation exactly once"
@@ -6402,10 +6407,20 @@ private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
       !seller.lots.all (fun l => named.contains l.id && l.value > 0 &&
         l.exposure.stockIssuer? == some a.issuer && calendarDate l.acquired && l.acquired <= x.date) ||
       a.separateCashPrice.any (· != seller.cash) then throw standaloneTargetBlocks
+  if let some schedule := a.standaloneTargetBlockPrices then
+    let prices := schedule.cashByLot
+    let ids := prices.map Prod.fst
+    if !ids.Nodup || ids.length != named.length || ((prices.map Prod.snd).sum != seller.cash) ||
+        prices.any (fun (id,price) => !named.contains id || price == 0) then throw targetBlockPriceIssue
+  let priced := {seller with lots := seller.lots.map fun l =>
+    {l with value := ((a.standaloneTargetBlockPrices.elim [] (·.cashByLot)).lookup l.id).getD l.value}}
+  let differentPrice := seller.cash != (seller.lots.map (·.value)).sum ||
+    (seller.lots.zip priced.lots).any (fun (l,p) => l.value != p.value)
   if x.integration != .independent || x.foreignParty || x.international.isSome ||
       x.bankruptcyStockForDebt || x.reorganizationPlan || !x.founderTransfers.isEmpty ||
       !x.cashUnderwritings.isEmpty || !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
-      seller.cash != (seller.lots.map (·.value)).sum ||
+      (differentPrice && !a.standaloneTargetBlockPrices.any (fun schedule => schedule.bonaFideCashOnly &&
+        !schedule.recordReference.trimAscii.isEmpty)) ||
       seller.stockValue+seller.otherBoot+seller.nonqualifiedPreferred+seller.debt+seller.deductibleDebt+
         seller.services+seller.nonsecurityClaim+seller.accruedInterest != 0 ||
       !seller.issuedClasses.isEmpty || !seller.preferredIssues.isEmpty || !seller.debtAllocation.isEmpty ||
@@ -6424,10 +6439,11 @@ private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
       "the attributed purchaser vote cannot be lower than the seller's direct votes")
   let lossFacts := seller.allowableLossLots ++ seller.section267CashLossLots.getD []
   if !lossFacts.Nodup || lossFacts.any (fun id =>
-      !seller.lots.any (fun l => l.id == id && l.basis > l.value)) then throw cashLossFacts
+      !priced.lots.any (fun l => l.id == id && l.basis > l.value)) then throw cashLossFacts
   -- Use the single-acquisition assessor for transaction-level §304 priority
   -- and §302 treatment. No basis or gain for a real block comes from this row.
   let totalBasis := (seller.lots.map (·.basis)).sum
+  let originalFMV := if a.standaloneTargetBlockPrices.isSome then seller.lots.map (fun l => (l.id,l.value)) else []
   let bundle := {anchor with value := seller.cash, basis := totalBasis}
   let aggregate := {seller with
     lots := [bundle]
@@ -6435,10 +6451,10 @@ private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
     section267CashLossLots := none}
   let result ← assessSingleAcquisition {x with
     parties := [aggregate]
-    relatedAcquisition := some {a with additionalTargetLots := none}} priorCashSale
+    relatedAcquisition := some {a with additionalTargetLots := none, standaloneTargetBlockPrices := none}} priorCashSale
   match result with
   | .taxable why [_] =>
-    let amounts := targetPurchaseAmounts seller true
+    let amounts := targetPurchaseAmounts priced true originalFMV
     let saleRows := amounts.filterMap fun l =>
       l.recognized.map (fun n => (l.lot,n,l.proceeds))
     let posted : TaxableSettlement := {
@@ -6456,7 +6472,10 @@ private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
       -- The corporation acquires each deemed contribution parcel before
       -- the redemption. E&P and residual shareholder basis affect §301
       -- recovery without changing these §362 amounts or filing categories.
-      let deemed ← if r.priority.route == .brotherSister && r.exchangeTreatment == some false then
+      -- A sale-price concession changes consideration, not the identified
+      -- property FMV. Preserve §304 priority and character without assuming
+      -- what the discounted deemed issue is worth under §§351 and 362.
+      let deemed ← if !differentPrice && r.priority.route == .brotherSister && r.exchangeTreatment == some false then
         some <$> settleDeemedTargetBlocks x.date seller.id seller.cash
           (a.reduceDeemedStock.getD seller.reduceStock) seller.lots
         else pure none
@@ -6481,7 +6500,7 @@ private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
         sellerRealizedGain := none
         sellerBasisOfStockSold := none
         stockPurchaseDate := none}
-    let amounts := targetPurchaseAmounts seller (r.acquiredLotBasis == some seller.cash)
+    let amounts := targetPurchaseAmounts priced (r.acquiredLotBasis == some seller.cash) originalFMV
     let slices := amounts.map fun l =>
       (⟨l.lot,l.proceeds,l.sellerBasis,l.realized⟩ : IssuerSaleSlice304)
     return .relatedRedemption {r with
@@ -8089,8 +8108,10 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
           p.debtAllocation.any (fun (id,n) => !p.lots.any (fun l => l.id == id && n ≤ l.value)) then
         throw (review .invalid "cashPurchaseDebt" "§1001(b), Reg. §1.1001-2"
           "reconcile ordinary purchase-price debt to the gross price and identify each encumbered lot once")
+    let standalonePrice := input.relatedAcquisition.any fun a =>
+      a.owner == p.id && a.additionalTargetLots.isSome && a.standaloneTargetBlockPrices.isSome
     if let some denied := p.section267CashLossLots then
-      if !denied.isEmpty && (!(cashAssetSeller input p || stocklessRightsPurchase input p false || nonlikeBoot p) || !denied.Nodup ||
+      if !standalonePrice && !denied.isEmpty && (!(cashAssetSeller input p || stocklessRightsPurchase input p false || nonlikeBoot p) || !denied.Nodup ||
           denied.any (fun id => p.allowableLossLots.contains id || !p.lots.any (fun l => l.id == id &&
             (l.basis > l.value || (p.expenseSchedule.isSome && l.basis > 0))))) then throw cashLossFacts
   let input ← if input.parties.any (fun p => rightsValue p > 0) then do
@@ -8463,7 +8484,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
       x.international.isSome || x.soleOwnerContribution.isSome ||
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
       ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales) ||
-      x.integration != .independent then throw combinedIssue
+      x.integration != .independent || s.sales.any (·.standaloneTargetBlockPrices.isSome) then throw combinedIssue
   let saleDateHoldings ← if court then do
       if !x.bankruptcyStockForDebt || s.purchasesBeforeCompanion != some true ||
           (x.courtPayments.getD []).any (fun r => ids.contains r.debtor || r.debtor == first.acquirer) ||

@@ -57,7 +57,7 @@ instance : ToJson StatementSet351 where
     ("corporationExceptionReturns",toJson report.corporationExceptionReturns),
     ("permanentRecords",toJson report.permanentRecords),
     ("amountDenominator",toJson report.amountDenominator)]
-deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, JointNoteOrganizationCost, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
+deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, JointNoteOrganizationCost, StandaloneTargetBlockPrices, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
 deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio
 deriving instance FromJson, ToJson for InKindRedemption
 deriving instance FromJson for AwardPriceExchange
@@ -91,7 +91,12 @@ deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledC
 deriving instance ToJson for NoteCollectionYear, KnownNoteCollections, EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
 deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, BlockRecovery304, ForeignRedemptionPosting, ParentBasisRange
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
-deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
+instance : ToJson TargetPurchaseAmount304 := ⟨fun p =>
+  let fields := [("lot",toJson p.lot),("proceeds",toJson p.proceeds),("sellerBasis",toJson p.sellerBasis),
+    ("realized",toJson p.realized),("recognized",toJson p.recognized),("buyerBasis",toJson p.buyerBasis),
+    ("lossReview",toJson p.lossReview)]
+  Json.mkObj (fields ++ (p.originalFMV.map (fun amount => ("originalFMV",toJson amount))).toList)⟩
+deriving instance ToJson for DeemedTargetBlock304
 deriving instance ToJson for FounderServiceShareForfeiture, RestrictedFounderPosting
 instance : ToJson JointTargetPrice304 := ⟨fun p =>
   let fields := [("cash",toJson p.cash),("purchaserNote",toJson p.purchaserNote),("issuerStock",toJson p.issuerStock)]

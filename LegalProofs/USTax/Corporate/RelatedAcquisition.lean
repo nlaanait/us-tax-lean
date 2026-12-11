@@ -483,10 +483,23 @@ structure JointNoteOrganizationCost where
   recordReference : String
   deriving Repr, BEq
 
+/-- A bona fide contract records cash allocated to each block. The
+independent-price finding excludes a gift, capital contribution, support,
+compensation and a constructive distribution as causes of a price difference.
+That finding does not displace a statutory section 304 deemed redemption. -/
+structure StandaloneTargetBlockPrices where
+  cashByLot : List (Nat × Nat)
+  bonaFideCashOnly : Bool
+  recordReference : String
+  deriving Repr, BEq
+
 structure RelatedAcquisition where
   /-- Additional identified blocks sold by this same seller for one cash price,
   in a standalone purchase or purchase series. The named lot is the first block. -/
   additionalTargetLots : Option (List Nat) := none
+  /-- Contract cash assigned to each block of a standalone purchase.
+  This cash price need not equal the block's independently recorded FMV. -/
+  standaloneTargetBlockPrices : Option StandaloneTargetBlockPrices := none
   owner : Nat
   lot : Nat
   issuer : Nat
@@ -853,6 +866,7 @@ structure TargetPurchaseAmount304 where
   recognized : Option Int
   buyerBasis : Option Nat
   lossReview : Option FormationReview
+  originalFMV : Option Nat := none
   deriving Repr, BEq
 
 /-- A target block transferred in the deemed §351 issuance under §304(a)(1).
