@@ -4869,8 +4869,12 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       t.purpose == .gift || (independentElectedAward t && t.sourceTransfer.any (fun source =>
         source < i && x.founderTransfers[source]?.any (fun earlier =>
           earlier.purpose == .gift && earlier.recipient == t.payer))))
+  let terminalUnelectedPattern := x.founderTransfers.dropLast.all independentElectedAward &&
+    x.founderTransfers.getLast?.any (fun t => t.sourceTransfer.isNone &&
+      (t.serviceFacts.bind (·.restrictedIssuerAward)).any (fun a => !a.validElection &&
+        a.priceExchange.any (·.independentClosingAfterFounderIssuance)))
   let sequentialAwards := x.founderTransfers.length > 1 && independentAwardContext &&
-    (x.founderTransfers.all independentElectedAward || tracedGiftThenAward)
+    (x.founderTransfers.all independentElectedAward || tracedGiftThenAward || terminalUnelectedPattern)
   let awardClosing := fun (t : FounderShareTransfer) =>
     (t.serviceFacts.bind (·.restrictedIssuerAward)).bind (·.priceExchange)
   let closingDate := fun t => ((awardClosing t).bind (·.closing)).getD x.date
@@ -5115,6 +5119,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
   let mut pending := false
   let mut pendingAwards : List (FormationResult → FormationResult) := []
   for ((t,cls),index) in transfers.zipIdx do
+    let terminalUnelected := sequentialAwards && terminalUnelectedPattern && index+1 == transfers.length
     let some c := classes.find? (fun c => c.stockClass == cls) | throw (review .invariant "missingFounderClass" "Reg. §1.351-1(b)" "missing transfer class")
     let awardExchange := awardClosing t
     let awardValue := awardExchange.bind (·.closingShareValue)
@@ -5258,7 +5263,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       if e.propertyShares == 0 || e.propertyShares ≥ t.shares || a.amountPaidToPayingFounder != 0 ||
           a.priceProperties.any (fun p => p.marketValue == 0 || (x.parties.flatMap (·.lots)).any (·.id == p.asset)) ||
           e.portfolioBeforePayment.any (·.closing != closingDate t) ||
-          e.postAwardTaxHoldings.any (fun tax => a.validElection != awardLedgerMatches tax) ||
+          (!terminalUnelected && e.postAwardTaxHoldings.any (fun tax => a.validElection != awardLedgerMatches tax)) ||
           a.firstEvent.any (fun event => !calendarDate event.date || event.date ≤ closingDate t) then
         throw invalid
       let closingValueReview := review .missing "awardPriceClosingValue" "§83(a),(b), Reg. §1.83-2(a)"
@@ -5321,10 +5326,13 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               x.awardPropertySubscription.isSome || investmentInteraction ||
               x.parties.any (fun p => !p.preferredIssues.isEmpty || p.nonqualifiedPreferred > 0) ||
               x.foreignParty || x.international.isSome
-          if !outsideScope then
+          if !outsideScope && !terminalUnelected then
             if let some tax := e.postAwardTaxHoldings then
               if a.validElection != awardLedgerMatches tax then throw invalid
           let determination : Except FormationReview Bool := do
+            if terminalUnelected && e.postAwardTaxHoldings.all awardLedgerMatches then
+              throw (review .missing "awardPriceUnvestedRegister" "§83(a)–(b), Reg. §1.83-1(a)"
+                "supply the actual tax register after the final unelected award, including who owns the nonvested shares and whether the separately priced shares have vested")
             if outsideScope || (!a.validElection && e.postAwardTaxHoldings.isSome) then
               throw scope
             let some tax := e.postAwardTaxHoldings |

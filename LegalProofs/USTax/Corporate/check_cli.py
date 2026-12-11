@@ -1406,14 +1406,38 @@ def check_father_and_son(executable: Path) -> None:
         elif contradictory == "wrongRegister":
             entry["priceExchange"]["postAwardTaxHoldings"] = malformed["holdings"]
         else:
-            malformed["founderTransfers"][1]["serviceFacts"]["restrictedIssuerAward"]["validElection"] = False
+            malformed["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["validElection"] = False
         rejected = award_series(malformed,dict(awards_base,awardPriceClosings=dated_records))
         expected = "awardPriceLinkedClosing" if contradictory == "unmodeledCompanion" else "awardPriceShareEvidence"
         assert rejected["code"] == expected, rejected
+    prior_unelected = deepcopy(dated)
+    prior_unelected["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["validElection"] = False
+    dependent = award_series(prior_unelected,dict(awards_base,awardPriceClosings=dated_records))
+    assert (dependent["kind"],dependent["code"]) == ("gap","awardPriceLinkedClosing"),dependent
     unelected_companion = deepcopy(dated)
     unelected_companion["founderTransfers"][1]["serviceFacts"]["restrictedIssuerAward"]["validElection"] = False
-    unsupported = award_series(unelected_companion,dict(awards_base,awardPriceClosings=dated_records))
-    assert (unsupported["kind"],unsupported["code"]) == ("gap","awardPriceLinkedClosing"),unsupported
+    unsettled = award_series(unelected_companion,dict(awards_base,awardPriceClosings=dated_records))
+    assert unsettled["status"] == "pendingIndependentAward" and unsettled["awardIndex"] == 1,unsettled
+    assert unsettled["awardReview"]["code"] == "awardPriceUnvestedRegister",unsettled
+    prior = unsettled["originalFormation"]
+    assert [(t["payer"], t["recipient"], t["recipientServiceIncome"]) for t in prior["knownFounderTransfers"]] == [(0, 1, 5000)],prior
+    closing_reports = unsettled["reporting"]["awardPriceClosings"]
+    assert closing_reports[0] == report["awardPriceClosings"][0],closing_reports
+    assert closing_reports[1]["issue"]["code"] == "awardPriceUnvestedRegister",closing_reports
+    assert closing_reports[1]["statements"] is None,closing_reports
+
+    no_first_value["founderTransfers"][1]["serviceFacts"]["restrictedIssuerAward"]["validElection"] = False
+    both_pending = award_series(no_first_value,dict(awards_base,awardPriceClosings=dated_records))
+    assert both_pending["awardReview"]["code"] == "awardPriceClosingValue",both_pending
+    final_open = both_pending["originalFormation"]
+    assert final_open["awardIndex"] == 1 and final_open["awardReview"]["code"] == "awardPriceUnvestedRegister",both_pending
+
+    corrected = deepcopy(unelected_companion)
+    first_price,final_price = [t["serviceFacts"]["restrictedIssuerAward"]["priceExchange"] for t in corrected["founderTransfers"]]
+    final_price["postAwardTaxHoldings"] = deepcopy(first_price["postAwardTaxHoldings"])
+    property_timing_open = award_series(corrected,dict(awards_base,awardPriceClosings=dated_records))
+    assert property_timing_open["awardReview"]["code"] == "awardPriceCompanionScope",property_timing_open
+    assert property_timing_open["reporting"]["awardPriceClosings"][0] == report["awardPriceClosings"][0],property_timing_open
     wrong_value = deepcopy(dated)
     wrong_value["founderTransfers"][1]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"].update(
         sameShareValueAsOriginal=True)
