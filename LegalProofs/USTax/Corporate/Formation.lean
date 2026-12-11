@@ -5022,8 +5022,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               a.priceProperties.any (fun p => p.marketValue == 0 ||
                 (x.parties.flatMap (·.lots)).any (·.id == p.asset)) then throw invalid
           if !singleAwardClosing && !sequentialAwards then throw linkedIssue
-          let scope := review .gap "awardPriceCompanionScope" "§§83, 351, 358, 362, 1223"
-            "determine the independent award when the issuer portfolio, binding disposition, companion regime or qualified-share forfeiture affects the result"
+          let scope := awardPriceCompanionScope
           if e.postAwardTaxHoldings.any (fun tax =>
               !(tax.map (fun h => (h.owner,h.stockClass))).Nodup ||
               tax.any (fun h => h.shares == 0 || !x.holdings.any (fun existing =>
@@ -5031,9 +5030,6 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               e.portfolioBeforePayment.any (·.closing != closingDate t) ||
               e.retainedInvestmentAssetsValue.any (fun v =>
                 e.portfolioBeforePayment.all (·.otherAssetsValue < v)) then throw invalid
-          let qualifiedForfeiture := a.validElection &&
-            a.firstEvent.any (fun | .forfeiture .. => true | _ => false) &&
-            e.postAwardTaxHoldings.any (controls [t.recipient])
           let investmentInteraction := e.postAwardTaxHoldings.any (controls [t.recipient]) &&
             (x.investment.ricOrReit || x.investment.plannedCompany.isSome ||
               x.investment.laterDiversification || x.postLookThrough.isSome)
@@ -5045,7 +5041,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             if let some tax := e.postAwardTaxHoldings then
               if a.validElection != awardLedgerMatches tax then throw invalid
           let determination : Except FormationReview Bool := do
-            if outsideScope || qualifiedForfeiture || (!a.validElection && e.postAwardTaxHoldings.isSome) then
+            if outsideScope || (!a.validElection && e.postAwardTaxHoldings.isSome) then
               throw scope
             let some tax := e.postAwardTaxHoldings |
               throw (review .missing "awardPriceTaxOwnership" "§83(b), §351(a), Reg. §1.83-1(a)"

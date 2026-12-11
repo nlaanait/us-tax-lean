@@ -92,7 +92,7 @@ deriving instance ToJson for EarnoutYearPosting, EarnoutPosting, RelatedContinge
 deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, BlockRecovery304, ForeignRedemptionPosting, ParentBasisRange
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
 deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
-deriving instance ToJson for RestrictedFounderPosting
+deriving instance ToJson for FounderServiceShareForfeiture, RestrictedFounderPosting
 deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, JointNotePriceBounds, JointTargetPrice304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, ConduitDistributionFacts, ConduitDirectValue, StockConduitRedemption
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock

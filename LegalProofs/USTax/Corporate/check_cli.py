@@ -1079,9 +1079,39 @@ def check_father_and_son(executable: Path) -> None:
             documented_award.pop("priceLossDisallowed267")
         documented_award["firstEvent"] = {"forfeiture": dict(date=20260630)}
         if not outsider:
-            pending = candidate_result()
-            assert pending["awardReview"]["code"] == "awardPriceCompanionScope"
-            assert pending["originalFormation"] == no_election["originalFormation"]
+            for election, stock_basis, inside_basis in ((False,6100,1000),(True,6000,1100)):
+                documented_award["priceExchange"]["reduceStock"] = election
+                for refund in (0,200):
+                    documented_award["forfeiturePriceRefund"] = refund
+                    posted = candidate_result()
+                    assert "postings" in posted,posted
+                    f, s, service, event = paid_rows(posted)
+                    assert event["priceSection351"] is True,posted
+                    assert event["employee"]["closingBasis"] == stock_basis*unit,event
+                    assert service["compensationIncome"] == 5000*unit,service
+                    assert event["priceProperties"][0]["issuerReceiptBasis"] == inside_basis*unit,event
+                    assert event["employee"]["dispositionRealization"] is None,event
+                    assert event["forfeitureBasisReview"]["code"] == "awardPriceForfeitureDestination",event
+                    assert event["serviceShareForfeiture"] == dict(
+                        shares=50,amountPaid=0,refund=0,recognizedLoss=0,saleOrExchange=True),event
+                    assert event["propertyShareForfeitureRefund"] == refund*unit,event
+                for recipient_is_founder in (False,True):
+                    documented_award["forfeitedToPayingFounder"] = recipient_is_founder
+                    event = paid_rows(candidate_result())[3]
+                    assert event["serviceShareForfeiture"]["recognizedLoss"] == 0,event
+                    assert event["forfeitureBasisReview"]["code"] == "awardPriceCompanionScope",event
+                    assert event["payerBasisInForfeitedStock"] is None,event
+                assert event["payerForfeitureIncome"] == 3000*unit and event["issuerForfeitureIncome"] == 5000*unit,event
+                documented_award.pop("forfeiturePriceRefund")
+                unstated = paid_rows(candidate_result())[3]
+                assert unstated["propertyShareForfeitureRefund"] is None,unstated
+                assert unstated["serviceShareForfeiture"]["refund"] == 0,unstated
+                assert unstated["payerForfeitureIncome"] == event["payerForfeitureIncome"],unstated
+                assert unstated["issuerForfeitureIncome"] == event["issuerForfeitureIncome"],unstated
+                assert unstated["payerBasisInForfeitedStock"] is None,unstated
+                assert unstated["forfeitureBasisReview"]["code"] == "awardPriceForfeitureRefund",unstated
+                documented_award.pop("forfeitedToPayingFounder")
+            documented_award["priceExchange"].pop("reduceStock")
         else:
             assert paid_rows(candidate_result())[3]["employee"]["dispositionRealization"] == -1000 * unit
         documented_award.pop("firstEvent")

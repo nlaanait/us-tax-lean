@@ -196,6 +196,9 @@ structure FounderPricePropertyPosting where
   employeeLongTermCollectible : Option Bool
   deriving Repr, BEq
 
+def awardPriceCompanionScope := review .gap "awardPriceCompanionScope" "§§83, 351, 358, 362, 1223"
+  "determine the independent award when the issuer portfolio, binding disposition, or companion regime affects the result"
+
 def awardPriceExchangeEvidence := review .missing "awardPriceExchangeEvidence" "§§83, 351, 358, 362, Reg. §1.1032-1(d)"
       "supply an affirmative separate taxable disposition finding or the identified property shares and exchange-closing facts"
 
@@ -420,6 +423,16 @@ structure AwardPropertySharePortion where
   holdingPeriodRunsAfter : Option Nat
   deriving Repr, BEq
 
+/-- Section 83(b) forfeiture of the service shares apart from the fully
+priced property shares. No compensation basis becomes a forfeiture loss. -/
+structure FounderServiceShareForfeiture where
+  shares : Nat
+  amountPaid : Nat
+  refund : Nat
+  recognizedLoss : Nat
+  saleOrExchange : Bool
+  deriving Repr, BEq
+
 structure RestrictedFounderPosting where
   employee : AwardPosting83
   inclusionDate : Option Nat
@@ -441,6 +454,9 @@ structure RestrictedFounderPosting where
   serviceSharesHoldingPeriodRunsAfter : Option Nat := none
   priceHoldingPeriodReview : Option FormationReview := none
   forfeitureIsSaleOrExchange : Option Bool := none
+  serviceShareForfeiture : Option FounderServiceShareForfeiture := none
+  propertyShareForfeitureRefund : Option Nat := none
+  forfeitureBasisReview : Option FormationReview := none
   payerBasisInForfeitedStock : Option Nat := none
   deriving Repr, BEq
 
@@ -567,7 +583,9 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
       remainingBasisAfterEvent := old.remainingBasisAfterEvent.map fun _ =>
         if f.restrictedIssuerAward.any (fun a => a.firstEvent.any fun | .vest .. => true | _ => false)
         then basis else 0
-      dispositionRealization := old.dispositionRealization.map (· + (old.closingBasis : Int) - basis)
+      dispositionRealization := if f.restrictedIssuerAward.any (fun a =>
+          a.firstEvent.any fun | .forfeiture .. => true | _ => false) then none
+        else old.dispositionRealization.map (· + (old.closingBasis : Int) - basis)
       holdingPeriodRunsAfter := none}
   let closingIncome := (employee.map (·.closingIncome)).getD value
   let eventIncome := employee.bind (·.eventCompensation)
@@ -666,8 +684,9 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
       let payerIncome := if a.forfeitedToPayingFounder == some false then some 0 else
         unspentBasis.bind fun n => if n == 0 || a.forfeitedToPayingFounder == some true then some n else none
       restricted := some {
-        payerBasisInForfeitedStock := if forfeit && a.forfeitedToPayingFounder == some true then
-          payerIncome.map (· + a.forfeiturePriceRefund.getD 0) else none
+        payerBasisInForfeitedStock :=
+          if forfeit && a.forfeitedToPayingFounder == some true && priceSection351 != some true then
+            payerIncome.map (· + a.forfeiturePriceRefund.getD 0) else none
         payerCash := if property.isEmpty then payerDistribution else none
         payerDistribution, priceProperties := property
         priceSection351, propertySharePortions := portions
@@ -682,7 +701,26 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
           (review .missing "awardPropertyStockHoldingPeriod" "§§83(f), 1223, Reg. §1.83-4(a)"
             "establish §1223(1) asset eligibility and holding period separately for shares attributed to the exchanged parcel and services")
           else none
-        forfeitureIsSaleOrExchange := if forfeit then some a.validElection else none,
+        forfeitureIsSaleOrExchange := if forfeit && priceSection351 != some true then some a.validElection else none,
+        serviceShareForfeiture := if forfeit && priceSection351 == some true && a.validElection then
+          a.priceExchange.map (fun e => ⟨shares-e.propertyShares,0,0,0,true⟩)
+          else none,
+        propertyShareForfeitureRefund := if forfeit && priceSection351 == some true then
+          a.forfeiturePriceRefund else none,
+        forfeitureBasisReview := if forfeit && priceSection351 == some true then
+          if a.forfeitedToPayingFounder.isNone then some
+            (review .missing "awardPriceForfeitureDestination" "§§83, 302, 1001"
+              "identify whether the paid shares return to the issuing corporation or to the paying founder")
+          else if a.forfeiturePriceRefund.isNone then some
+            (review .missing "awardPriceForfeitureRefund" "§§83, 358, 1001"
+              "establish the cash price refunded for the paid shares, including an express zero refund")
+          else
+            let message := if a.forfeitedToPayingFounder == some true then
+              "determine whether the return of the paid shares uses the §83(b) amount-paid measure or ordinary realization against their §358 basis"
+              else
+                "determine whether the issuer reacquisition of the paid shares follows the §83(b) forfeiture measure or the applicable redemption rules"
+            some {awardPriceCompanionScope with message}
+          else none,
         employee := emp, inclusionDate := inclusion, providerTaxYearEnd := providerEnd,
         issuerDeductionTaxYearEnd := issuerEnd, eventIssuerDeduction := eventIncome.bind fun n =>
           if n == 0 then some 0 else allowed,
