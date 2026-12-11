@@ -1951,6 +1951,8 @@ structure FounderGiftDraw where
   earlierUnpricedDraw : Option Nat := none
   giftTaxBasisIncrease : Nat := 0
   historicalShareBounds : Option MoneyBounds := none
+  recipientGainBasis : Option Nat := none
+  recipientLossBasis : Option Nat := none
   deriving Repr, BEq
 
 /-- A later gift from a documented prior receipt. These shares consume
@@ -4532,6 +4534,34 @@ private structure FounderBlock where
   contract : Option FounderOriginalContract := none
   deriving Inhabited
 
+/-- Receipt basis is determined if the actual draw exhausts the known pool
+or every available block has the same gain and loss basis per share. -/
+private def giftPoolKnownBasis (blocks : List FounderBlock) (stock : FounderClass) (count : Nat) :
+    Except FormationReview (Option (Nat × Nat)) := do
+  let sourceRates := blocks.mapM fun block =>
+    block.basis.map fun (gain,loss) => (block.shares,gain,loss)
+  let some rates := sourceRates | return none
+  let some (firstShares,firstGain,firstLoss) := rates.head? | return none
+  if count == (blocks.map (·.shares)).sum then
+    let amounts ← rates.mapM fun (shares,gain,loss) => do
+      let fairValue ← allocate stock.value shares stock.shares
+      return (gain,min fairValue loss)
+    return some ((amounts.map Prod.fst).sum,(amounts.map Prod.snd).sum)
+  if rates.all (fun (shares,gain,loss) =>
+      gain*firstShares == firstGain*shares && loss*firstShares == firstLoss*shares) then
+    let gain ← allocate firstGain count firstShares
+    let loss ← allocate firstLoss count firstShares
+    let value ← allocate stock.value count stock.shares
+    return some (gain,min value loss)
+  return none
+
+example :
+    giftPoolKnownBasis [
+      {owner := 0, stockClass := 0, sourceTransfer := none, shares := 50, basis := some (20,20)},
+      {owner := 0, stockClass := 0, sourceTransfer := none, shares := 50, basis := some (90,90)}]
+      {stockClass := 0, shares := 100, value := 100, votes := 1} 100 = .ok (some (110,70)) := by
+  rfl
+
 private def FounderBlock.serviceKey (b : FounderBlock) : FounderBasisBlock :=
   b.sourceTransfer.elim (.original b.stockClass) (.fromTransfer ·)
 
@@ -5033,14 +5063,25 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       let draws ← transfers.zipIdx.filterMapM fun ((t,cls),i) => do
         if t.payer != payer || cls != stockClass || t.sourceTransfer.isSome then return none
         let value ← allocate c.value t.shares c.shares
-        if t.giftTaxBasisIncrease > value then throw invalidContractSource
         let historicalShareBounds ← if t.giftTaxBasisIncrease == 0 || earlier+unknownTiming+consolidatedShares != 0 ||
             historicalShares == 0 || currentShares == 0 then pure none else do
-          let some bounds := historicalGiftBounds historicalShares historicalBasis currentShares currentBasis
-                t.shares value t.giftTaxBasisIncrease | throw invalidContractSource
+          let historicalValue ← allocate c.value historicalShares c.shares
+          let currentValue ← allocate c.value currentShares c.shares
+          let some bounds := historicalGiftBounds historicalShares (min historicalBasis historicalValue)
+                currentShares (min currentBasis currentValue) t.shares value t.giftTaxBasisIncrease
+            | throw invalidContractSource
           pure (some bounds)
-        return some (⟨i,t.recipient,t.shares,value,none,t.giftTaxBasisIncrease,historicalShareBounds⟩ :
-          FounderGiftDraw)
+        let settled ← if earlier+unknownTiming != 0 || t.shares > total then pure none
+          else giftPoolKnownBasis eligible c t.shares
+        -- The capped basis subtracts each block's loss independently.
+        -- Its difference from the gift's value is the sum of item appreciation.
+        if t.giftTaxBasisIncrease > value-(settled.map Prod.snd).getD 0 then throw invalidContractSource
+        return some ({
+          transferIndex := i, recipient := t.recipient, shares := t.shares, value
+          giftTaxBasisIncrease := t.giftTaxBasisIncrease, historicalShareBounds
+          recipientGainBasis := settled.map (fun (gain,_) => gain+t.giftTaxBasisIncrease)
+          recipientLossBasis := settled.map (fun (_,loss) => loss+t.giftTaxBasisIncrease)
+        } : FounderGiftDraw)
       let consumed := (draws.map (·.shares)).sum
       if consumed > total+earlier+unknownTiming then throw invalidContractSource
       let mut availableEarlier := earlier
@@ -5163,7 +5204,24 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             else gift + payment.unallocated
           available := (key,⟨left.lower-most,left.upper-gift⟩) :: available
     let paid := if t.purpose == .gift then 0 else proceeds
-    if part.any (fun (gain,_) => gift > 0 && t.giftTaxBasisIncrease > value - max paid gain) then
+    -- Section 1015(a) caps loss basis at each identified block's value.
+    -- In a same-price chain of whole receipts, the next recipient can use the
+    -- existing aggregate loss basis because each component already obeys that cap.
+    let wholeGiftLoss ← if independentGifts && wholeGiftChain && allocated.length > 1 then
+      let losses ← allocated.mapM fun (_,shares,b) => do
+        let fairValue ← allocate c.value shares c.shares
+        return b.map (fun (_,loss) => min fairValue loss)
+      pure ((losses.mapM id).map List.sum)
+      else pure none
+    let itemizedWholeReceipt := independentGifts && wholeGiftChain &&
+      (wholeGiftLoss.isSome || t.sourceTransfer.isSome)
+    -- Reg. §1.1015-5(c)(3) incorporates the per-item gift-tax allocation in
+    -- (b)(1)(iii). The applicable amount for one item cannot use appreciation
+    -- from a different item. The aggregate supplied increase is supported up
+    -- to the sum of those separate caps.
+    if part.any (fun (gain,loss) => gift > 0 &&
+        t.giftTaxBasisIncrease > value - max paid
+          (if itemizedWholeReceipt then wholeGiftLoss.getD loss else gain)) then
       throw (review .invalid "giftAdjustmentValue" "§351(h)(3), §1015" "invalid gift-tax basis increase")
     let mut posting : Option AwardPosting83 := none
     let mut uncharacterizedAwardBasis := false
@@ -5340,15 +5398,6 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             let n ← (service.retainedBasisAdditions.lookup b.serviceKey).join
             return (g+n,l+n)
           return {b with basis := adjusted}
-    -- Section 1015(a) caps loss basis at each identified block's value.
-    -- In a same-price chain of whole receipts, the next recipient can use the
-    -- existing aggregate loss basis because each component already obeys that cap.
-    let wholeGiftLoss ← if wholeGiftChain && t.purpose == .gift && allocated.length > 1 then
-      let losses ← allocated.mapM fun (_,shares,b) => do
-        let fairValue ← allocate c.value shares c.shares
-        return b.map (fun (_,loss) => min fairValue loss)
-      pure ((losses.mapM id).map List.sum)
-      else pure none
     let received := if unresolved || uncharacterizedAwardBasis then none
       else if let some r := posting then some (r.closingBasis,r.closingBasis)
       else if gift == 0 then some (value,value)

@@ -10265,13 +10265,13 @@ def check_investment_instruments(executable: Path) -> None:
     pending_child_tax = cli_json([executable],input=json.dumps(child_tax),text=True)
     assert (pending_child_tax["kind"],pending_child_tax["code"]) == (
         "gap","partialInvestmentContract"),pending_child_tax
-    for addition in (0,1):
+    for root_adjustment,addition in product((0,1),(0,1)):
         exhausted = deepcopy(onward)
         for owner, shares in ((0,0),(1,1),(2,101)):
             exhausted["parties"][owner]["stockValue"] = shares
             exhausted["holdings"][owner]["shares"] = shares
         exhausted["holdings"] = [h for h in exhausted["holdings"] if h["shares"]]
-        exhausted["founderTransfers"][0].update(shares=100,giftTaxBasisIncrease=0)
+        exhausted["founderTransfers"][0].update(shares=100,giftTaxBasisIncrease=root_adjustment)
         exhausted["founderTransfers"][1].update(shares=100,giftTaxBasisIncrease=addition)
         exact = cli_json([executable],input=json.dumps(exhausted),text=True)
         assert exact["status"] == "mixed",exact
@@ -10279,11 +10279,12 @@ def check_investment_instruments(executable: Path) -> None:
         root_gift, = next(p["outgoingFounderTransfers"] for p in rows if p["owner"]==0)
         final_gift, = next(p["outgoingFounderTransfers"] for p in rows if p["owner"]==1)
         units = exact["amountDenominator"]
-        assert root_gift["recipientGainBasis"] == root_gift["recipientLossBasis"] == 20*units,exact
-        assert final_gift["recipientGainBasis"] == final_gift["recipientLossBasis"] == (20+addition)*units,exact
+        assert root_gift["recipientGainBasis"] == root_gift["recipientLossBasis"] == (20+root_adjustment)*units,exact
+        assert final_gift["recipientGainBasis"] == final_gift["recipientLossBasis"] == (20+root_adjustment+addition)*units,exact
     loss_chain = deepcopy(exhausted)
     loss_chain["parties"][0]["lots"][0]["basis"] = 90
-    loss_chain["founderTransfers"][1]["giftTaxBasisIncrease"] = 0
+    for step in loss_chain["founderTransfers"]:
+        step["giftTaxBasisIncrease"] = 0
     dual = cli_json([executable],input=json.dumps(loss_chain),text=True)
     assert dual["status"] == "mixed",dual
     dual_rows = dual["qualifiedPostings"] + dual["taxablePostings"]
@@ -10300,6 +10301,24 @@ def check_investment_instruments(executable: Path) -> None:
     assert pending["status"] == "pendingFounderGiftPools",pending
     root_pool, = pending["giftPools"]
     assert [(g["shares"],g["grossGift"]) for g in root_pool["onwardGifts"]] == [(3,3)],pending
+    full_root, = root_pool["draws"]
+    assert (full_root["recipientGainBasis"],full_root["recipientLossBasis"]) == (
+        21*pending["amountDenominator"],21*pending["amountDenominator"]),pending
+    for audit, basis, chain in product((False,True),(81,90),(loss_chain,untraced_child)):
+        cold = deepcopy(chain)
+        cold["parties"][0]["lots"][0]["basis"] = basis
+        cold["founderTransfers"][0]["giftTaxBasisIncrease"] = 1
+        invalid = cli_json([executable,*(["--v1"] if audit else [])],input=json.dumps(cold),text=True)
+        assert invalid["kind"] == "invalid" and invalid["code"] in (
+            "giftAdjustmentValue","founderContractSource"),invalid
+    for audit, basis in product((False,True),(81,90)):
+        alternative = deepcopy(untraced_child)
+        alternative["parties"][0]["lots"][0]["basis"] = basis
+        alternative["founderTransfers"][0]["giftTaxBasisIncrease"] = 0
+        settled = cli_json([executable,*(["--v1"] if audit else [])],input=json.dumps(alternative),text=True)
+        draw, = settled["giftPools"][0]["draws"]
+        units = settled["amountDenominator"]
+        assert (draw["recipientGainBasis"],draw["recipientLossBasis"]) == ((basis+19)*units,100*units),settled
     self_source = dict(onward,founderTransfers=[onward["founderTransfers"][0],
         dict(onward["founderTransfers"][1],sourceTransfer=1)])
     invalid = cli_json([executable],input=json.dumps(self_source),text=True)
