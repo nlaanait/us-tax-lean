@@ -6505,9 +6505,98 @@ def check_related_and_liabilities(executable: Path) -> None:
             assert unknown_shares["stockPurchase"]["posting"]["jointTargetPrice"] == known["jointTargetPrice"]
             retained_expense = run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=4),
                                    holdings=cap(votes))
-            assert retained_expense["formation"]["kind"] == "gap"
-            assert retained_expense["formation"]["code"] == "splitInstallmentNote", retained_expense
-            assert retained_expense["stockPurchase"]["posting"]["sellerRealizedGain"] is not None
+            pending_cost = retained_expense["formation"]
+            assert pending_cost["status"] == "pendingJointNoteCompanionCost", pending_cost
+            missing_fee = pending_cost["review"]
+            assert missing_fee["kind"] == "missing" and missing_fee["code"] == "jointNoteCompanionCostRecords", retained_expense
+            priced_sale = retained_expense["stockPurchase"]["posting"]
+            assert Fraction(priced_sale["sellerRealizedGain"],retained_expense["amountDenominator"]) == Fraction(76,3), priced_sale
+            fee = dict(amount=1,recordReference="Owner-paid counsel invoice for negotiating the retained §351 property transfer")
+            witnessed = dict(treated,jointNoteRedemptionSellingCosts=4,jointNoteShareholderFacilitativeCost=fee)
+            researched = run(p,relatedAcquisition=witnessed,holdings=cap(votes))
+            assert researched["stockPurchase"] == retained_expense["stockPurchase"], researched
+            unaffected = dict(independent,lots=[dict(equipment,id=21,value=40,basis=15)],stockValue=40,
+                              issuedClasses=[dict(stockClass=0,shares=10,value=40)])
+            fee_table = [dict(owner=i,stockClass=0,shares=shares,votesPerShare=1)
+                         for i,shares in ((0,80),(1,10),(2,10))]
+            fee_reporting = dict(acquirer=dict(name="Purchaser",ownReturn=5),
+                transferors=[dict(owner=i,taxpayer=dict(name="Fee payer" if i==0 else "Other transferor",ownReturn=10+i))
+                             for i in (0,1)],
+                classes=[dict(stockClass=0,valuePerShare=4,venue="neither")],
+                rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+            with_other = run(p,parties=[p,unaffected],relatedAcquisition=witnessed,holdings=fee_table,reporting=fee_reporting)
+            filed = with_other["reporting"]
+            assert filed["actualReview"]["code"] == "splitInstallmentNote", filed
+            assert filed["corporationStatement"] is None, filed
+            other_return, = filed["transferorStatements"]
+            assert other_return["attachToReturns"] == [11], filed
+            fd = filed["amountDenominator"]
+            assert other_return["property"]["other"] == dict(marketValue=40*fd,adjustedBasis=15*fd), other_return
+
+            pending = researched["formation"]
+            assert pending["status"] == "pendingJointNoteCompanionCost", pending
+            den = researched["amountDenominator"]
+            assert pending["affectedOwner"] == 0 and pending["unclassifiedCost"] == den, pending
+            assert pending["beforeCost"]["status"] == "qualified", pending
+            assert Fraction(pending["invariantGain"]["section351b"],den) == Fraction(100,3), pending
+            actual_bounds = {r["lot"]:(Fraction(r["lower"],den),Fraction(r["upper"],den))
+                             for r in pending["corporateBasisRanges"]}
+            assert actual_bounds == {0:(Fraction(8,3),Fraction(11,3)),1:(Fraction(220,3),Fraction(223,3))}, pending
+            review = pending["review"]
+            assert review["kind"] == "gap" and review["code"] == "splitInstallmentNote", researched
+            assert "(g)(1) is reserved" in review["reason"] and "§362" in review["reason"], review
+            below_fee = run(p,relatedAcquisition=dict(witnessed,sellersInAcquirer=control(79,79)),holdings=cap(79))
+            below_pending = below_fee["formation"]
+            assert below_pending["beforeCost"]["status"] == "taxable", below_pending
+            assert below_pending["review"]["kind"] == "missing", below_pending
+            assert below_pending["review"]["code"] == "jointNoteTaxableFeeAllocation", below_pending
+            def retained_gains(output, rows):
+                unit = output["amountDenominator"]
+                return {r["lot"]:Fraction(r["recognized"],unit) for r in rows[0]["assetResults"]}
+            before_gains = retained_gains(below_fee,below_pending["beforeCost"]["postings"])
+            for taxable_lot in (0,1):
+                sold_fee = dict(witnessed,sellersInAcquirer=control(79,79),
+                                jointNoteShareholderFacilitativeCost=dict(fee,taxableDispositionLot=taxable_lot))
+                settled_fee = run(p,relatedAcquisition=sold_fee,holdings=cap(79))
+                assert settled_fee["formation"]["status"] == "taxable", settled_fee
+                gains = retained_gains(settled_fee,settled_fee["formation"]["postings"])
+                assert gains == {i:g-(i==taxable_lot) for i,g in before_gains.items()}, settled_fee
+                assert settled_fee["stockPurchase"] == below_fee["stockPurchase"], settled_fee
+                for r in settled_fee["formation"]["postings"][0]["assetResults"]:
+                    unit = settled_fee["amountDenominator"]
+                    assert Fraction(r["corporateBasis"],unit) == (100 if r["lot"]==1 else Fraction(40,3)), settled_fee
+            for existing_cost in (0,2):
+                cash_companion = dict(p,otherBoot=30,stockValue=100,
+                    issuedClasses=[dict(stockClass=0,shares=20,value=100)],
+                    purchaseNote=dict(note,lots=[stock_note,dict(issue_note,principal=0,receipts=[],
+                                                                 method="eligible",sellingCosts=existing_cost,
+                                                                 recapture=3 if existing_cost else 0)]))
+                cash_terms = dict(witnessed,sellersInAcquirer=control(79,79))
+                cash_before = run(cash_companion,relatedAcquisition=cash_terms,holdings=cap(79))
+                cash_gains = retained_gains(cash_before,cash_before["formation"]["beforeCost"]["postings"])
+                assert cash_gains[1] == 60-existing_cost, cash_before
+                if existing_cost:
+                    equipment_ledger = next(n for n in cash_before["formation"]["beforeCost"]["postings"][0]["installment"]
+                                            if n["lot"] == 1)
+                    assert equipment_ledger["immediateRecapture"] == 3*cash_before["amountDenominator"], cash_before
+                no_fee = dict(cash_companion,purchaseNote=dict(note,lots=[
+                    dict(stock_note,sellingCosts=4),cash_companion["purchaseNote"]["lots"][1]]))
+                no_fee_terms = dict(cash_terms,jointNoteShareholderFacilitativeCost=None)
+                cash_settled = run(no_fee,relatedAcquisition=no_fee_terms,holdings=cap(79))
+                assert retained_gains(cash_settled,cash_settled["formation"]["postings"]) == cash_gains, cash_settled
+                assert cash_settled["stockPurchase"] == cash_before["stockPurchase"], cash_settled
+                for taxable_lot in (0,1):
+                    cash_terms_selected = dict(cash_terms,jointNoteShareholderFacilitativeCost=
+                                               dict(fee,taxableDispositionLot=taxable_lot))
+                    cash_actual = run(cash_companion,relatedAcquisition=cash_terms_selected,holdings=cap(79))
+                    assert cash_actual["formation"]["status"] == "taxable", cash_actual
+                    assert retained_gains(cash_actual,cash_actual["formation"]["postings"]) == {
+                        i:g-(i==taxable_lot) for i,g in cash_gains.items()}, cash_actual
+                    assert cash_actual["stockPurchase"] == cash_before["stockPurchase"], cash_actual
+            for invalid_fee in (dict(fee,amount=2),dict(fee,recordReference=" "),dict(fee,taxableDispositionLot=9)):
+                bad = run(p,relatedAcquisition=dict(witnessed,jointNoteShareholderFacilitativeCost=invalid_fee),holdings=cap(votes))
+                assert bad["code"] == "jointNoteFacilitativeCostFacts" and bad["kind"] == "invalid", bad
+
             allocated = run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=5), holdings=cap(votes))
             assert run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=6),
                        holdings=cap(votes))["code"] == "jointNoteRedemptionExpenses"

@@ -573,7 +573,14 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
         (r.exchangeTreatment, r.issuerStockSales, r.sellerBasisOfStockSold, companion) then
       if f.deemed304.isSome then throw unexpectedIssue
       let sale : ExcludedProperty := ⟨r.owner,r.lot,⟨r.priority.redemptionProperty,basis⟩⟩
-      return {toStatementSet351 := ← actualStatements {x with relatedAcquisition := none} c f [sale] denominator}
+      let original := {x with relatedAcquisition := none}
+      if let .pendingJointNoteCompanionCost owner _ before _ _ issue := c then
+        let certain : List Settlement := match before with
+          | .qualified rows | .mixed rows _ => rows.filter (fun (row : Settlement) => row.owner != owner)
+          | _ => []
+        let forms ← actualStatements original (.qualified certain) f [sale] denominator
+        return {toStatementSet351 := withoutCorporateStatement forms, actualReview := some issue}
+      return {toStatementSet351 := ← actualStatements original c f [sale] denominator}
   let some (rest,p,l) := separatePurchase x purchase | throw compoundReport
   -- The undetermined cash seller remains an identified transaction party.
   -- The companion postings govern whose property enters actual statements.
@@ -1270,7 +1277,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
     let b := match r with | none => {} | some high => awardFilings x f high
     AwardFilings.combine (awardFilings x f distributor) (AwardFilings.agree a b)
   | .relatedRedemption _ | .undeterminedLeg _ | .pendingJointRedemption _ _ _
-  | .pendingJointNotePrice _ _ | .bindingOldShareDisposition .. | .otherTreatment _ => {}
+  | .pendingJointNoteCompanionCost .. | .pendingJointNotePrice _ _ | .bindingOldShareDisposition .. | .otherTreatment _ => {}
 termination_by result => sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
 
@@ -1607,6 +1614,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let remaining := {x with parties := parties}
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
       return ← formationFilingCore remaining r facts denominator snapshotToAssessmentScale
+  | .pendingJointNoteCompanionCost _ _ _ _ _ costReview => throw costReview
   | .pendingJointNotePrice _ priceReview => throw priceReview
   | _ => filingForIssuance x result f denominator snapshotToAssessmentScale
 termination_by sizeOf result

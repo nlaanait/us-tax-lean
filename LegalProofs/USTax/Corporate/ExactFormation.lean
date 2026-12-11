@@ -77,6 +77,7 @@ private def scaleAcquisition (k : Nat) (a : RelatedAcquisition) : RelatedAcquisi
           separateNotePrice := a.separateNotePrice.map (k*·)
           jointNoteRedemptionSellingCosts := a.jointNoteRedemptionSellingCosts.map (k*·)
           jointNoteShareholderOrganizationCost := a.jointNoteShareholderOrganizationCost.map (fun c => {c with amount := k*c.amount})
+          jointNoteShareholderFacilitativeCost := a.jointNoteShareholderFacilitativeCost.map (fun c => {c with amount := k*c.amount})
           debts := a.debts.map fun b => {b with amount := k*b.amount}
           retainedParentBasis := a.retainedParentBasis.map (k*·)
           corporateDividend := a.corporateDividend.map fun f => {f with blocks := f.blocks.map fun b =>

@@ -2094,6 +2094,9 @@ inductive FormationResult where
   | pendingRedemptionBasis (before : List Settlement) (owner remainingLower remainingUpper : Nat) (issue : FormationReview)
       (taxableCompanions : List TaxableSettlement := [])
   | pendingJointNotePrice (bounds : JointNotePriceBounds) (issue : FormationReview)
+  | pendingJointNoteCompanionCost (owner fee : Nat) (beforeCost : FormationResult)
+      (invariantGain : Option QualifiedExchangeGain) (assetBasis : List LiabilityBasisRange)
+      (issue : FormationReview)
   | pendingJointRedemption (owner : Nat) (operatingResults : List (Nat × Int × Nat))
       (issue : FormationReview)
   | principalUnderwriting (issuance : FormationResult) (resales : List PrincipalResalePosting)
@@ -5602,6 +5605,7 @@ def inferredWholeStockNotePrice (x : Exchange) (a : RelatedAcquisition) : Option
         a.route != .ordinary && seller.stockValue > 0 && seller.cash > 0 && f.principal < lot.value &&
         a.issuerSaleSchedule.isNone && a.redemptionSchedule.isNone &&
         a.jointNoteRedemptionSellingCosts.isNone && a.jointNoteShareholderOrganizationCost.isNone &&
+        a.jointNoteShareholderFacilitativeCost.isNone &&
         seller.cash * lot.value == (lot.value - f.principal) * total
       else f.principal == lot.value
     if seller.lots.length > 1 && f.principal > 0 && fullyPaid &&
@@ -5704,6 +5708,17 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
   let some seller := x.parties.find? (fun p => p.id == a.owner) | throw missingRelatedSeller
   let some lot := seller.lots.find? (fun l => l.id == a.lot) | throw missingRelatedLot
   validatePurchaseIdentity a lot
+  if let some fee := a.jointNoteShareholderFacilitativeCost then
+    let badFee := review .invalid "jointNoteFacilitativeCostFacts" "Reg. §1.263(a)-5(a)(5),(b),(k)"
+      "reconcile the shareholder-paid facilitation invoice to the independent exchange and the unsold portion of documented costs"
+    let documented : Option Bool := do
+      let note ← jointTargetNote x seller a
+      let costs ← a.jointNoteRedemptionSellingCosts
+      return costs+fee.amount == note.sellingCosts
+    if fee.amount == 0 || fee.recordReference.trimAscii.isEmpty || documented != some true ||
+        a.jointNoteShareholderOrganizationCost.isSome || a.issuerSaleSchedule.isNone ||
+        fee.taxableDispositionLot.any (fun id => !seller.lots.any (·.id == id)) ||
+        a.redemption.bind RedemptionFacts304.exchangeTreatment != some true then throw badFee
   -- Section 317(a) excludes the acquirer's own stock and stock rights.
   -- Preferred shares can nevertheless be other property for §351(b).
   let issuerBoot := rightsValue seller + seller.nonqualifiedPreferred
@@ -6045,10 +6060,13 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       let financed := (seller.purchaseNote.bind (fun n => n.lots.find? (·.lot == l.id))).elim 0 FinancedLot.principal
       return (l.id,(⟨cash,financed,l.value-(cash+financed+distributedValue l.id),tangiblePrice l.id⟩ : JointTargetPrice304))
     let cashByParcel := (lot.id,0) :: companionPrices.map (fun (id,row) => (id,row.cash + distributedValue id))
-    let residualNote := seller.purchaseNote.bind fun n =>
-      let residual := {n with lots := n.lots.map (fun f =>
+    let companionLedger := seller.purchaseNote.map fun n =>
+      {n with lots := n.lots.map (fun f =>
         if f.lot == lot.id then FinancedLot.unfinanced lot.id else f)}
-      if residual.principal != 0 then some residual else none
+    -- Closing expense and recapture records follow the retained parcels
+    -- even when the disposed stock took the entire purchaser note.
+    let residualNote := companionLedger.filter (fun n => n.principal != 0 ||
+      n.lots.any (fun l => l.sellingCosts+l.recapture > 0))
     let residual := {seller with
       cash := seller.cash-targetCash, otherBoot := seller.otherBoot-note.principal-distributedValue lot.id,
       purchaseNote := residualNote,
@@ -6144,14 +6162,59 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
           sellerBasisOfStockSold := some basis, acquiredLotBasis := some priceProperty
           stockPurchaseDate := some x.date, issuerStockSales := some sold, redemptionNote := timing}
         let organization := a.jointNoteShareholderOrganizationCost.elim 0 (·.amount)
-        if costs.any (fun sold => sold+organization == note.sellingCosts) && supportsCompanion then
-          -- Retain the documented gross cash weights after cutting the sold
-          -- target block. Reweighting would shift §351 boot to other parcels.
+        if let some soldCosts := costs then
+          let fee := note.sellingCosts - soldCosts - organization
+          if !supportsCompanion then
+            return .stockPurchaseWithFormation (.relatedRedemption known) (.undeterminedLeg splitNoteIssue)
+          -- Retain the documented gross weights after cutting the sold target
+          -- block. Reweighting would shift §351 boot to other parcels.
           let remaining := {residual with
             lots := seller.lots.map (fun l => if l.id == lot.id then
               {l with value := price.issuerStock, basis := l.basis-basis} else l)}
           let purchased : Position := ⟨a.acquirer,lot.exposure,priceProperty⟩
           let rest ← assessCompanion remaining [purchased]
+          if fee > 0 then
+            let ownQualified : Option Settlement := match rest with
+              | .qualified rows | .mixed rows _ => rows.find? (fun (row : Settlement) => row.owner == seller.id)
+              | _ => none
+            let taxableHolder := match rest with
+              | .taxable _ rows | .mixed _ rows => rows.any (fun (row : TaxableSettlement) => row.owner == seller.id)
+              | _ => false
+            if taxableHolder then
+              if let (some target, some finance) := (a.jointNoteShareholderFacilitativeCost.bind
+                  (·.taxableDispositionLot),companionLedger) then
+                if let some asset := remaining.lots.find? (·.id == target) then
+                  if finance.lots.any (·.lot == target) then
+                    let revised := {finance with lots := finance.lots.map fun r => if r.lot == target then
+                      let costs := r.sellingCosts+fee
+                      {r with sellingCosts := costs, recapture := min r.recapture (asset.value-(asset.basis+costs))}
+                      else r}
+                    return .stockPurchaseWithFormation (.relatedRedemption known)
+                      (← assessCompanion {remaining with purchaseNote := some revised} [purchased])
+            let fitsBasis := remaining.lots.all (fun l => l.basis+fee ≤ l.value)
+            let totalFMV := (remaining.lots.map (·.value)).sum
+            let margins ← remaining.lots.mapM fun l => do
+              let boot ← allocatedBoot remaining l totalFMV none cashByParcel
+              return boot == 0 || l.basis+boot+fee ≤ l.value
+            let invariantGain := ownQualified.bind fun q =>
+              if margins.all id then q.exchangeGain else none
+            let bounds := if fitsBasis then ownQualified.elim [] fun (q : Settlement) =>
+              q.lots.filterMap fun (row : BasisLot) => (remaining.lots.find? (·.id == row.lot)).map fun l =>
+                (⟨row.lot,row.corporateBasis,min l.value (row.corporateBasis+fee)⟩ : LiabilityBasisRange)
+              else []
+            let issue := if a.jointNoteShareholderFacilitativeCost.isNone then
+              review .missing "jointNoteCompanionCostRecords" "Reg. §1.263(a)-5(b),(k), §§358, 453"
+                "identify who paid the remaining fee, its amount and service, and whether it relates to the sale, organization, or retained property exchange"
+            else if ownQualified.isSome then
+              -- Reg. §1.263(a)-5(a)(5) requires capitalization in a §351
+              -- transfer. Paragraph (g)(1) reserves the basis treatment.
+              {splitNoteIssue with message :=
+                "Reg. §1.263(a)-5(a)(5),(b) requires capitalization of the documented shareholder fee. Paragraph (g)(1) is reserved. Determine whether the fee increases received-stock basis under §358, the pre-transfer asset basis carried over under §362, or another capital account."}
+            else
+              review .missing "jointNoteTaxableFeeAllocation" "Reg. §§1.263(a)-1(e)(1), 1.263(a)-4"
+                "allocate the shareholder fee between disposition of the identified retained property and acquisition of replacement stock for the separately taxable companion"
+            return .stockPurchaseWithFormation (.relatedRedemption known)
+              (.pendingJointNoteCompanionCost seller.id fee rest invariantGain bounds issue)
           if organization == 0 then return .stockPurchaseWithFormation (.relatedRedemption known) rest
           -- The documented shareholder bill is a cost of its issued shares.
           -- It changes neither the disposed share basis nor the note terms.

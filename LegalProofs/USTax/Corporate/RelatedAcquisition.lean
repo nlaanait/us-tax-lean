@@ -475,6 +475,16 @@ def ProprietaryGroup304.controlsFor (g : ProprietaryGroup304) (seller : Nat) : B
     (blockControl304 g.issuerBefore g.proprietaryOwners).controls &&
     (blockControl304 g.acquirerAfter g.proprietaryOwners).controls
 
+/-- Shareholder-paid bill identified as facilitating the independent exchange,
+with a reference for the service, payer and invoice. -/
+structure JointNoteFacilitativeCost where
+  amount : Nat
+  recordReference : String
+  /-- The documented fee belongs entirely to disposal of this retained lot
+  if the independent companion is taxable. -/
+  taxableDispositionLot : Option Nat := none
+  deriving Repr, BEq
+
 /-- Organization costs within the recorded target cost pool paid directly
 by the new shareholder to organize the acquirer. The evidence supports a
 shareholder capital cost, without reimbursement or an acquirer obligation. -/
@@ -543,6 +553,7 @@ structure RelatedAcquisition where
   combination of cash and the purchaser note, within the target's total costs. -/
   jointNoteRedemptionSellingCosts : Option Nat := none
   jointNoteShareholderOrganizationCost : Option JointNoteOrganizationCost := none
+  jointNoteShareholderFacilitativeCost : Option JointNoteFacilitativeCost := none
   /-- Each tangible asset distributed as consideration names its destination
   transferred lot. An absent trace leaves the mixed joint price open. -/
   jointNoteDistributedAssetLots : Option (List (Nat × Nat)) := none
