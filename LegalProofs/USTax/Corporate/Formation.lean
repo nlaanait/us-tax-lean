@@ -1948,6 +1948,18 @@ structure FounderGiftDraw where
   historicalShareBounds : Option MoneyBounds := none
   deriving Repr, BEq
 
+/-- A later gift from a documented prior receipt. These shares consume
+the immediate receipt's balance once and do not consume original shares
+again. Their gain and loss bases depend on that receipt's lot identities. -/
+structure FounderOnwardGift where
+  transferIndex : Nat
+  sourceTransfer : Nat
+  payer : Nat
+  recipient : Nat
+  shares : Nat
+  grossGift : Nat
+  deriving Repr, BEq
+
 structure FounderGiftPool where
   payer : Nat
   stockClass : Nat
@@ -1967,6 +1979,7 @@ structure FounderGiftPool where
   into an impossible result. -/
   historicalDraw : MoneyBounds
   draws : List FounderGiftDraw
+  onwardGifts : List FounderOnwardGift := []
   deriving Repr, BEq
 
 /-- Solve the per-gift §1015(d) cost ceiling for two homogeneous source
@@ -4855,11 +4868,22 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
   let independentGifts := x.ordinaryGiftHistories.isNone && x.international.isNone &&
     !x.foreignParty && otherContributions.isEmpty &&
     transfers.all (fun (t,_) => t.purpose == .gift)
-  let untracedSequence := independentGifts && transfers.length > 1 &&
-    transfers.all (fun (t,_) => t.sourceTransfer.isNone && t.sourceContract.isNone &&
-      !transfers.any (fun (other,_) => other.recipient == t.payer) &&
-      original.any (fun p => p.id == t.payer && p.investmentContractLots.isSome &&
-        !p.investmentContractPrice.any (·.firstAcquiredStock.isSome)))
+  let rootGifts := transfers.filter (fun (t,_) => t.sourceTransfer.isNone)
+  let indexedGifts := transfers.zipIdx
+  let wholeRegisteredRoots := rootGifts.all fun (t,cls) =>
+    original.any (fun p => p.id == t.payer &&
+      p.issuedClasses.any (fun c => c.stockClass == cls && c.shares == t.shares)) &&
+    before.any (fun h => h.owner == t.payer && h.stockClass == cls && h.shares == t.shares)
+  let wholeGiftChain := wholeRegisteredRoots && indexedGifts.all fun ((t,cls),i) =>
+    t.sourceTransfer.all fun source =>
+      source < i && (transfers[source]?).any fun (parent,parentClass) =>
+        parentClass == cls && parent.recipient == t.payer && parent.shares == t.shares
+  let untracedSequence := independentGifts && transfers.length > 1 && !rootGifts.isEmpty &&
+    indexedGifts.all (fun ((t,_),i) => t.sourceContract.isNone &&
+      (if t.sourceTransfer.isSome then t.giftTaxBasisIncrease == 0 || wholeGiftChain
+       else !indexedGifts.any (fun ((other,_),j) => j < i && other.recipient == t.payer) &&
+        original.any (fun p => p.id == t.payer && p.investmentContractLots.isSome &&
+          !p.investmentContractPrice.any (·.firstAcquiredStock.isSome))))
   let isolatedOriginalGift := independentGifts && (match transfers with
     | [(t,_)] => t.sourceTransfer.isNone && (t.giftTaxBasisIncrease == 0 || t.sourceContract.isSome)
     | _ => transfers.all (fun (t,_) => t.sourceTransfer.isSome || t.sourceContract.isSome ||
@@ -4919,8 +4943,28 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
   let consolidatedPool := transfers.any (fun (t,cls) =>
     (originalPool t.payer cls).any (·.contract == some .consolidated))
   if (untracedSequence || (independentGifts && allUntraced && consolidatedPool)) &&
-      transfers.all (fun (t,cls) => !(originalPool t.payer cls).isEmpty) then
-    let keys := (transfers.map (fun (t,c) => (t.payer,c))).eraseDups
+      !wholeGiftChain && rootGifts.all (fun (t,cls) => !(originalPool t.payer cls).isEmpty) then
+    let keys := (rootGifts.map (fun (t,c) => (t.payer,c))).eraseDups
+    let mut origins : List (Nat × (Nat × Nat)) := []
+    let mut balances : List (Nat × Nat) := []
+    let mut onward : List ((Nat × Nat) × FounderOnwardGift) := []
+    for ((t,cls),i) in indexedGifts do
+      let mut root := (t.payer,cls)
+      if let some source := t.sourceTransfer then
+        let available := do
+          let (parent,parentClass) ← transfers[source]?
+          let origin ← origins.lookup source
+          let remaining ← balances.lookup source
+          let c ← classes.find? (fun (c : FounderClass) => c.stockClass == cls)
+          if parent.recipient != t.payer || parentClass != cls || remaining < t.shares then none
+          else some (origin,remaining,c)
+        let some (origin,remaining,c) := available | throw invalidContractSource
+        let gross ← allocate c.value t.shares c.shares
+        root := origin
+        balances := (source,remaining-t.shares) :: balances
+        onward := onward ++ [(root,(⟨i,source,t.payer,t.recipient,t.shares,gross⟩ : FounderOnwardGift))]
+      origins := (i,root) :: origins
+      balances := (i,t.shares) :: balances
     let pools ← keys.mapM fun (payer,stockClass) => do
       let some c := classes.find? (·.stockClass == stockClass) | throw invalidContractSource
       let eligible := originalPool payer stockClass
@@ -4937,7 +4981,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       if earlier > held-total then throw invalidContractSource
       let unknownTiming := held-total-earlier
       let draws ← transfers.zipIdx.filterMapM fun ((t,cls),i) => do
-        if t.payer != payer || cls != stockClass then return none
+        if t.payer != payer || cls != stockClass || t.sourceTransfer.isSome then return none
         let value ← allocate c.value t.shares c.shares
         if t.giftTaxBasisIncrease > value then throw invalidContractSource
         let historicalShareBounds ← if t.giftTaxBasisIncrease == 0 || earlier+unknownTiming+consolidatedShares != 0 ||
@@ -4962,7 +5006,8 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       let upper := min (min fromContracts historicalShares) (individual.map (·.upper)).sum
       if lower > upper then throw invalidContractSource
       return (⟨payer,stockClass,historicalShares,historicalBasis,currentShares,currentBasis,
-        consolidatedShares,consolidatedBasis,earlier,unknownTiming,⟨lower,upper⟩,chronological⟩ : FounderGiftPool)
+        consolidatedShares,consolidatedBasis,earlier,unknownTiming,⟨lower,upper⟩,chronological,
+        onward.filterMap (fun (key,gift) => if key == (payer,stockClass) then some gift else none)⟩ : FounderGiftPool)
     let unresolvedGiftPool := review .missing "founderGiftPoolIdentification" "§§1012, 1015; Reg. §1.1012-1(c)"
       "establish each gift's identified shares or actual acquisition order in the shared stock pool"
     return .pendingFounderGiftPools pools unresolvedGiftPool first
@@ -5006,11 +5051,14 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     let earlier := before.any fun h =>
       h.owner == t.payer && h.stockClass == cls &&
       h.shares > ((opening.filter (fun b => b.owner == t.payer && b.stockClass == cls)).map (·.shares)).sum
-    if t.sourceContract.isNone && t.sourceTransfer.isNone &&
+    let wholeIssuedPool := !earlier && !pool.isEmpty && t.shares == (pool.map (·.shares)).sum
+    if t.sourceContract.isNone && t.sourceTransfer.isNone && !wholeIssuedPool &&
         (pool.any (·.contract == some .consolidated) || (earlier && pool.any (·.contract.isSome))) then
       return .pendingFounderGift ⟨t.payer,t.recipient,cls,t.shares,value,none,none⟩ basisIdentification first
     let mut selection : List (FounderBlock × Nat) := []
-    if let [a,b] := pool then
+    if wholeIssuedPool then
+      selection := pool.map fun b => (b,b.shares)
+    else if let [a,b] := pool then
       let some (aBasis,_) := a.basis | throw invalidContractSource
       let some (bBasis,_) := b.basis | throw invalidContractSource
       let totalShares := a.shares + b.shares
@@ -5242,11 +5290,20 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             let n ← (service.retainedBasisAdditions.lookup b.serviceKey).join
             return (g+n,l+n)
           return {b with basis := adjusted}
+    -- Section 1015(a) caps loss basis at each identified block's value.
+    -- In a same-price chain of whole receipts, the next recipient can use the
+    -- existing aggregate loss basis because each component already obeys that cap.
+    let wholeGiftLoss ← if wholeGiftChain && t.purpose == .gift && allocated.length > 1 then
+      let losses ← allocated.mapM fun (_,shares,b) => do
+        let fairValue ← allocate c.value shares c.shares
+        return b.map (fun (_,loss) => min fairValue loss)
+      pure ((losses.mapM id).map List.sum)
+      else pure none
     let received := if unresolved || uncharacterizedAwardBasis then none
       else if let some r := posting then some (r.closingBasis,r.closingBasis)
       else if gift == 0 then some (value,value)
       else part.map fun (gain,loss) =>
-        (max paid gain + t.giftTaxBasisIncrease, min value (max paid loss + t.giftTaxBasisIncrease))
+        (max paid gain + t.giftTaxBasisIncrease, min value (max paid (wholeGiftLoss.getD loss) + t.giftTaxBasisIncrease))
     let owned := if posting.any (!·.employeeOwnsAtClosing) then 0 else t.shares
     blocks := blocks ++ [⟨t.recipient,cls,some index,owned,received,none⟩]
     if unresolved || (t.purpose == .debtPayment && t.notePayments.isNone && (t.principalDischarged.isNone || t.creditorBasis.isNone)) then pending := true

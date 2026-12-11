@@ -10055,14 +10055,130 @@ def check_investment_instruments(executable: Path) -> None:
             d["historicalShareBounds"] for d in q["draws"]],scaled_pool
         assert scaled_pool["draws"][0]["giftTaxBasisIncrease"] == (
             multiplier*scaled_result["amountDenominator"]),scaled_pool
-    # An onward gift depends on the first gift's as-yet untraced basis,
-    # including the §1015(d) increase. The direct-pool result cannot assume it.
+    # A traced onward gift consumes its earlier receipt and inherits its
+    # unresolved original lot identity. The original pool is charged once.
     onward = dict(grouped,parties=[dict(grouped["parties"][0],stockValue=82),
         dict(grouped["parties"][1],stockValue=16),grouped["parties"][2]],
         holdings=[dict(h,shares=n) for h,n in zip(grouped["holdings"],(82,16,4))],
         founderTransfers=[adjusted["founderTransfers"][0],dict(gift,payer=1,recipient=2,shares=3,sourceTransfer=0)])
-    unavailable = cli_json([executable],input=json.dumps(onward),text=True)
-    assert unavailable["code"] == "partialInvestmentContract",unavailable
+    known_onward = cli_json([executable],input=json.dumps(onward),text=True)
+    assert known_onward["status"] == "pendingFounderGiftPools",known_onward
+    assert known_onward["basisReview"]["code"] == "founderGiftPoolIdentification",known_onward
+    assert known_onward["originalFormation"] == sequence["originalFormation"],known_onward
+    onward_pool, = known_onward["giftPools"]
+    onward_units = known_onward["amountDenominator"]
+    assert onward_pool["historicalDraw"] == dict(lower=2,upper=18),onward_pool
+    root_draw, = onward_pool["draws"]
+    assert (root_draw["transferIndex"],root_draw["shares"],root_draw["giftTaxBasisIncrease"]) == (0,18,onward_units)
+    child, = onward_pool["onwardGifts"]
+    assert child == dict(transferIndex=1,sourceTransfer=0,payer=1,recipient=2,shares=3,grossGift=3*onward_units),child
+    assert known_onward["reporting"]["corporationStatement"]["property"]["other"]["marketValue"] == (
+        81*known_onward["reporting"]["amountDenominator"]),known_onward
+    projected = cli_json([executable,"--v1"],input=json.dumps(onward),text=True)
+    projected_pool, = projected["giftPools"]
+    projected_units = projected["amountDenominator"]
+    assert projected_pool["historicalDraw"] == onward_pool["historicalDraw"],projected
+    assert projected_pool["draws"][0]["giftTaxBasisIncrease"] == projected_units,projected
+    assert projected_pool["onwardGifts"] == [
+        dict(child,grossGift=3*projected_units)],projected
+    multi_hop = deepcopy(onward)
+    multi_hop["parties"][2]["stockValue"] = 3
+    multi_hop["holdings"][2]["shares"] = 3
+    multi_hop["parties"].append(dict(grouped["parties"][2],id=3,lots=[],stockValue=1))
+    multi_hop["holdings"].append(dict(multi_hop["holdings"][2],owner=3,shares=1))
+    multi_hop["founderTransfers"].append(dict(gift,payer=2,recipient=3,shares=1,sourceTransfer=1))
+    inherited = cli_json([executable],input=json.dumps(multi_hop),text=True)
+    inherited_pool, = inherited["giftPools"]
+    inherited_units = inherited["amountDenominator"]
+    assert inherited_pool["historicalDraw"] == onward_pool["historicalDraw"],inherited_pool
+    assert [(r["transferIndex"],r["sourceTransfer"],r["shares"],r["grossGift"]) for r in
+            inherited_pool["onwardGifts"]] == [(1,0,3,3*inherited_units),(2,1,1,inherited_units)],inherited
+    wrong_owner = deepcopy(onward)
+    wrong_owner["parties"][0]["stockValue"] = 79
+    wrong_owner["holdings"][0]["shares"] = 79
+    wrong_owner["parties"][1]["stockValue"] = 19
+    wrong_owner["holdings"][1]["shares"] = 19
+    wrong_owner["founderTransfers"][1]["payer"] = 0
+    invalid = cli_json([executable],input=json.dumps(wrong_owner),text=True)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","founderContractSource"),invalid
+    wrong_class = deepcopy(onward)
+    wrong_class["parties"][1]["stockValue"] = 18
+    wrong_class["parties"][2]["stockValue"] = 2
+    wrong_class["holdings"][1]["shares"] = 18
+    wrong_class["holdings"][2]["shares"] = 1
+    wrong_class["holdings"].append(dict(owner=2,stockClass=1,shares=3,votesPerShare=0))
+    for owner,shares in ((0,82),(1,18),(2,1)):
+        wrong_class["parties"][owner]["issuedClasses"] = [dict(stockClass=0,shares=shares,value=shares)]
+    wrong_class["parties"][2]["issuedClasses"].append(dict(stockClass=1,shares=3,value=1))
+    wrong_class["founderTransfers"][0]["stockClass"] = 0
+    wrong_class["founderTransfers"][1]["stockClass"] = 1
+    invalid = cli_json([executable],input=json.dumps(wrong_class),text=True)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","founderContractSource"),invalid
+    child_tax = deepcopy(onward)
+    child_tax["founderTransfers"][1]["giftTaxBasisIncrease"] = 1
+    pending_child_tax = cli_json([executable],input=json.dumps(child_tax),text=True)
+    assert (pending_child_tax["kind"],pending_child_tax["code"]) == (
+        "gap","partialInvestmentContract"),pending_child_tax
+    for addition in (0,1):
+        exhausted = deepcopy(onward)
+        for owner, shares in ((0,0),(1,1),(2,101)):
+            exhausted["parties"][owner]["stockValue"] = shares
+            exhausted["holdings"][owner]["shares"] = shares
+        exhausted["holdings"] = [h for h in exhausted["holdings"] if h["shares"]]
+        exhausted["founderTransfers"][0].update(shares=100,giftTaxBasisIncrease=0)
+        exhausted["founderTransfers"][1].update(shares=100,giftTaxBasisIncrease=addition)
+        exact = cli_json([executable],input=json.dumps(exhausted),text=True)
+        assert exact["status"] == "mixed",exact
+        rows = exact["qualifiedPostings"]+exact["taxablePostings"]
+        root_gift, = next(p["outgoingFounderTransfers"] for p in rows if p["owner"]==0)
+        final_gift, = next(p["outgoingFounderTransfers"] for p in rows if p["owner"]==1)
+        units = exact["amountDenominator"]
+        assert root_gift["recipientGainBasis"] == root_gift["recipientLossBasis"] == 20*units,exact
+        assert final_gift["recipientGainBasis"] == final_gift["recipientLossBasis"] == (20+addition)*units,exact
+    loss_chain = deepcopy(exhausted)
+    loss_chain["parties"][0]["lots"][0]["basis"] = 90
+    loss_chain["founderTransfers"][1]["giftTaxBasisIncrease"] = 0
+    dual = cli_json([executable],input=json.dumps(loss_chain),text=True)
+    assert dual["status"] == "mixed",dual
+    dual_rows = dual["qualifiedPostings"] + dual["taxablePostings"]
+    for owner in (0,1):
+        step, = next(p["outgoingFounderTransfers"] for p in dual_rows if p["owner"]==owner)
+        assert step["recipientGainBasis"] == 109 * dual["amountDenominator"],dual
+        assert step["recipientLossBasis"] == 100 * dual["amountDenominator"],dual
+    untraced_child = deepcopy(exhausted)
+    for owner,shares in ((1,98),(2,4)):
+        untraced_child["parties"][owner]["stockValue"] = shares
+        next(h for h in untraced_child["holdings"] if h["owner"]==owner)["shares"] = shares
+    untraced_child["founderTransfers"][1].update(shares=3,giftTaxBasisIncrease=0)
+    pending = cli_json([executable],input=json.dumps(untraced_child),text=True)
+    assert pending["status"] == "pendingFounderGiftPools",pending
+    root_pool, = pending["giftPools"]
+    assert [(g["shares"],g["grossGift"]) for g in root_pool["onwardGifts"]] == [(3,3)],pending
+    self_source = dict(onward,founderTransfers=[onward["founderTransfers"][0],
+        dict(onward["founderTransfers"][1],sourceTransfer=1)])
+    invalid = cli_json([executable],input=json.dumps(self_source),text=True)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","founderContractSource"),invalid
+    for sibling_shares in (15,16):
+        chain = deepcopy(onward)
+        for owner,shares in ((1,16-sibling_shares),(2,4+sibling_shares)):
+            chain["parties"][owner]["stockValue"] = shares
+            chain["holdings"][owner]["shares"] = shares
+        chain["holdings"] = [h for h in chain["holdings"] if h["shares"]]
+        chain["founderTransfers"].append(dict(onward["founderTransfers"][1],shares=sibling_shares))
+        settlement = cli_json([executable],input=json.dumps(chain),text=True)
+        if sibling_shares == 15:
+            assert settlement["status"] == "pendingFounderGiftPools",settlement
+            result_pool, = settlement["giftPools"]
+            assert [r["shares"] for r in result_pool["onwardGifts"]] == [3,15],settlement
+            assert result_pool["historicalDraw"] == dict(lower=2,upper=18),settlement
+        else:
+            assert (settlement["kind"],settlement["code"]) == ("invalid","founderContractSource"),settlement
+    linked_service = dict(onward,founderTransfers=[onward["founderTransfers"][0],
+        dict(onward["founderTransfers"][1],purpose="compensation",
+             serviceFacts=dict(serviceRecipient="payingFounder",expense="ordinaryCurrent"))])
+    unresolved_service = cli_json([executable],input=json.dumps(linked_service),text=True)
+    assert (unresolved_service["kind"],unresolved_service["code"]) == (
+        "gap","partialInvestmentContract"),unresolved_service
     # Economic entitlements of 8.1 and 1.9 shares do not create
     # fractional voting shares. A single documented share combines the remainders.
     proportional_donee = dict(b,stockValue=20,lots=[dict(b["lots"][0],value=10,exposure=metals[0][0])])
