@@ -6183,7 +6183,15 @@ def check_related_and_liabilities(executable: Path) -> None:
         if cash:
             purchase = answer["stockPurchase"]["posting"]
             assert purchase["priority"]["redemptionProperty"] == purchase["acquiringDividend"] == cash
-            assert answer["formation"]["code"] == "combinedRelatedAcquisition"
+            result = answer["formation"]
+            if not subsidiary and held == 80:
+                assert result["status"] == "qualifiedPendingRedemptionBasis", result
+                assert purchase["beforeRedemptionBasis"] == 10000 and purchase["acquiredLotBasis"] == 20000
+                assert (result["remainingBasisLower"],result["remainingBasisUpper"]) == (3000,10000), result
+                row, = result["preRedemptionPostings"]
+                assert row["lots"][0]["recognized"] == 10000 and row["corporateBootGain"] == 0, row
+            else:
+                assert result["code"] == "combinedRelatedAcquisition", result
         else:
             assert answer["status"] == ("qualified" if held == 80 else "taxable")
             q, = answer["postings"]
@@ -6211,6 +6219,36 @@ def check_related_and_liabilities(executable: Path) -> None:
             r = ans["stockPurchase"]["posting"]
             assert r["acquiringDividend"] == r["priority"]["redemptionProperty"] == cash
             assert r["redeemedCorporation"] == (4 if subsidiary else 5)
+            if not subsidiary and common and held == 80:
+                formation = ans["formation"]
+                assert formation["status"] == "qualified", formation
+                assert (r["returnedBasis"],r["gainAboveBasis"],r["beforeRedemptionBasis"],r["acquiredLotBasis"]) == (
+                    0,0,10000,10000+preferred+warrants), r
+                row, = formation["postings"]
+                assert row["aggregateStockBasis"] == 10000 and row["stockClasses"] == [], row
+                assert row["lots"][0]["recognized"] == preferred+warrants, row
+                assert row["bootPropertyBasis"] == preferred+warrants and row["corporateBootGain"] == 0, row
+                class0 = dict(stockClass=0,shares=60,value=common)
+                first_value = common*3//5
+                two_classes = [dict(class0,value=first_value),
+                               dict(stockClass=2,shares=20,value=common-first_value)]
+                rebuilt_register = [dict(owner=0,stockClass=0,shares=60,votesPerShare=1),
+                                    dict(owner=2,stockClass=0,shares=20,votesPerShare=1),
+                                    dict(owner=0,stockClass=1,shares=1,votesPerShare=0),
+                                    dict(owner=0,stockClass=2,shares=20,votesPerShare=1)]
+                for classes, register, expected in (([class0],owners,[[0,60,10000]]),
+                                                      (two_classes,rebuilt_register,[[0,60,6000],[2,20,4000]])):
+                    traced = run(dict(ps,issuedClasses=classes),relatedAcquisition=acq,holdings=register)
+                    traced_redemption = traced["stockPurchase"]["posting"]
+                    traced_row, = traced["formation"]["postings"]
+                    assert traced_redemption["returnedBasis"] == 0 and traced_redemption["acquiredLotBasis"] == r["acquiredLotBasis"]
+                    assert traced_row["aggregateStockBasis"] == row["aggregateStockBasis"]
+                    class_basis = [dict(stockClass=cls,shares=shares,basis=basis) for cls,shares,basis in expected]
+                    assert traced_row["lots"] == row["lots"] and traced_row["stockClasses"] == class_basis, traced_row
+                    assert traced_row["originalPropertyClasses"] == class_basis, traced_row
+                short = run(ps,relatedAcquisition=dict(acq,acquiringAvailableEP=cash-1,issuingAvailableEP=0),
+                            holdings=owners)
+                assert short["formation"]["code"] == "combinedRelatedAcquisition", short
             if not subsidiary:
                 rs = dict(acq,redemption=dict(acq["redemption"],otherExchangeGround=True),
                           issuerSaleSchedule="uniformIssue")

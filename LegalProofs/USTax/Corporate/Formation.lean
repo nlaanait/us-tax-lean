@@ -6555,17 +6555,24 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       | _ => ([],[])
     let replaceSeller := fun (entry : Settlement) => ps.map fun q =>
       if q.owner != seller.id then q
-      else if jointCash then
-        {entry with section351Trace := q.section351Trace.map fun t => {t with cash := t.cash-priceProperty}}
-      else entry
+      else {entry with section351Trace := q.section351Trace.map fun t => {t with cash := t.cash-priceProperty}}
+    let tracedClass := match seller.issuedClasses with
+      | [c] => match x.holdings.filter (·.owner == seller.id) with
+        | [h] => h.stockClass == c.stockClass && h.shares == c.shares
+        | _ => false
+      | _ => false
+    -- §301(c)(2) applies to the amount exceeding E&P. A known zero
+    -- remainder needs no traced block basis. A potentially corporate
+    -- shareholder still has a separate §1059 calculation.
+    let fullyCoveredIssuerCash := jointIssuerInstruments && excess == some 0 &&
+      seller.stockValue > 0 &&
+      a.redemptionSchedule.isNone && a.distributionStockBasis.isNone &&
+      !x.foreignParty && x.international.isNone && !x.reorganizationPlan && !x.bankruptcyStockForDebt &&
+      x.qualified355ControlTable.isNone && x.ordinary355ControlTable.isNone
     if ps.any (·.owner == seller.id) then
       if route == .brotherSister && (a.individualSeller == some true || jointCorporate) && treatment == some false &&
           x.integration == .independent && x.distributions.isEmpty &&
-          (match seller.issuedClasses with
-           | [c] => match x.holdings.filter (·.owner == seller.id) with
-             | [h] => h.stockClass == c.stockClass && h.shares == c.shares
-             | _ => false
-           | _ => false) then
+          (tracedClass || (fullyCoveredIssuerCash && a.individualSeller == some true)) then
         let settled ← settleWithDividend x.date seller (some lot.id)
         let basis := settled.aggregateStockBasis
         if a.distributionStockBasis.any (· > basis) then
@@ -6609,7 +6616,9 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
           blockRecovery := excess.bind fun _ => maxRows
           returnedBasis := recovered, gainAboveBasis := (do return (← excess) - (← recovered))}
         if let some r := recovered then
-          let after := afterRecovery (basis-r)
+          -- A zero recovery leaves the actual issued-class ledger intact.
+          -- The single-class guard still governs any positive adjustment.
+          let after := if r == 0 then settled else afterRecovery (basis-r)
           return .stockPurchaseWithFormation (.relatedRedemption redemption)
             (finalFormation after)
         let issue := review .missing "redemptionBasisFacts" "§301(c), §304(b)(2)" "establish available E&P and identify the basis of the shares receiving the distribution"
@@ -6618,17 +6627,13 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
     -- The known §302(d) distribution takes only the stock parcel's ratable
     -- cash under §304(b)(3). Sections 301(c) and 1059 then act on the
     -- redemption, without changing the independently computed parcel postings.
-    let pendingCorporate := jointCash && route == .brotherSister && treatment == some false &&
+    let pendingCorporate := (jointCash || fullyCoveredIssuerCash) && route == .brotherSister && treatment == some false &&
       a.individualSeller != some true && a.corporateDividend.isNone &&
       a.distributionStockBasis.isNone && a.redemptionSchedule.isNone &&
       !x.foreignParty && x.international.isNone && x.integration == .independent &&
       x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
       a.potentialAcquiringSource.isNone && a.potentialIssuingSource.isNone &&
-      (match seller.issuedClasses with
-       | [c] => match x.holdings.filter (·.owner == seller.id) with
-         | [h] => h.stockClass == c.stockClass && h.shares == c.shares
-         | _ => false
-       | _ => false)
+      (tracedClass || fullyCoveredIssuerCash)
     if pendingCorporate then
       let jointBasisIssue := review .missing "jointRedemptionBasis304" "§304(b)(3), §§301(c), 1059"
         "establish the seller's dividend treatment, redeemed block basis and any applicable corporate dividend deduction"
