@@ -84,8 +84,8 @@ structure Earnout where
   sensitivity case shifts closing FMV between this right and the issued stock. -/
   rightValueLower : Option Nat := none
   controlledContingentFacts : Option ControlledContingentFacts := none
-  /-- Traced fixed cash paid for a separate operating parcel under an
-  affirmatively unascertainable contingent contract. -/
+  /-- Traced fixed cash paid for the independently priced parcel.
+  A valued right and qualifying assumed debt can complete that same price. -/
   fixedCashAtClosing : Option Nat := none
   closedLoss : Option ClosedContingentLossEvidence := none
   deriving Repr, BEq
@@ -299,38 +299,54 @@ private def checkedMaximumReceipt (originalYear : Bool) (ceiling cumulativePrice
     throw (review .invalid "earnoutReceipts" "Reg. §15a.453-1(c)(2)" "total principal and excluded mortgage cannot exceed the revised gross maximum")
   return revised
 
-def validateEarnout (e : Earnout) (saleYear value basis : Nat)
+def contingentClosingPriceIssue := review .invalid "earnoutClosingPrice" "§§1001, 453, Reg. §15a.453-1(c)"
+  "reconcile the identified parcel's fixed cash, qualifying assumed debt and valued right against the actual purchase price and the separately priced consideration"
+
+def contingentClosingPriceMissing := review .missing "earnoutClosingPriceEvidence" "§§1001, 453, Reg. §15a.453-1(c)"
+  "establish the right's closing value or the fixed cash and unvalued-right findings; for a mixed price, establish whether a reported note is already included in the right's value and identify the parcel consideration allocated to stock"
+
+def validateEarnoutRecords (e : Earnout) (saleYear value basis : Nat)
     (requireCollectionRecords := true) : Except FormationReview Unit := do
-  let fixedPrice ← match e.rightValue, e.fixedCashAtClosing with
-    | some right, none => pure (value-right)
-    | none, some cash =>
-      if cash + e.qualifyingDebt > value || !e.tracedUnvaluedRight then throw contingentIssue
-      pure (cash + e.qualifyingDebt)
-    | _,_ => throw contingentIssue
   if e.valuedRightAmount+e.qualifyingDebt > value || e.recapture > value-(basis+e.sellingCosts) ||
       (requireCollectionRecords && e.years.isEmpty) ||
       (e.years.map (·.year)) != (List.range e.years.length).map (saleYear+·) then
     throw (review .invalid "earnoutRecords" "§453, Reg. §15a.453-1(c)" "reconcile consideration, recapture and one payment record per completed year beginning with the sale year")
   if e.relatedBuyer.any (fun r => r.totalValue == 0 || r.ownedValue > r.totalValue) then
     throw (review .invalid "earnoutBuyer" "§453(g), §1239" "supply valid related buyer ownership measurements")
+def validateEarnout (e : Earnout) (saleYear value basis : Nat)
+    (requireCollectionRecords := true) (otherClosingConsideration : Nat := 0) :
+    Except FormationReview Unit := do
+  validateEarnoutRecords e saleYear value basis requireCollectionRecords
+  let fixedPrice : Option Nat ← match e.rightValue, e.fixedCashAtClosing with
+    | some right, none => pure (some (value-right))
+    | some right, some cash =>
+      if cash + e.qualifyingDebt + right + otherClosingConsideration != value then throw contingentClosingPriceIssue
+      pure (some (cash + e.qualifyingDebt + otherClosingConsideration))
+    | none, some cash =>
+      if cash + e.qualifyingDebt > value || !e.tracedUnvaluedRight then throw contingentIssue
+      pure (some (cash + e.qualifyingDebt))
+    | none, none => pure none
   if e.ended && e.years.length ≤ 1 && !e.tracedUnvaluedRight then throw contingentIssue
   match e.terms with
   | .maximum cap =>
     let controlled := e.barred453g && e.controlledContingentFacts.any (·.paymentAfterSaleYear)
-    if cap < fixedPrice || cap == 0 || (controlled && cap == fixedPrice) then
+    if cap == 0 || cap < fixedPrice.getD e.qualifyingDebt || (controlled && fixedPrice == some cap) then
       throw (review .invalid "earnoutCap" "Reg. §15a.453-1(c)(2)" "maximum gross selling price must cover fixed consideration and leave room for any stated deferred price")
-    if !e.barred453g && cap ≤ basis+e.sellingCosts && e.closedLoss.isNone then
+    if fixedPrice.isSome && !e.barred453g && cap ≤ basis+e.sellingCosts && e.closedLoss.isNone then
       throw {contingentIssue with message :=
         "The original maximum cannot produce an installment gain. Establish whether the valued right is nondebt property included at closing under §1001 or a debt instrument subject to issue-price rules, the loss allowance, and the dated final settlement and its character."}
-    if e.barred453g then
+    if e.barred453g || fixedPrice.isNone then
       let mut ceiling := cap
-      let mut paid := fixedPrice
+      -- With no closing price yet, impossible cumulative receipts can
+      -- still be rejected using qualifying debt as the known lower bound.
+      let mut paid := fixedPrice.getD e.qualifyingDebt
       for y in e.years do
         paid := paid+y.principal
         ceiling ← checkedMaximumReceipt (y.year == saleYear) ceiling paid y.revisedAmount
   | .fixedTerm first ws =>
     if ws.isEmpty || ws.any (· == 0) || first < saleYear || first+ws.length ≤ saleYear+1 ||
-        saleYear+e.years.length > first+ws.length then
+        saleYear+e.years.length > first+ws.length ||
+        (fixedPrice.isNone && e.years.any (fun y => y.revisedAmount.isSome || (y.year < first && y.principal > 0))) then
       throw (review .invalid "earnoutTerm" "Reg. §15a.453-1(c)(3)" "specify the payment years, positive contractual weights and a report ending within the term")
   | .indefinite none => throw (review .missing "earnoutSaleFinding" "Reg. §15a.453-1(c)(4)" "establish whether the indefinite arrangement is a sale or a royalty or rent")
   | .indefinite (some true) => pure ()
@@ -341,6 +357,7 @@ def validateEarnout (e : Earnout) (saleYear value basis : Nat)
     match e.terms with
     | .maximum _ => pure ()
     | _ => throw contingentIssue
+  if fixedPrice.isNone then throw contingentClosingPriceMissing
 
 /-- Available basis allocated to actual receipts. A low payment cannot create
 an interim loss. A concluded obligation exposes any residual loss separately. -/
@@ -726,9 +743,10 @@ def postClosedContingentLoss (e : Earnout) (f : ClosedContingentLossEvidence)
     f.settlementCharacter,e.years.map (fun y => (y.year,y.interest)),
     (if f.buyerCashCostOnly then some (cash+final.principal) else none)⟩
 
-def postEarnout (e : Earnout) (saleYear value basis : Nat) : Except FormationReview EarnoutPosting := do
+def postEarnout (e : Earnout) (saleYear value basis : Nat) (otherClosingConsideration : Nat := 0) :
+    Except FormationReview EarnoutPosting := do
   if e.barred453g then throw contingentIssue
-  validateEarnout e saleYear value basis
+  validateEarnout e saleYear value basis (otherClosingConsideration := otherClosingConsideration)
   let some right := e.rightValue | throw contingentIssue
   postEarnoutFlows e saleYear basis (value-right-e.qualifyingDebt) (e.buyerRightCost.map (value-right+·))
 

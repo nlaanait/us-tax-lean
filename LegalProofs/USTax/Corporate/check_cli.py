@@ -13033,9 +13033,74 @@ def check_earnouts(executable: Path) -> None:
                                                         closingFMVAscertainable=True))):
         result = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,closedLoss=basis_record,**conflict)
         assert result["code"] == "closedContingentLossFacts", result
-    for conflict in (dict(fixedCashAtClosing=20),):
-        result = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,closedLoss=basis_record,**conflict)
-        assert result["code"] == "contingentInstallment", result
+    for fixed in (20,25):
+        exact = dict(basis=80,cash=fixed,right=30,ended=True,closedLoss=basis_record,buyerRightCost=30)
+        inferred = run(capped_loss,receipts,**exact)
+        documented = run(capped_loss,receipts,**exact,fixedCashAtClosing=fixed)
+        assert documented == inferred, documented
+        row, = documented["postings"][0]["closedContingentLosses"]
+        assert (row["closingAmountRealized"],row["closingRecognized"],row["settlementRecognized"],
+                row["buyerFinalBasis"]) == (fixed+30,fixed-50,10,fixed+40), row
+    inconsistent = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,
+                       closedLoss=basis_record,fixedCashAtClosing=19)
+    assert (inconsistent["kind"],inconsistent["code"]) == ("invalid","earnoutClosingPrice"), inconsistent
+    partial_mismatch = run(dict(maximum=dict(grossPrice=100)),receipts,basis=10,cash=70,right=30,
+                           fixedCashAtClosing=19,
+                           sale_facts=dict(lots=[dict(asset,value=50,basis=10),
+                                                 dict(asset,id=1,value=50,basis=20)]))
+    assert (partial_mismatch["kind"],partial_mismatch["code"]) == ("invalid","earnoutClosingPrice"), partial_mismatch
+    mortgaged = dict(basis=70,cash=30,debt=20,right=50,buyerRightCost=50)
+    gain_contract = dict(maximum=dict(grossPrice=150))
+    with_debt = run(gain_contract,years(0,40),**mortgaged,fixedCashAtClosing=30)
+    assert with_debt == run(gain_contract,years(0,40),**mortgaged), with_debt
+    flow, = with_debt["postings"][0]["contingentSales"]
+    assert flow["openingPayment"] == 30*with_debt["amountDenominator"] and flow["deemedDebtPayment"] == 0
+    for owned in (79,80):
+        stock_terms = dict(basis=10,cash=20,right=30,stock=20,owned=owned)
+        inferred = run(gain_contract,years(0,40),**stock_terms)
+        explicit = run(gain_contract,years(0,40),**stock_terms,fixedCashAtClosing=20)
+        assert inferred == explicit, explicit
+        if owned == 79:
+            assert explicit["status"] == "taxable", explicit
+            stock_flow, = explicit["postings"][0]["contingentSales"]
+            assert stock_flow["openingPayment"] == 40*explicit["amountDenominator"], stock_flow
+        else:
+            assert explicit["status"] == "qualifiedGainPending", explicit
+
+    awaiting = dict(lot=0,rightValue=None,qualifyingDebt=0,sellingCosts=0,recapture=0,
+                    years=years(0,40),terms=gain_contract,ended=False)
+    no_price_stock = run(gain_contract,years(0,40),basis=10,cash=20,right=0,stock=80,
+                         sale_facts=dict(earnouts=[awaiting]))
+    assert (no_price_stock["kind"],no_price_stock["code"]) == ("missing","earnoutClosingPriceEvidence"), no_price_stock
+    for invalid_terms,invalid_years,code in (
+        (gain_contract,[dict(year=2027,principal=15,interest=0)],"earnoutRecords"),
+        (gain_contract,years(0,151),"earnoutReceipts"),
+        (dict(fixedTerm=dict(firstYear=2026,weights=[1,2])),years(1,0,40),"earnoutTerm"),
+    ):
+        invalid_contract = dict(awaiting,terms=invalid_terms,years=invalid_years)
+        bad_terms = run(gain_contract,years(0,40),basis=10,cash=20,right=0,stock=80,
+                        sale_facts=dict(earnouts=[invalid_contract]))
+        assert (bad_terms["kind"],bad_terms["code"]) == ("invalid",code), bad_terms
+    incomplete = dict(base,lots=[dict(asset,value=20,basis=10)],cash=20,stockValue=0,otherBoot=0,earnouts=[awaiting])
+    subscriber = dict(base,id=1,lots=[dict(asset,id=1,value=100,basis=40)],stockValue=100,cash=0,otherBoot=0)
+    register = [dict(owner=i,stockClass=0,shares=n,votesPerShare=1) for i,n in ((1,80),(2,20))]
+    filing = dict(acquirer=dict(name="Acquirer",ownReturn=41),
+                  transferors=[dict(owner=1,taxpayer=dict(name="Subscriber",ownReturn=42))],
+                  classes=[dict(stockClass=0,venue="neither",valuePerShare=1)],
+                  rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    compound = cli_json([executable],input=json.dumps(dict(template,parties=[incomplete,subscriber],
+                                                          holdings=register,reporting=filing)),text=True)
+    assert compound["status"] == "mixed", compound
+    recorded, = compound["qualifiedPostings"]
+    assert recorded["owner"] == 1 and recorded["lots"][0]["corporateBasis"] == 40, recorded
+    untreated, = compound["taxablePostings"]
+    assert untreated["owner"] == 0 and untreated["assetResults"] == [], untreated
+    price_review, = untreated["contingentSaleReviews"]
+    assert (price_review["review"]["kind"],price_review["review"]["code"]) == (
+        "missing","earnoutClosingPriceEvidence"), untreated
+    statement, = compound["reporting"]["transferorStatements"]
+    assert statement["attachToReturns"] == [42], statement
+    assert statement["property"]["other"] == dict(marketValue=100,adjustedBasis=40), statement
     unsupported_term = {"fixedTerm":{"firstYear":2026,"weights":[1]}}
     invalid_term = run(unsupported_term,receipts,basis=80,cash=20,right=30,ended=True,closedLoss=basis_record)
     assert invalid_term["code"] == "closedContingentLossFacts", invalid_term
@@ -13044,6 +13109,13 @@ def check_earnouts(executable: Path) -> None:
     joined = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,
                  closedLoss=basis_record,sale_facts=dict(purchaseNote=fixed_note))
     assert joined["code"] == "contingentInstallment", joined
+    double_note = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,
+                      closedLoss=basis_record,fixedCashAtClosing=20,sale_facts=dict(purchaseNote=fixed_note))
+    assert (double_note["kind"],double_note["code"]) == ("invalid","earnoutClosingPrice"), double_note
+    mixed_note = run(gain_contract,receipts,basis=80,cash=20,right=30,ended=True,
+                     fixedCashAtClosing=20,sale_facts=dict(
+                         purchaseNote=fixed_note,otherBoot=35,lots=[dict(asset,value=55,basis=80)]))
+    assert (mixed_note["kind"],mixed_note["code"]) == ("missing","earnoutClosingPriceEvidence"), mixed_note
     partial = run(capped_loss,years(0,25,15),basis=80,cash=20,right=30,ended=True,
                   closedLoss=dict(basis_record,settlementDate=20270630))
     assert partial["code"] == "closedContingentLossFacts", partial

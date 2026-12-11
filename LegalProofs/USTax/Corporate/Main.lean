@@ -285,7 +285,7 @@ private def readExchange (input : Json) : Except String Exchange := do
   let exchange : Exchange ← fromJson? (normalized.setObjVal! "founderTransfers" (.arr transfers))
   checkInputKeys input (toJson exchange) "$"
   if exchange.parties.any (fun p => (p.earnouts.getD []).any fun e =>
-      e.rightValue.isNone && !e.tracedUnvaluedRight) then
+      e.rightValue.isNone && e.fixedCashAtClosing.isSome && !e.tracedUnvaluedRight) then
     throw "an omitted rightValue requires a traced fixedCashAtClosing and an unascertainable wholly contingent §453(g) right"
   return exchange
 

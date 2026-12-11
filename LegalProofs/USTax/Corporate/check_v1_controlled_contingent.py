@@ -87,6 +87,20 @@ def check_ratable_contracts(executable):
 
     _, tx = next(cases(executable))
     person, = tx["parties"]
+    for owned in (79,80):
+        _, exact_mixed = next((case, candidate) for case,candidate in cases(executable)
+                              if case == (owned,True,7,10))
+        inferred = cli_json([executable,"--v1"],input=json.dumps(exact_mixed),text=True)
+        exact_mixed["parties"][0]["earnouts"][0]["fixedCashAtClosing"] = 30
+        verified = cli_json([executable,"--v1"],input=json.dumps(exact_mixed),text=True)
+        assert inferred == verified, verified
+        exact_mixed["parties"][0]["earnouts"][0]["fixedCashAtClosing"] = 29
+        local_mismatch = cli_json([executable,"--v1"],input=json.dumps(exact_mixed),text=True)
+        assert (local_mismatch["kind"],local_mismatch["code"]) == ("invalid","earnoutClosingPrice"), local_mismatch
+        exact_mixed["parties"][0]["earnouts"][0]["fixedCashAtClosing"] = 30
+        exact_mixed["parties"][0]["operatingPurchaseDebt"] = None
+        unseparated = cli_json([executable,"--v1"],input=json.dumps(exact_mixed),text=True)
+        assert (unseparated["kind"],unseparated["code"]) == ("missing","earnoutClosingPriceEvidence"), unseparated
     asset = dict(person["lots"][1], basis=26, value=100)
     right = dict(person["earnouts"][0], rightValue=None, buyerRightCost=0,
                  fixedCashAtClosing=10, sellingCosts=2, recapture=2,
@@ -586,8 +600,12 @@ def check_controlled_contingent(executable):
     assert sold["assetResults"] == [dict(lot=0,recognized=70,corporateBasis=100)],assessed
     assert sold["contingentSaleReviews"][0]["review"]["code"] == "controlledFixedConsideration",assessed
 
-    # Right-value omission is accepted only with the documented limited facts.
+    # Missing both prices reaches the assessment. A purported unvalued
+    # contract still needs the facts establishing §453(g) treatment.
     e["fixedCashAtClosing"] = None
+    missing_price = cli_json([executable],input=json.dumps(exchange),text=True)
+    assert (missing_price["kind"],missing_price["code"]) == ("missing","earnoutClosingPriceEvidence"), missing_price
+    e.update(fixedCashAtClosing=0,controlledContingentFacts=None)
     invalid = subprocess.run([executable],input=json.dumps(exchange),text=True,capture_output=True)
     assert invalid.returncode == 2 and "fixedCashAtClosing" in invalid.stderr,invalid
     print("Controlled contingent sales passed ratable recovery, recapture, financing, collection-year and companion control checks")

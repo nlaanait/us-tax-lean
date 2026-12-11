@@ -2908,6 +2908,24 @@ private def controlledCashRightTerms (p : Transferor) (e : Earnout) (l : Lot) : 
       | some right => p.otherBoot == right && p.cash + right == l.value && right > 0
       | none => p.otherBoot == 0 && e.fixedCashAtClosing == some p.cash)
 
+/-- Stock paid by the purchaser is immediate noncash consideration. In
+an otherwise fully identified single-lot contract its lot is already fixed. -/
+private def earnoutClosingStock (p : Transferor) (e : Earnout) : Nat :=
+  if p.lots.length == 1 && e.rightValue.isSome && p.purchaseNote.isNone &&
+      p.otherBoot == e.valuedRightAmount && rightsValue p == 0 &&
+      p.services+p.nonsecurityClaim+p.accruedInterest+p.deductibleDebt == 0 &&
+      p.expenseSchedule.isNone && p.distributedAssets.isNone && p.propertyBarters.isNone &&
+      p.issuerDebtFacts.isNone then
+    p.stockValue+p.nonqualifiedPreferred
+  else 0
+
+private def standaloneMissingEarnoutPrice (p : Transferor) (e : Earnout) : Bool :=
+  p.lots.length == 1 && e.rightValue.isNone && e.fixedCashAtClosing.isNone && e.closedLoss.isNone &&
+    p.stockValue+p.otherBoot+p.debt+p.deductibleDebt+p.nonqualifiedPreferred+p.services+
+      p.nonsecurityClaim+p.accruedInterest == 0 &&
+    p.purchaseNote.isNone && p.operatingPurchaseDebt.isNone && p.issuerDebtFacts.isNone &&
+    p.distributedAssets.isNone && p.propertyBarters.isNone
+
 /-- Reconcile the two reported debt classes even when their tax allocation
 requires a substantive review. The earnout supplies only qualifying debt. -/
 private def earnoutAssumedDebt (note : Option PurchaseNote) (e : Earnout) : Nat :=
@@ -2965,6 +2983,9 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
     let mut earnoutReviews := []
     for e in p.earnouts.getD [] do
       let some l := p.lots.find? (·.id == e.lot) | throw contingentIssue
+      if standaloneMissingEarnoutPrice p e then
+        earnoutReviews := (l.id,contingentClosingPriceMissing) :: earnoutReviews
+        continue
       if let some evidence := e.closedLoss then
         closedContingentLosses := closedContingentLosses ++ [← postClosedContingentLoss e evidence x.date l.value l.basis]
         continue
@@ -2981,6 +3002,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
           sellingCosts := e.sellingCosts + note.elim 0 FinancedLot.sellingCosts,
           recapture := e.recapture + note.elim 0 FinancedLot.recapture}
         validateEarnout e (x.date/10000) l.value l.basis (requireCollectionRecords := false)
+          (otherClosingConsideration := earnoutClosingStock p e)
         match controlledContingentClosing p e l with
         | .ok (some closing) => controlledSales := controlledSales ++ [closing]
         | .ok none =>
@@ -3022,9 +3044,11 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
         continue
       if e.years.isEmpty then
         validateEarnout e (x.date/10000) l.value l.basis (requireCollectionRecords := false)
+          (otherClosingConsideration := earnoutClosingStock p e)
         earnoutReviews := (e.lot,missingCollections) :: earnoutReviews
       else
-        contingentSales := contingentSales ++ [← postEarnout e (x.date/10000) l.value l.basis]
+        contingentSales := contingentSales ++
+          [← postEarnout e (x.date/10000) l.value l.basis (earnoutClosingStock p e)]
     let mut conditionalNoteReviews := []
     if let some n := p.purchaseNote then
       if let some s := p.expenseSchedule then
@@ -8699,6 +8723,25 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
             p.debtAllocation.any (fun (id,n) => !p.lots.any (·.id == id) ||
               n != ((es.find? (·.lot == id)).map (earnoutAssumedDebt p.purchaseNote)).getD 0))) then
         throw (review .invalid "earnoutTrace" "§453, §351(b)" "identify every earnout lot and reconcile the rights and qualifying mortgage amounts to the consideration")
+      let valuedCash := es.filterMap fun e => e.rightValue.bind (fun _ => e.fixedCashAtClosing.map (e.lot,·))
+      let explicitCash := (valuedCash.map Prod.snd).sum
+      let noteFace := p.purchaseNote.elim 0 PurchaseNote.principal
+      let noteSharesPrice := valuedCash.any (fun (lot,_) =>
+        p.purchaseNote.any (fun n => n.lots.any (fun r => r.lot == lot && r.principal > 0)))
+      if explicitCash > p.cash || (valuedCash.length == p.lots.length && explicitCash != p.cash) ||
+          (noteSharesPrice && noteFace+(es.map (·.valuedRightAmount)).sum > p.otherBoot-rightsValue p) then
+        throw contingentClosingPriceIssue
+      -- The traced fixed cash should not absorb note or stock consideration
+      -- in a common price. A physically separate operating sale can use it.
+      let unseparatedStock := p.stockValue+p.nonqualifiedPreferred > 0 &&
+        valuedCash.any (fun (id,_) =>
+          !es.any (fun e => e.lot == id && earnoutClosingStock p e > 0) &&
+          !p.operatingPurchaseDebt.any (fun terms => terms.purchasedLots.any (·.contains id)))
+      if noteSharesPrice || unseparatedStock then
+        for (id,_) in valuedCash do
+          if let (some e,some l) := (es.find? (·.lot == id),p.lots.find? (·.id == id)) then
+            validateEarnoutRecords e (input.date/10000) l.value l.basis (requireCollectionRecords := false)
+        throw contingentClosingPriceMissing
       let unsupportedClosedLoss := es.any (·.closedLoss.isSome) &&
           (es.length != 1 || p.lots.length != 1 || p.stockValue+p.debt+p.services+
             p.nonqualifiedPreferred+p.nonsecurityClaim+p.accruedInterest != 0 ||
@@ -8718,9 +8761,16 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
             | .extinguished _ => es.any (·.lot == f.lot) | _ => false)) then throw contingentIssue
       for e in es do
         if let some l := p.lots.find? (·.id == e.lot) then
+          let awaitingPrice := standaloneMissingEarnoutPrice p e && input.integration == .independent &&
+            !input.bankruptcyStockForDebt && !input.reorganizationPlan && !input.foreignParty &&
+            input.relatedAcquisition.isNone && input.assetPlan.isNone && input.founderTransfers.isEmpty
           if !input.bankruptcyStockForDebt || !creditorSource e.lot then
-            validateEarnout e (input.date/10000) l.value l.basis (requireCollectionRecords := false)
-          if e.rightValue.isNone && !tracedControlledPackage p then throw contingentIssue
+            match validateEarnout e (input.date/10000) l.value l.basis (requireCollectionRecords := false)
+                (otherClosingConsideration := earnoutClosingStock p e) with
+            | .ok () => pure ()
+            | .error why =>
+              if !awaitingPrice || why.code != "earnoutClosingPriceEvidence" then throw why
+          if e.rightValue.isNone && !tracedControlledPackage p && !awaitingPrice then throw contingentIssue
     if let some assets := p.distributedAssets then
       if (assets.map (·.value)).sum != tangibleBoot p ||
           p.bootBasisToCorporation.any (· != (assets.map (·.basis)).sum) then
