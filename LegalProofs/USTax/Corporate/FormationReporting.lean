@@ -1378,6 +1378,90 @@ private def singleParcelContingentFiling (x : Exchange) (owner lot : Nat) : Bool
     | _ => false
   | _ => false
 
+/-- Preserve independently established transferor forms across a bond or
+purchased coupon review. Property of an owner with an unfinished bond leg
+remains explicitly partial on that owner's form. -/
+private def pendingBondFiling (x : Exchange) (owners : List Nat) (issue : FormationReview)
+    (companion : Option FormationResult) (f : ReportingFacts) (denominator : Nat) :
+    Except FormationReview Filing351 := do
+  match companion with
+  | some (.qualified qs) => do
+    let parties := x.parties.filterMap fun p =>
+      if !owners.contains p.id then some p
+      else if qs.any (·.owner == p.id) then some {p with issuerDebtFacts := none, accruedInterest := 0}
+      else none
+    let remaining := {x with parties}
+    let facts := {f with
+      transferors := f.transferors.filter (fun p => parties.any (·.id == p.owner))
+      completeAttachmentsOn := []}
+    validateReportClasses remaining facts
+    let assessed := (qs.filter hasReportableProperty).map fun q =>
+      let supplied := facts.transferors.find? (·.owner == q.owner)
+      (q, if supplied.any (fun t => !validTaxpayer t.taxpayer) then .error reportIdentityIssue
+          else reportingTaxpayer remaining facts q.owner)
+    let identified := (assessed.filter fun (_, result) => result.isOk).map Prod.fst
+    let errors := assessed.filterMap fun (_, result) => match result with
+      | .error why => some why
+      | .ok _ => none
+    let invalidAttachment := !f.completeAttachmentsOn.Nodup ||
+      !f.completeAttachmentsOn.all f.acquirer.returns.contains
+    let filingIssue := if invalidAttachment then some reportAttachmentIssue else
+      (errors.find? (·.kind == .invalid)).orElse (fun _ => errors.head?)
+    if identified.isEmpty then
+      return {toStatementSet351 := emptyStatements, actualReview := some (filingIssue.getD issue)}
+    let units := parcelUnits remaining denominator
+    let complete ← actualStatements remaining (.qualified (identified.filter
+      (fun q => !owners.contains q.owner))) facts [] units
+    let partials ← (identified.filter (fun q => owners.contains q.owner)).flatMapM fun q => do
+      let known ← actualStatements remaining (.qualified [q]) facts [] units
+      return known.transferorStatements.map (fun s => (⟨q.owner,s,issue⟩ : PartialTransferorStatement351))
+    return {
+      toStatementSet351 := withoutCorporateStatement complete
+      partialTransferorStatements := partials
+      actualReview := some (filingIssue.getD issue)}
+  | _ => return {toStatementSet351 := emptyStatements, actualReview := some issue}
+
+private def validateCouponFiling (x : Exchange) (f : ReportingFacts) : Except FormationReview Unit := do
+  validateReportedOwners x f
+  if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
+
+private def pendingPurchasedCouponFiling (x : Exchange) (owners : List Nat) (issue : FormationReview)
+    (companion alternative : Option FormationResult) (f : ReportingFacts) (denominator : Nat) :
+    Except FormationReview Filing351 := do
+  validateCouponFiling x f
+  let first := pendingBondFiling x owners issue companion f denominator
+  match alternative with
+  | none => first
+  | some _ => agreeFiling issue first (pendingBondFiling x owners issue alternative f denominator)
+
+/-- The stock retirement of a separately established claim contributes
+its original FMV and basis when it qualifies under §351. Neither the
+surviving bond nor the separately earned coupon enters the statement. -/
+private def settledPurchasedCouponFiling (x : Exchange) (claims : List PendingPurchasedClaim)
+    (companion : Option FormationResult) (f : ReportingFacts) (denominator : Nat) :
+    Except FormationReview Filing351 := do
+  validateCouponFiling x f
+  let owners := claims.map (·.owner)
+  let parties := x.parties.map fun p =>
+    if owners.contains p.id then {p with issuerDebtFacts := none, accruedInterest := 0} else p
+  let remaining := {x with parties}
+  let units := parcelUnits remaining denominator
+  let amounts ← (claims.filter (fun c => c.claimSettlement.any (·.qualifies351))).mapM fun c => do
+    let supplied : Option (Nat × Nat × Int) := do
+      let settled ← c.claimSettlement
+      let holder ← x.parties.find? (fun (party : Transferor) => party.id == c.owner)
+      let records ← holder.issuerDebtFacts
+      let finding ← (records.acquiredClaimFindings.getD []).find? (fun (f : AcquiredClaimFinding) =>
+        f.obligation == settled.obligation && f.bond == c.instrument)
+      let original ← (records.purchasedClaimSettlements.getD []).find? (fun (entry : PurchasedClaimSettlement) =>
+        entry.obligation == settled.obligation)
+      return (finding.claimStock.value, original.claimAdjustedBasis, settled.recognizedGain)
+    let some (value,basis,recognized) := supplied | throw reportIdentityIssue
+    let original : ReportAmount := ⟨value*units,basis*units⟩
+    return (⟨c.owner,reportLot original false false (recognized > 0),original⟩ : OwnerReportProperty)
+  let result := companion.getD (.qualified [])
+  return {toStatementSet351 := ← actualStatements remaining result f [] units amounts}
+
 private def formationFilingCore (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator snapshotToAssessmentScale : Nat) :
     Except FormationReview Filing351 := do
@@ -1450,37 +1534,13 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
       throw reportIdentityIssue
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
-    match companion with
-    | some (.qualified qs) => do
-      let owners := bonds.map (·.owner)
-      let parties := x.parties.filterMap fun p =>
-        if !owners.contains p.id then some p
-        else if qs.any (·.owner == p.id) then some {p with issuerDebtFacts := none, accruedInterest := 0}
-        else none
-      let remaining := {x with parties}
-      let facts := {f with
-        transferors := f.transferors.filter (fun p => parties.any (·.id == p.owner))
-        completeAttachmentsOn := []}
-      validateReportClasses remaining facts
-      let property := qs.filter hasReportableProperty
-      let identified := property.filter (fun q => (reportingTaxpayer remaining facts q.owner).isOk)
-      let filingIssue := property.findSome? fun q =>
-        match reportingTaxpayer remaining facts q.owner with
-        | .error why => some why
-        | .ok _ => none
-      if identified.isEmpty then
-        return {toStatementSet351 := emptyStatements, actualReview := some (filingIssue.getD issue)}
-      let units := parcelUnits remaining denominator
-      let complete ← actualStatements remaining (.qualified (identified.filter
-        (fun q => !owners.contains q.owner))) facts [] units
-      let partials ← (identified.filter (fun q => owners.contains q.owner)).flatMapM fun q => do
-        let known ← actualStatements remaining (.qualified [q]) facts [] units
-        return known.transferorStatements.map (fun s => (⟨q.owner,s,issue⟩ : PartialTransferorStatement351))
-      return {
-        toStatementSet351 := withoutCorporateStatement complete
-        partialTransferorStatements := partials
-        actualReview := some (filingIssue.getD issue)}
-    | _ => return {toStatementSet351 := emptyStatements, actualReview := some issue}
+    pendingBondFiling x (bonds.map (·.owner)) issue companion f denominator
+  | .pendingPurchasedArrears owner _ _ _ _ issue low high _ _ _ =>
+    pendingPurchasedCouponFiling x [owner] issue low high f denominator
+  | .pendingPurchasedClaims claims issue _ low high _ _ =>
+    match issue with
+    | none => settledPurchasedCouponFiling x claims low f denominator
+    | some why => pendingPurchasedCouponFiling x (claims.map (·.owner)) why low high f denominator
   | .stocklessReferral _ issue .. =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
         !x.parties.any (·.id == t.owner) || !validTaxpayer t.taxpayer) then throw reportIdentityIssue

@@ -1701,6 +1701,31 @@ def check_v1_transfers(executable: Path):
             fixed = closed["claims"][0]["claimSettlement"]
             assert (fixed["recognizedGain"],fixed["newStockBasis"],fixed["remainingBondAdjustedBasis"],
                     fixed["deferredMarketDiscountToStock"]) == (15,40,25,15), fixed
+            filing = dict(acquirer=dict(name="Acquirer",ownReturn=100),
+                transferors=[dict(owner=i,taxpayer=dict(name=str(i),ownReturn=i)) for i in (0,1)],
+                classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],
+                completeAttachmentsOn=[],grandfatheredAgreement=False)
+            full = run(people,table,audit=True,reporting=filing)
+            forms = full.pop("reporting")
+            assert full == closed,full
+            assert forms["actualReview"] is None,forms
+            assert forms["corporationStatement"]["property"]["recognized"] == dict(
+                marketValue=40,adjustedBasis=25),forms
+            assert forms["corporationStatement"]["property"]["other"] == dict(
+                marketValue=100,adjustedBasis=40),forms
+            if not reverse:
+                # The other contributor's $1 boot splits in thirds. Claim
+                # FMV/basis on the statement remain in filing units.
+                fractional_founder = dict(founder,lots=[lot(81,30,12),lot(82,60,24)],
+                    stockValue=89,cash=1)
+                fractional = run([fractional_founder,coupon],table,audit=True,reporting=filing)
+                assert fractional["amountDenominator"] == 3,fractional
+                posted = fractional["claims"][0]["claimSettlement"]
+                assert (posted["stockFMV"],posted["newStockBasis"]) == (120,120),posted
+                statement = fractional["reporting"]
+                assert statement["amountDenominator"] == 1 and statement["actualReview"] is None,statement
+                assert statement["corporationStatement"]["property"]["recognized"] == dict(
+                    marketValue=130,adjustedBasis=61),statement
         if claim_character == "independentNonsecurityDebt":
             coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [
                 dict(settled,retiredMarketDiscountBondReference="Contradictory debt characterization")]
@@ -1787,6 +1812,31 @@ def check_v1_transfers(executable: Path):
             holder_posting = next(p for p in other["postings"] if p["owner"] == 1)
             assert holder_posting["issuerDebt"] is None
             assert set(holder_posting["section351Trace"]["control"]["countedOwners"]) == {0,1}
+            if founder_shares == 78:
+                # The $20 cash boot is independently traced to equipment.
+                # The same owner holds one equipment share and one coupon share.
+                paid_holder = dict(traced,cash=20,lots=[lot(71,120,70)])
+                filing = dict(acquirer=dict(name="Acquirer",ownReturn=100),
+                    transferors=[dict(owner=i,taxpayer=dict(name=str(i),ownReturn=i)) for i in (0,1)],
+                    classes=[dict(stockClass=0,valuePerShare=100,venue="neither")],rulings=[],
+                    completeAttachmentsOn=[],grandfatheredAgreement=False)
+                people = [founder,paid_holder]
+                outcome = run(people[::-1] if reverse else people,register,audit=True,reporting=filing)
+                report = outcome.pop("reporting")
+                assert outcome == run(people[::-1] if reverse else people,register,audit=True)
+                assert outcome["currentInterest"] == 60 and outcome["purchasedArrears"] == 40,outcome
+                assert tuple(gain(outcome["companion"],who) for who in (0,1)) == (0,20),outcome
+                full, = report["transferorStatements"]
+                assert full["attachToReturns"] == [0],report
+                partial, = report["partialTransferorStatements"]
+                assert partial["owner"] == 1 and partial["issue"]["code"] == "purchasedArrearsBasis",partial
+                assert partial["statement"]["property"]["recognized"] == dict(marketValue=120,adjustedBasis=70),partial
+                assert report["corporationStatement"] is None,report
+                if not reverse:
+                    for claims in ([100,100],[1]):
+                        bad = run(people,register,reporting=dict(filing,completeAttachmentsOn=claims))["reporting"]
+                        assert bad["actualReview"]["code"] == "reportAttachment",bad
+                        assert bad["corporationExceptionReturns"] == [] and len(bad["transferorStatements"]) == 1,bad
             omitted = run([founder,property_holder],register,audit=True)
             assert omitted["companionReview"]["code"] == "purchasedCouponPropertyShares"
             assert "companion" not in omitted and "couponShareRegister" in omitted["recordsNeeded"]

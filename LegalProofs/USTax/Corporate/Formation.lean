@@ -9408,8 +9408,9 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
       x.postLookThrough.isSome || x.investment.subsidiaryStructure.isSome ||
       x.investment.plannedCompany.isSome || x.investment.ricOrReit || x.investment.laterDiversification ||
       (!holderIssues.isEmpty && !x.distributions.isEmpty) ||
-      holders.any (fun holder => holder.cash+holder.otherBoot+holder.services+holder.debt+
-        holder.deductibleDebt+holder.nonqualifiedPreferred != 0 ||
+      holders.any (fun holder =>
+        (holder.cash > 0 && !(holderIssues.any (·.id == holder.id) && separatelyPricedIssuerProperty holder)) ||
+        holder.otherBoot+holder.services+holder.debt+holder.deductibleDebt+holder.nonqualifiedPreferred != 0 ||
       (!holder.lots.isEmpty && !holderIssues.any (·.id == holder.id)) ||
       (!holderIssues.any (·.id == holder.id) && (holder.stockValue > 0 || !holder.issuedClasses.isEmpty)) ||
       !holder.preferredIssues.isEmpty ||
