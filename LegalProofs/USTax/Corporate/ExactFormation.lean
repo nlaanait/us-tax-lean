@@ -243,6 +243,8 @@ def allocationRetryBudget (x : Exchange) : Nat :=
       | .identified bs => bs.length | .uniformIssue => 1)).sum
   let redemptionSites := seriesSites + redemptionSites + x.relatedAcquisition.elim 0 (fun a => a.corporateDividend.elim 0 (·.blocks.length))
   let noteSites := (x.founderTransfers.map fun t => (t.notePayments.getD []).length).sum
+  let awardPriceSites := (x.founderTransfers.map fun t =>
+    2 * (t.serviceFacts.bind (·.restrictedIssuerAward)).elim 0 (·.priceProperties.length)).sum
   let expenseSites := (x.parties.map fun p => if p.expenseSchedule.isSome then 8*p.lots.length else 0).sum
   let receiptSites := (x.parties.map fun p => p.purchaseNote.elim 0 fun n => (n.lots.map fun l => 4 + 2*l.receipts.length).sum).sum
   let conditionalSites := (x.parties.map fun p => p.expenseSchedule.elim 0 fun s =>
@@ -262,7 +264,7 @@ def allocationRetryBudget (x : Exchange) : Nat :=
       y.ordinaryBasisRegister.elim 0 (fun r => (2 ^ ((r.securityHistory.getD []).filter (fun h => h.changes.any (·.principalBasisPurpose.isNone))).length) *
         (6*(r.property.length + y.successorRegister.elim 0 (fun sr => sr.parcels.length)) + r.foreignCredits.length + 2))).sum
   contractSites + annualSites + priorSites + conditionalSites + earnoutSites + mergerSites +
-    importationSites + royaltySites + receiptSites + expenseSites + noteSites + redemptionSites +
+    importationSites + royaltySites + receiptSites + expenseSites + noteSites + awardPriceSites + redemptionSites +
     courtSites + partySites + reconstruction + 8*x.cashUnderwritings.length + 3*x.founderTransfers.length
 
 /-- Retry an indivisible posting in finer monetary units. -/

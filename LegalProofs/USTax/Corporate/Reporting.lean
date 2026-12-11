@@ -81,8 +81,10 @@ structure IssueStatementFacts where
   deriving Repr
 
 structure ReportingFacts extends IssueStatementFacts where
-  /-- The separately contracted employee property subscription has its own closing. -/
+  /-- The separate employee subscription, or the award price when there is no subscription. -/
   awardProperty : Option IssueStatementFacts := none
+  /-- The award price records when both an award price and a subscription are present. -/
+  awardPriceProperty : Option IssueStatementFacts := none
   deemed304 : Option Deemed304StatementFacts := none
   /-- Finding that the actual shares and this deemed common block were issued in
   one §351 exchange immediately before redemption. All statement facts refer

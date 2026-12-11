@@ -14,6 +14,19 @@ from check_mutations import validate_mutation_sites
 from check_cli import PUBLIC_SUITES, observed_input_pairs, observed_referrals, observed_result_forms, observed_reviews
 
 
+def find_lake(project, override=None):
+    if override is not None:
+        return str(Path(override).resolve()) if "/" in override else override
+    version = (project / "lean-toolchain").read_text().strip().split(":v")[-1]
+    machine = platform.machine().replace("arm64", "aarch64")
+    platform_name = f"lean-{version}-{platform.system().lower()}_{machine}"
+    for directory in (project, *project.parents):
+        local = directory / ".toolchains" / platform_name / "bin/lake"
+        if local.is_file():
+            return str(local)
+    return "lake"
+
+
 def source_fingerprint(project):
     """Identify the Lean source, package configuration and public verification code."""
     files = [project / name for name in ("lean-toolchain", "lakefile.toml", "lake-manifest.json",
@@ -102,6 +115,9 @@ def review_references(sources):
                 else:
                     sites.append((module, i, code, declaration, True))
             elif i and tokens[i-1] not in ("def", "let", "."):
+                # A code lookup classifies a review supplied by another site.
+                if tokens[i+1:i+3] == [".", "code"]:
+                    continue
                 if token in local_bindings:
                     sites.append((module, i, local_bindings[token], declaration, False))
                 else:
@@ -391,13 +407,7 @@ def main() -> None:
     project = root.resolve().parents[2]
     file_count, fingerprint = source_fingerprint(project)
     print(f"Source SHA-256 {fingerprint} ({file_count} files)")
-    if args.lake is None:
-        version = (project / "lean-toolchain").read_text().strip().split(":v")[-1]
-        machine = platform.machine().replace("arm64", "aarch64")
-        local = project.parents[1] / ".toolchains" / f"lean-{version}-{platform.system().lower()}_{machine}" / "bin/lake"
-        args.lake = str(local) if local.is_file() else "lake"
-    elif "/" in args.lake:
-        args.lake = str(Path(args.lake).resolve())
+    args.lake = find_lake(project, args.lake)
     plan = args.plan.read_text()
     # Independent transcription of the statutory leaves. Multiple propositions
     # in (a) and the delegation following (e)(1)(B) have their own entries.

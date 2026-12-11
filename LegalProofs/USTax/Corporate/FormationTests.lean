@@ -2,6 +2,17 @@ import LegalProofs.USTax.Corporate.FormationSpec
 import LegalProofs.USTax.Corporate.FormationReporting
 
 namespace Legal.USTax.Corporate.FormationTests
+-- A concentrated portfolio cannot rescue an independently failing control group.
+private def priceControlCase (shares : Nat) : AwardPriceExchange :=
+  {propertyShares := 10, independentClosingAfterFounderIssuance := true,
+    domesticOperatingIssuer := true, noBindingStockDisposition := true,
+    postAwardTaxHoldings := some [⟨1,0,shares,1⟩,⟨0,0,100-shares,1⟩]}
+#guard (priceControlCase 79).controlAndPortfolio 1 1000 ⟨20250630,100,0⟩ == some false
+#guard (priceControlCase 80).controlAndPortfolio 1 1000 ⟨20250630,100,0⟩ == none
+#guard (priceControlCase 80).controlAndPortfolio 1 1000 ⟨20250630,250,0⟩ == some true
+#guard ({priceControlCase 80 with diversifiesInterests := some false}).controlAndPortfolio 1 1000 ⟨20250630,100,0⟩ == some true
+#guard ({priceControlCase 79 with diversifiesInterests := some false}).controlAndPortfolio 1 1000 ⟨20250630,100,0⟩ == some false
+
 def asset (i value basis : Nat) : Lot := ⟨i,.operating i,value,basis,true,20200101⟩
 def founder (i value basis : Nat) : Transferor :=
   { id := i, lots := [asset i value basis], stockValue := value }
@@ -22,8 +33,9 @@ def listedReporting (pct : Nat) : Option Bool := significantOwner 0
 def historicalStatement : Option Statement351 := do
   let x := caseOf [founder 0 100 40, founder 1 90 120] [⟨0,0,80,1⟩,⟨1,0,20,1⟩]
   let taxpayer (n : Nat) : ReportTaxpayer := ⟨toString n,none,some n,none⟩
-  let facts : ReportingFacts := ⟨⟨taxpayer 2,[⟨0,taxpayer 0,none⟩,⟨1,taxpayer 1,none⟩],
-    [⟨0,1,.neither⟩],[],[],true⟩,none,none,none,none⟩
+  let facts : ReportingFacts := {
+    toIssueStatementFacts := ⟨taxpayer 2,[⟨0,taxpayer 0,none⟩,⟨1,taxpayer 1,none⟩],
+      [⟨0,1,.neither⟩],[],[],true⟩}
   let result ← (assessFormation x).toOption
   (← (formationFiling x result facts).toOption).corporationStatement
 #guard historicalStatement.any (fun s => s.property.isNone && s.grandfatheredProperty == some ⟨190,160⟩)
@@ -322,6 +334,141 @@ def founderPriceInKind (cash value basis : Nat) : Option (Nat × Nat × Nat × I
 #guard founderPriceInKind 0 1000 1000 == some (5000,7500,1000,0,1000)
 #guard founderPriceInKind 250 750 200 == some (5000,7500,1000,550,750)
 
+theorem founderPriceInKind_taxable_appreciation :
+    founderPriceInKind 250 750 200 = some (5000,7500,1000,550,750) := by decide +kernel
+
+def undocumentedFounderPrice (route : Option Bool) : Exchange :=
+  let x := restrictedFounder true
+  {x with founderTransfers := x.founderTransfers.map fun t =>
+    {t with serviceFacts := t.serviceFacts.map fun f => {f with
+      restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+        priceProperties := [⟨17,1000,300,route,none,none,none⟩]}}}}
+
+def undocumentedPriceReview (route : Option Bool) : Option (Nat × String) := do
+  let .pendingIndependentAward _ _ _ asset why _ ← (assessFormation (undocumentedFounderPrice route)).toOption | none
+  return (asset,why.code)
+
+theorem founderPrice_evidence_required :
+    undocumentedPriceReview none = some (17,"awardPriceExchangeEvidence") ∧
+    undocumentedPriceReview (some false) = some (17,"awardPriceExchangeEvidence") := by decide +kernel
+
+def documentedFounderPrice (outsider : Bool) : Exchange :=
+  let x := undocumentedFounderPrice none
+  let holdings := x.holdings ++ (if outsider then [⟨9,0,1,1⟩] else [])
+  let evidence : AwardPriceExchange :=
+    { propertyShares := 10
+      independentClosingAfterFounderIssuance := true
+      domesticOperatingIssuer := true
+      noBindingStockDisposition := true
+      postAwardTaxHoldings := some holdings
+      portfolioBeforePayment := some ⟨20250630,10000,0⟩ }
+  let cashFacts : PayerCashFacts :=
+    { availableEP := some 1000
+      ownership := some ⟨⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,true,false,some false⟩ }
+  {x with
+    holdings := holdings
+    parties := x.parties.map fun p => {p with issuedClasses :=
+      [{stockClass := 0, shares := if p.id == 0 then 20 else 80, value := p.stockValue}]}
+    founderTransfers := x.founderTransfers.map fun t =>
+      {t with serviceFacts := t.serviceFacts.map fun f => {f with
+        restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+          firstEvent := none
+          payerCashFacts := some cashFacts
+          priceExchange := some evidence}}}}
+
+def documentedFounderPriceAmounts (outsider : Bool) : Option (Option Bool × Nat × Nat × Nat × Nat) := do
+  let [father,_] ← postings (documentedFounderPrice outsider) | none
+  let [svc] := father.founderServices | none
+  let a ← svc.restrictedAward
+  let [p] := a.priceProperties | none
+  return (a.priceSection351,p.employeeRecognizedGain,p.issuerReceiptBasis,p.issuerDistributionGain,svc.providerStockBasis)
+
+theorem documentedFounderPrice_routes :
+    documentedFounderPriceAmounts false = some (some true,0,300,700,5300) ∧
+    documentedFounderPriceAmounts true = some (some false,700,1000,0,6000) := by decide +kernel
+
+private def founderPriceWithoutPortfolio (outsider : Bool) : Exchange :=
+  let x := documentedFounderPrice outsider
+  {x with founderTransfers := x.founderTransfers.map fun t => {t with
+    serviceFacts := t.serviceFacts.map fun f => {f with
+      restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+        priceExchange := a.priceExchange.map fun e => {e with portfolioBeforePayment := none}}}}}
+
+#guard (match assessFormation (founderPriceWithoutPortfolio false) with
+  | .ok (.pendingIndependentAward _ _ _ 17 issue _) => issue.code == "awardPriceClosingPortfolio"
+  | _ => false)
+#guard (match postings (founderPriceWithoutPortfolio true) with
+  | some (father :: _) => father.founderServices.any (fun s => s.restrictedAward.any (·.priceSection351 == some false))
+  | _ => false)
+
+private def datedAwardParcel (duplicate : Bool) : Exchange :=
+  let x := restrictedFounder true
+  let first := x.founderTransfers.headD {payer := 0, recipient := 1, shares := 60}
+  let second := {first with shares := 30, serviceFacts := first.serviceFacts.map fun f => {f with
+    restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+      priceProperties := [⟨if duplicate then 17 else 18,1000,1000,some true,none,none,none⟩]}}}
+  let subscription : AwardPropertySubscription := {
+    awardIndex := 0, closing := 20251215, parcel := asset 17 1000 300, stock := ⟨0,1,1000⟩,
+    holdings := [⟨0,0,20,1⟩,⟨1,0,80,1⟩], operatingAssets := [⟨8,.operating 9,10000⟩],
+    separatelyContracted := true}
+  {x with founderTransfers := [{first with shares := 30}, second], awardPropertySubscription := some subscription}
+
+#guard (match assessFormation (datedAwardParcel true) with
+  | .error issue => issue.code == "awardSubscriptionTrace"
+  | _ => false)
+#guard (match assessFormation (datedAwardParcel false) with
+  | .ok (.awardAndPropertyIssue 0 1 _ _ (.qualified [_])) => true
+  | _ => false)
+
+private def pendingFounderPrices (firstAsset secondAsset : Nat) : Exchange :=
+  let x := restrictedFounder true
+  let pricedAward (t : FounderShareTransfer) (id : Nat) : FounderShareTransfer := {t with
+    shares := 30
+    serviceFacts := t.serviceFacts.map fun f => {f with
+      restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+        priceProperties := [⟨id,1000,300,none,none,none,none⟩]}}}
+  {x with founderTransfers := x.founderTransfers.flatMap fun t => [pricedAward t firstAsset, pricedAward t secondAsset]}
+
+private def pendingFounderPriceOrder (a b : Nat) : Bool :=
+  match assessFormation (pendingFounderPrices a b) with
+  | .ok (.pendingIndependentAward 0 0 1 first firstIssue
+      (.pendingIndependentAward 1 0 1 second secondIssue (.qualified [_, _]))) =>
+    first == a && second == b && firstIssue == awardPriceExchangeEvidence && secondIssue == awardPriceExchangeEvidence
+  | _ => false
+
+#guard pendingFounderPriceOrder 17 18 && pendingFounderPriceOrder 18 17
+#guard (match assessFormation (pendingFounderPrices 17 17) with
+  | .error issue => issue.code == "duplicateAwardPriceParcel"
+  | _ => false)
+
+/-- The exact production evaluator applies the net-loss rule to the entire
+award, then refines the monetary unit for the two impaired assets. -/
+def multiAwardExchange (outsider elect : Bool) : Exchange :=
+  let x := documentedFounderPrice outsider
+  {x with founderTransfers := x.founderTransfers.map fun t => {t with
+    serviceFacts := t.serviceFacts.map fun f => {f with
+      restrictedIssuerAward := f.restrictedIssuerAward.map fun a => {a with
+        priceProperties := [
+          {asset := 17, marketValue := 400, employeeBasis := 100},
+          {asset := 23, marketValue := 300, employeeBasis := 500},
+          {asset := 24, marketValue := 300, employeeBasis := 800}]
+        priceExchange := a.priceExchange.map fun e => {e with reduceStock := some elect}}}}}
+
+def exactMultiAwardAmounts (outsider elect : Bool) :
+    Option (Nat × Option Bool × Nat × List Nat × List Nat × List Nat) := do
+  let r ← (assessExact (multiAwardExchange outsider elect)).toOption
+  let .qualified (father :: _) := r.result | none
+  let [svc] := father.founderServices | none
+  let a ← svc.restrictedAward
+  return (r.denominator,a.priceSection351,svc.providerStockBasis,
+    a.priceProperties.map (·.issuerReceiptBasis),a.priceProperties.map (·.employeeRecognizedGain),
+    a.propertySharePortions.map (·.stockBasis))
+
+theorem exactMultiAward_routes :
+    (exactMultiAwardAmounts false false == some (7,some true,44800,[700,2700,3600],[0,0,0],[3920,2940,2940])) = true ∧
+    (exactMultiAwardAmounts false true == some (1,some true,6000,[100,500,800],[0,0,0],[400,300,300])) = true ∧
+    (exactMultiAwardAmounts true false == some (1,some false,6000,[400,300,300],[300,0,0],[])) = true := by decide +kernel
+
 def twoAwardPriceParcels (barred : Bool) : Option (Nat × Nat × Nat × Nat) := do
   let full : Fraction304 := ⟨1,1⟩
   let x := restrictedFounder true
@@ -339,7 +486,7 @@ def twoAwardPriceParcels (barred : Bool) : Option (Nat × Nat × Nat × Nat) := 
   return (son.founderCompensationIncome,dist.distribution,(award.priceProperties.map (·.employeeRecognizedGain)).sum,losses.sum)
 
 #guard twoAwardPriceParcels true == some (5000,1000,400,0)
-#guard twoAwardPriceParcels false == some (5000,1000,400,400)
+#guard twoAwardPriceParcels false == none
 
 /-- §1.1032-3(e), Example 9. A supplies ten $10 X shares for B's
 services. X received A's Y stock in the original formation. -/
@@ -926,7 +1073,9 @@ def deemedFiling (existing : Nat) : Option StatementSet351 := do
   let x := {stockSale304 sale304Facts with holdings := [⟨2,0,existing,1⟩]}
   let d : Deemed304StatementFacts := ⟨none,[⟨0,0,1,1⟩],[⟨0,50000,.registeredExchange⟩],1,none,[],[],false⟩
   let owner : ReportOwner := ⟨0,⟨"seller",none,some 1,none⟩,none⟩
-  let f : ReportingFacts := ⟨⟨⟨"buyer",none,some 2,none⟩,[owner],[],[],[],false⟩,none,some d,none,none⟩
+  let f : ReportingFacts := {
+    toIssueStatementFacts := ⟨⟨"buyer",none,some 2,none⟩,[owner],[],[],[],false⟩
+    deemed304 := some d}
   let settlement ← (assessFormation x).toOption
   (← (formationFiling x settlement f).toOption).deemedContribution
 #guard (deemedFiling 19).any (fun r => r.transferorStatements.length == 1 &&

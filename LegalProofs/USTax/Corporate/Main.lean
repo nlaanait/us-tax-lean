@@ -15,7 +15,7 @@ deriving instance ToJson for BarterAmounts, BarterSide, BarterPosting
 deriving instance FromJson, ToJson for CouponAccrual, BondPrincipal, BondMarketDiscount, DatedIssuerSecurity, ContinuingCouponPayment
 deriving instance ToJson for BondTreatment, BondPosting, MarketDiscountPosting, BondSurrenderBounds, PendingMarketDiscount
 deriving instance FromJson, ToJson for AwardEvent83, ServiceAward83
-deriving instance ToJson for AwardPosting83, PayerCashPosting, FounderPricePropertyPosting
+deriving instance ToJson for AwardPosting83, PayerCashPosting, FounderPricePropertyPosting, AwardPropertySharePortion
 deriving instance FromJson, ToJson for RedemptionCharacter, InKindRedemption
 deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleOwnerFacts
 deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
@@ -158,6 +158,9 @@ private def withoutKey (key : String) : Json → Json
 
 private def filingJson (report : Filing351) : Json :=
   let json := toJson report
+  let json := if report.awardPriceProperty.isNone && report.awardPricePropertyReview.isNone then
+    withoutKey "awardPricePropertyReview" (withoutKey "awardPriceProperty" json)
+  else json
   if report.awardProperty.isNone && report.awardPropertyReview.isNone then
     withoutKey "awardPropertyReview" (withoutKey "awardProperty" json)
   else json

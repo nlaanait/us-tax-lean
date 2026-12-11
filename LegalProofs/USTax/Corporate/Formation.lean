@@ -3482,6 +3482,12 @@ private structure FounderClass where
   shares : Nat
   value : Nat
 
+private def awardPriceRelatedLoss := review .invalid "awardPriceRelatedLoss" "§267(a)(1),(b)(2)"
+  "the employee directly owns more than half of the outstanding stock value"
+
+def awardPriceBasisElection := review .missing "awardPriceBasisElection" "§362(e)(2)(C)"
+  "establish whether the employee and issuer elected to reduce the property-share basis"
+
 /-- Apply each documented class's unit FMV to all outstanding shares, including
 outside holdings. An unpriced class can dilute the known majority only if
 the employee owns less than half of that class. -/
@@ -3749,6 +3755,12 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
   let retiredNotes := x.founderTransfers.flatMap fun t => (t.notePayments.getD []).map fun n => (t.payer,n.claimId)
   if !retiredNotes.Nodup then
     throw (review .invalid "duplicateFounderNote" "§1271(a)" "a debtor cannot fully retire the same identified obligation twice")
+  let awardParcels := x.founderTransfers.flatMap fun t =>
+    (t.serviceFacts.bind (·.restrictedIssuerAward)).elim [] (fun a =>
+      (a.priceProperties.map (·.asset)).eraseDups)
+  if !awardParcels.Nodup then
+    throw (review .invalid "duplicateAwardPriceParcel" "Reg. §1.83-6(d)"
+      "identify a distinct price parcel for each award at this closing")
   let employerTables := x.founderTransfers.filterMap fun t => do
     let facts ← t.serviceFacts
     let .controlledSubsidiary parent employer hs := facts.serviceRecipient | none
@@ -3806,6 +3818,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     let left := (Legal.USTax.Estate.annualExclusion (x.date/10000)).toNat * h.unitsPerDollar - h.earlierPresentGifts
     ((h.donor,h.donee),(⟨left,left⟩ : MoneyBounds))
   let mut pending := false
+  let mut pendingAwards : List (FormationResult → FormationResult) := []
   for ((t,cls),index) in transfers.zipIdx do
     let some c := classes.find? (fun c => c.stockClass == cls) | throw (review .invariant "missingFounderClass" "Reg. §1.351-1(b)" "missing transfer class")
     let value ← allocate c.value t.shares c.shares
@@ -3840,6 +3853,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     if part.any (fun (gain,_) => gift > 0 && t.giftTaxBasisIncrease > value - max paid gain) then
       throw (review .invalid "giftAdjustmentValue" "§351(h)(3), §1015" "invalid gift-tax basis increase")
     let mut posting : Option AwardPosting83 := none
+    let mut uncharacterizedAwardBasis := false
     let residual := do
       let (gain,loss) ← source.basis
       let (sentGain,sentLoss) ← part
@@ -3864,16 +3878,24 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
         let issuedVotes := (blocks.filter (·.owner == t.payer)).map fun b =>
           b.shares * (before.find? (·.stockClass == b.stockClass)).elim 0 (·.votesPerShare)
         return some (⟨issuedVotes.sum + (outside.map Prod.snd).sum,total⟩ : Fraction304)
-      let mut priceSection351 := none
+      let postService := fun fs qualifies omitPrice => FounderServiceFacts.post fs index t.payer t.recipient value part
+        (retained ++ outside.map Prod.fst) (x.parties.flatMap fun p => p.lots.map fun l => (l.id,l.exposure))
+        x.date cls t.shares directVoteFloor qualifies omitPrice
+      -- Even an unresolved exchange must have a valid route-independent award
+      -- and payer basis allocation. Only the parcel characterization may wait.
+      let mut serviceResult := postService facts none false
+      if let .error issue := serviceResult then
+        if issue.code != awardPriceExchangeEvidence.code then throw issue
       if let some a := facts.restrictedIssuerAward then
         if let some e := a.priceExchange then
           let invalid := review .invalid "awardPriceShareEvidence" "§351(a),(d), Reg. §§1.351-1(a), 1.83-6(d)"
             "reconcile the identified common shares and distinct property and service prices with the contemporaneous tax register"
-          let [parcel] := a.priceProperties | throw invalid
+          let some parcel := a.priceProperties.head? | throw invalid
           if facts.serviceRecipient != .issuer || !calendarDate x.date ||
               e.propertyShares == 0 || e.propertyShares ≥ t.shares || a.amountPaidToPayingFounder != 0 ||
-              parcel.marketValue == 0 || parcel.marketValue * c.shares != e.propertyShares * c.value ||
-              (x.parties.flatMap (·.lots)).any (·.id == parcel.asset) then throw invalid
+              a.totalPrice * c.shares != e.propertyShares * c.value ||
+              a.priceProperties.any (fun p => p.marketValue == 0 ||
+                (x.parties.flatMap (·.lots)).any (·.id == p.asset)) then throw invalid
           if !e.independentClosingAfterFounderIssuance || x.founderTransfers.length != 1 ||
               x.integration != .independent || !x.distributions.isEmpty ||
               x.relatedAcquisition.isSome || x.stockSaleSeries.isSome ||
@@ -3887,17 +3909,14 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               tax.any (fun h => h.shares == 0 || !x.holdings.any (fun existing =>
                 existing.stockClass == h.stockClass && existing.votesPerShare == h.votesPerShare))) ||
               e.portfolioBeforePayment.any (·.closing != x.date) then throw invalid
-          let some portfolio := e.portfolioBeforePayment |
-            return .pendingIndependentAward index t.payer t.recipient parcel.asset
-              (review .missing "awardPriceClosingPortfolio" "§351(e), Reg. §1.351-1(c)"
-                "establish the operating and other assets present immediately before payment for these shares") first
           let qualifiedForfeiture := a.validElection &&
             a.firstEvent.any (fun | .forfeiture .. => true | _ => false) &&
             e.postAwardTaxHoldings.any (controls [t.recipient])
+          let investmentInteraction := e.postAwardTaxHoldings.any (controls [t.recipient]) &&
+            (x.investment.ricOrReit || x.investment.plannedCompany.isSome ||
+              x.investment.laterDiversification || x.postLookThrough.isSome)
           let outsideScope := !e.domesticOperatingIssuer || !e.noBindingStockDisposition ||
-              parcel.marketValue + portfolio.otherAssetsValue > 4 * portfolio.operatingAssetsValue ||
-              x.investment.ricOrReit || x.investment.plannedCompany.isSome || x.investment.laterDiversification ||
-              x.postLookThrough.isSome || x.awardPropertySubscription.isSome ||
+              x.awardPropertySubscription.isSome || investmentInteraction ||
               x.parties.any (fun p => !p.preferredIssues.isEmpty || p.nonqualifiedPreferred > 0) ||
               x.foreignParty || x.international.isSome
           if !outsideScope then
@@ -3912,23 +3931,55 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               (review .missing "awardPriceTaxOwnership" "§83(b), §351(a), Reg. §1.83-1(a)"
                 "supply the actual post-award tax register") first
           let qualifies := controls [t.recipient] tax
-          if parcel.separateTaxableDisposition.any (· == qualifies) then throw invalid
-          if qualifies && parcel.marketValue < parcel.employeeBasis && e.reduceStock.isNone then
+          if qualifies && e.diversifiesInterests != some false && e.portfolioBeforePayment.isNone then
             return .pendingIndependentAward index t.payer t.recipient parcel.asset
-              (review .missing "awardPriceBasisElection" "§362(e)(2)(C)"
-                "establish whether the employee and issuer elected to reduce the property-share basis") first
-          if !qualifies && parcel.employeeBasis > parcel.marketValue && directValueMajority t.recipient tax classes then
+              (review .missing "awardPriceClosingPortfolio" "§351(e), Reg. §1.351-1(c)"
+                "establish the operating and other assets present immediately before payment for these shares") first
+          if e.portfolioBeforePayment.any (fun portfolio =>
+              (e.controlAndPortfolio t.recipient a.totalPrice portfolio).isNone) then
+            return .pendingIndependentAward index t.payer t.recipient parcel.asset scope first
+          if a.priceProperties.any (fun p => p.separateTaxableDisposition.any (· == qualifies)) then throw invalid
+          if qualifies && awardPriceNetLoss a.priceProperties > 0 && e.reduceStock.isNone then
+            return .pendingIndependentAward index t.payer t.recipient parcel.asset
+              awardPriceBasisElection first
+          if !qualifies && a.priceProperties.any (fun p => p.employeeBasis > p.marketValue) && directValueMajority t.recipient tax classes then
             if a.priceLossDisallowed267 == some false then
-              throw (review .invalid "awardPriceRelatedLoss" "§267(a)(1),(b)(2)"
-                "the employee directly owns more than half of the outstanding stock value")
+              throw awardPriceRelatedLoss
             facts := {facts with restrictedIssuerAward := some {a with priceLossDisallowed267 := some true}}
-          priceSection351 := some qualifies
-      let service ← facts.post index t.payer t.recipient value part (retained ++ outside.map Prod.fst)
-        (x.parties.flatMap fun p => p.lots.map fun l => (l.id,l.exposure)) x.date cls t.shares directVoteFloor priceSection351
+          serviceResult := postService facts (some qualifies) false
+        else
+          -- Reconstruct tax ownership at this transfer, not at the end of
+          -- a potentially multi-transfer settlement. Only vested/elected
+          -- awards enter the employee's tax-owned stock blocks.
+          let outsideHoldings := before.filterMap fun h =>
+            let issued := (opening.find? (fun b => b.owner == h.owner && b.stockClass == h.stockClass)).elim 0 (·.shares)
+            if h.shares > issued then some {h with shares := h.shares-issued} else none
+          let tax := outsideHoldings ++ (blocks.filterMap fun b =>
+            if b.shares == 0 then none else some (⟨b.owner,b.stockClass,b.shares,
+              (before.find? (·.stockClass == b.stockClass)).elim 0 (·.votesPerShare)⟩ : Holding)) ++
+            (if a.validElection then [⟨t.recipient,cls,t.shares,c.votes⟩] else [])
+          if a.priceProperties.any (fun p => p.separateTaxableDisposition == some true &&
+              p.employeeBasis > p.marketValue) && directValueMajority t.recipient tax classes then
+            if a.priceLossDisallowed267 == some false then
+              throw awardPriceRelatedLoss
+            facts := {facts with restrictedIssuerAward := some {a with priceLossDisallowed267 := some true}}
+            serviceResult := postService facts none false
+          if let .error issue := serviceResult then
+            if let some parcel := a.priceProperties.find? (fun p =>
+                p.marketValue != p.employeeBasis && p.separateTaxableDisposition != some true) then
+              pendingAwards := pendingAwards ++ [.pendingIndependentAward index t.payer t.recipient parcel.asset issue]
+              -- Continue with only route-independent ownership and payer
+              -- allocation; the employee basis is not safe to propagate.
+              uncharacterizedAwardBasis := true
+              serviceResult := postService facts none true
+      let service ← serviceResult
       posting := service.restrictedAward.map (·.employee)
-      services := services ++ [service]
+      -- The fallback service validates the award and propagates payer
+      -- allocations, but its employee stock basis is not determined.
+      if !uncharacterizedAwardBasis then
+        services := services ++ [service]
       if service.basisReview.isSome then
-        pending := true
+        if !uncharacterizedAwardBasis then pending := true
         unresolvedExit := corporateService && retained.isEmpty && outside.isEmpty
       if corporateService then
         blocks := blocks.map fun b => Id.run do
@@ -3938,7 +3989,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             let n ← (service.retainedBasisAdditions.lookup b.serviceKey).join
             return (g+n,l+n)
           return {b with basis := adjusted}
-    let received := if unresolved then none
+    let received := if unresolved || uncharacterizedAwardBasis then none
       else if let some r := posting then some (r.closingBasis,r.closingBasis)
       else if gift == 0 then some (value,value)
       else part.map fun (gain,loss) =>
@@ -3959,6 +4010,13 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             grossDebtCancellation := payment.grossCancellation, taxableDebtCancellation := payment.taxableCancellation
             creditorRealizedGain := payment.creditorGain}
           events := events ++ [event]
+  if !pendingAwards.isEmpty then
+    -- Keep the original issuance bases, not final classes with unknown
+    -- award basis, while retaining independently determined settlements.
+    let settled := if pending || !services.isEmpty || !events.isEmpty || !pendingSources.isEmpty || !unassigned.isEmpty then
+      finalizeFounderActivity first blocks classes services events true pendingSources unassigned
+      else first
+    return pendingAwards.foldr (fun wrap original => wrap original) settled
   return finalizeFounderActivity first blocks classes services events pending pendingSources unassigned
 
 private def classifyPreferredIssues (x : Exchange) (p : Transferor) : Except FormationReview Transferor := do
@@ -7948,11 +8006,13 @@ private def assessAwardSubscription (x : Exchange) (s : AwardPropertySubscriptio
     "identify the employee award, a different parcel and its separately priced common shares, and the operating issuer at the property closing"
   let some t := x.founderTransfers[s.awardIndex]? | throw invalid
   let some facts := t.serviceFacts | throw invalid
-  let some award := facts.restrictedIssuerAward | throw invalid
+  if facts.restrictedIssuerAward.isNone then throw invalid
   if !s.separatelyContracted || facts.serviceRecipient != .issuer || t.purpose != .compensation ||
       !calendarDate s.closing || s.closing < x.date || s.closing/10000 != 2025 ||
       x.foreignParty || x.international.isSome || x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome ||
-      x.integration != .independent || award.priceProperties.any (·.asset == s.parcel.id) ||
+      x.integration != .independent ||
+      x.founderTransfers.any (fun transfer => (transfer.serviceFacts.bind (·.restrictedIssuerAward)).any
+        (fun award => award.priceProperties.any (·.asset == s.parcel.id))) ||
       x.parties.any (fun p => p.lots.any (·.id == s.parcel.id)) ||
       s.stock.shares == 0 || s.stock.value != s.parcel.value || s.parcel.value == 0 ||
       s.operatingAssets.isEmpty || !s.operatingAssets.all (fun p => match p.exposure with

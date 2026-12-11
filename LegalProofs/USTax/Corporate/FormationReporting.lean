@@ -38,6 +38,8 @@ structure Filing351 extends StatementSet351 where
   saleClosings : Option (List SaleClosingFiling) := none
   awardProperty : Option StatementSet351 := none
   awardPropertyReview : Option FormationReview := none
+  awardPriceProperty : Option StatementSet351 := none
+  awardPricePropertyReview : Option FormationReview := none
   deriving Repr, BEq
 
 private def emptyStatements : StatementSet351 := ⟨[],none,[],[],1⟩
@@ -155,10 +157,23 @@ private def parcelCategories (x : Exchange) (owner lot : Nat) (original : Report
   return (reportLot part true duplicated recognized).add
     (reportLot (original.remaining part) false duplicated recognized)
 
+/-- A pending issue on a distinct founder-to-founder transfer does not change
+the property, gain or owners at the earlier corporate issuance. -/
+private def founderIssuanceResult : FormationResult → FormationResult
+  | .qualifiedPending qs _ => .qualified qs
+  | .pendingFounderFormation qs ts _ => .mixed qs ts
+  | .pendingDebtAllocation before .. | .pendingNoteSources before _ => founderIssuanceResult before
+  | .pendingIndependentAward _ _ _ _ _ before | .awardAndPropertyIssue _ _ _ before _ =>
+    founderIssuanceResult before
+  | result => result
+
 private def actualStatements (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (cuts : List ExcludedProperty := []) (denominator : Nat := 1)
     (additional : List OwnerReportProperty := []) :
     Except FormationReview StatementSet351 := do
+  let result := founderIssuanceResult result
+  let x ← if x.founderTransfers.isEmpty then pure x else
+    pure {x with holdings := ← founderIssueHoldings x, founderTransfers := []}
   let qs ← match result with
     | .qualified qs => pure qs
     | .fixedSeniorAddition q _ | .soleOwnerAddition q _ => pure [q]
@@ -337,14 +352,6 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
   if f.deemed304.isSome then throw unexpectedIssue
   return {toStatementSet351 := ← actual}
 
-/-- A pending issue on a distinct founder-to-founder transfer does not change
-the property, gain or owners at the earlier corporate issuance. -/
-private def founderIssuanceResult : FormationResult → FormationResult
-  | .qualifiedPending qs _ => .qualified qs
-  | .pendingFounderFormation qs ts _ => .mixed qs ts
-  | .pendingDebtAllocation before .. | .pendingNoteSources before _ => founderIssuanceResult before
-  | result => result
-
 /-- Use the original debtor lot IDs to exclude only the portions exchanged for
 creditor shares. The same computation applies after an earlier §304 purchase. -/
 private def courtStatements (x : Exchange) (r : FormationResult) (f : ReportingFacts)
@@ -361,10 +368,6 @@ private def courtStatements (x : Exchange) (r : FormationResult) (f : ReportingF
   if x.parties.all (fun p => p.lots.all (fun l =>
       excludedAmount cuts p.id l.id == ⟨l.value*denominator,l.basis*denominator⟩)) then
     return emptyStatements
-  if !x.founderTransfers.isEmpty then
-    let before ← founderIssueHoldings x
-    return ← actualStatements {x with holdings := before, founderTransfers := []}
-      (founderIssuanceResult remainder) f cuts denominator
   return ← actualStatements x remainder f cuts denominator
 
 /-- A determined distributor can file its own statement while the
@@ -576,12 +579,12 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
   | _ =>
     if f.deemed304.isSome then throw unexpectedIssue
     if !x.founderTransfers.isEmpty then
-      let atIssue := {x with holdings := ← founderIssueHoldings x, founderTransfers := []}
-      return {toStatementSet351 := ← actualStatements atIssue (founderIssuanceResult result) f}
+      return {toStatementSet351 := ← actualStatements x result f}
     return {toStatementSet351 := ← actualStatements x result f [] (parcelUnits x denominator)}
 
-private def separateAwardRecords (f : ReportingFacts) : Except FormationReview IssueStatementFacts := do
-  let some records := f.awardProperty |
+private def separateAwardRecords (f : ReportingFacts) (records : Option IssueStatementFacts) :
+    Except FormationReview IssueStatementFacts := do
+  let some records := records |
     throw (review .missing "awardPropertyFiling" "Reg. §1.351-3(a),(b)"
       "supply the separate property closing's return, stock-class, ruling and attachment records")
   let differentId := fun (a b : ReportTaxpayer) =>
@@ -591,60 +594,192 @@ private def separateAwardRecords (f : ReportingFacts) : Except FormationReview I
     throw reportIdentityIssue
   return records
 
-private def awardFilingResult (original : Except FormationReview Filing351)
-    (award : Except FormationReview StatementSet351) : Filing351 :=
-  let base := match original with
-    | .ok report => report
-    | .error issue => {toStatementSet351 := emptyStatements, actualReview := some issue}
-  match award with
-  | .ok report => {base with awardProperty := some report}
-  | .error issue => {base with awardPropertyReview := some issue}
-
-private def completedPriceService (result : FormationResult) : Option FounderServicePosting :=
-  let rows : List FounderServicePosting := match result with
-    | .qualified qs | .qualifiedPending qs _ => qs.flatMap Settlement.founderServices
-    | .taxable _ ts => ts.flatMap TaxableSettlement.founderServices
-    | .mixed qs ts | .pendingFounderFormation qs ts _ =>
-      qs.flatMap Settlement.founderServices ++ ts.flatMap TaxableSettlement.founderServices
-    | _ => []
-  rows.find? (fun row => row.restrictedAward.any (·.priceSection351.isSome))
-
 /-- The employee's price parcel enters a second property statement. The same
 physical issuer receives both transfers, with different transferors, tax
 registers, amounts, and possible attachments to returns. -/
-private def employeePriceStatement (x : Exchange) (service : FounderServicePosting)
+private def qualifiedPriceStatement (x : Exchange) (index owner : Nat)
     (f : ReportingFacts) : Except FormationReview StatementSet351 := do
-  if !service.restrictedAward.any (fun a => a.priceSection351 == some true) then
-    return emptyStatements
-  let some transfer := x.founderTransfers[service.transferIndex]? | throw orphanAwardFiling
+  let some transfer := x.founderTransfers[index]? | throw orphanAwardFiling
   let some award := transfer.serviceFacts.bind (·.restrictedIssuerAward) | throw orphanAwardFiling
   let some holdings := award.priceExchange.bind (·.postAwardTaxHoldings) | throw orphanAwardFiling
-  let [parcel] := award.priceProperties | throw orphanAwardFiling
-  let records ← separateAwardRecords f
-  let amount : ReportAmount := ⟨parcel.marketValue,parcel.employeeBasis⟩
-  let totals := reportLot amount false (parcel.marketValue < parcel.employeeBasis) false
-  let owner := service.provider
+  let records ← separateAwardRecords f (if x.awardPropertySubscription.isSome then
+    f.awardPriceProperty else f.awardProperty)
+  if award.priceProperties.isEmpty then throw orphanAwardFiling
+  let netLoss := awardPriceNetLoss award.priceProperties
+  let (totals, amount) := award.priceProperties.foldl (fun (totals, aggregate) parcel =>
+    let amount : ReportAmount := ⟨parcel.marketValue,parcel.employeeBasis⟩
+    (totals.add (reportLot amount false (netLoss > 0 && parcel.marketValue < parcel.employeeBasis) false),
+      aggregate.add amount)) (({} : ReportTotals), ({} : ReportAmount))
   let exchange : Exchange := {
     date := x.date
     holdings := holdings
-    parties := [{id := owner, lots := [], stockValue := parcel.marketValue}]}
+    parties := [{id := owner, lots := [], stockValue := amount.marketValue}]}
   statementSet exchange {toIssueStatementFacts := records} [⟨owner,totals,amount⟩]
 
-def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFacts)
+/-- The filing determination for one separate award-related exchange. -/
+private structure AwardFiling where
+  statement : Option StatementSet351 := none
+  issue : Option FormationReview := none
+
+private def employeePriceStatement (x : Exchange) (service : FounderServicePosting)
+    (f : ReportingFacts) : Except FormationReview StatementSet351 := do
+  if let some award := service.restrictedAward then
+    if award.priceSection351 == some true then
+      return ← qualifiedPriceStatement x service.transferIndex service.provider f
+    if award.priceSection351.isNone then
+      if let some issue := award.priceHoldingPeriodReview then throw issue
+  return emptyStatements
+
+private def AwardFiling.ofResult : Except FormationReview StatementSet351 → AwardFiling
+  | .ok statement => {statement := some statement}
+  | .error issue => {issue := some issue}
+
+private def awardReviewKey (issue : FormationReview) :=
+  (issue.kind, issue.code, issue.authority, issue.scaleFactor)
+
+/-- Preserve the statement if every view establishes it, even when the
+remaining reporting findings differ. -/
+private def agreeAwardFiling (a b : AwardFiling) : AwardFiling :=
+  let statement := if a.statement == b.statement then a.statement else none
+  let issue := if a.statement == b.statement && a.issue.map awardReviewKey == b.issue.map awardReviewKey then
+    a.issue else some compoundReport
+  ⟨statement, issue⟩
+
+/-- Distinct legs may establish a statement and a review independently.
+Do not conflate two different nonempty statement sets in the single field. -/
+private def combineAwardFiling (a b : AwardFiling) : AwardFiling :=
+  match a.statement, b.statement with
+  | some l, some r =>
+    if l == r || r == emptyStatements then {a with issue := a.issue.or b.issue}
+    else if l == emptyStatements then {b with issue := a.issue.or b.issue}
+    else {issue := some compoundReport}
+  | _, _ => ⟨a.statement.or b.statement, a.issue.or b.issue⟩
+
+private def servicePriceFiling (x : Exchange) (f : ReportingFacts)
+    (qs : List Settlement) (ts : List TaxableSettlement) : AwardFiling :=
+  let rows := qs.flatMap Settlement.founderServices ++ ts.flatMap TaxableSettlement.founderServices
+  let services := rows.filter fun row => row.restrictedAward.any (fun a =>
+    a.priceSection351.isSome || a.priceHoldingPeriodReview.isSome)
+  services.foldl (fun filing row =>
+    combineAwardFiling filing (AwardFiling.ofResult (employeePriceStatement x row f))) {}
+
+private structure AwardFilings where
+  subscription : AwardFiling := {}
+  price : AwardFiling := {}
+
+private def AwardFilings.agree (a b : AwardFilings) : AwardFilings :=
+  ⟨agreeAwardFiling a.subscription b.subscription, agreeAwardFiling a.price b.price⟩
+
+private def AwardFilings.combine (a b : AwardFilings) : AwardFilings :=
+  ⟨combineAwardFiling a.subscription b.subscription, combineAwardFiling a.price b.price⟩
+
+private def awardFilingResult (original : Except FormationReview Filing351)
+    (awards : AwardFilings) (separatePrice : Bool) : Except FormationReview Filing351 :=
+  let property := if separatePrice then awards.subscription else awards.price
+  let price := if separatePrice then awards.price else {}
+  if property.statement.isNone && property.issue.isNone && price.statement.isNone && price.issue.isNone then
+    original
+  else
+    let base := match original with
+      | .ok report => report
+      | .error issue => {toStatementSet351 := emptyStatements, actualReview := some issue}
+    .ok {base with
+      awardProperty := property.statement
+      awardPropertyReview := property.issue
+      awardPriceProperty := price.statement
+      awardPricePropertyReview := price.issue}
+
+/-- Visit every result constructor, including the companion of a distinct
+transaction and the alternatives of an unresolved transaction. The original
+physical exchange supplies award indices and filing records throughout; it
+must not be replaced by a residual property or cash-sale exchange. -/
+private def awardFilings (x : Exchange) (f : ReportingFacts) :
+    FormationResult → AwardFilings
+  | .pendingIndependentAward index _ owner _ issue original =>
+    -- §1.362-4(g)(1) classifies the parcel before the basis election. The
+    -- evaluator reaches this review only after resolving §351 qualification.
+    let price := if issue.code == awardPriceBasisElection.code then
+      AwardFiling.ofResult (qualifiedPriceStatement x index owner f)
+    else {issue := some issue}
+    AwardFilings.combine {price := price} (awardFilings x f original)
+  | .awardAndPropertyIssue _ owner _ original property =>
+    let separate := AwardFiling.ofResult (do
+      if let .taxable .. := property then return emptyStatements
+      if let .undeterminedLeg why := property then throw why
+      let some subscription := x.awardPropertySubscription | throw orphanAwardFiling
+      let records ← separateAwardRecords f f.awardProperty
+      actualStatements (subscription.exchange owner x.auditSection351) property
+        {toIssueStatementFacts := records})
+    AwardFilings.combine {subscription := separate} (awardFilings x f original)
+  | .qualified qs | .qualifiedPending qs _ => {price := servicePriceFiling x f qs []}
+  | .taxable _ ts | .cashSalesPendingFormation ts _ => {price := servicePriceFiling x f [] ts}
+  | .mixed qs ts | .pendingFounderFormation qs ts _ | .pendingOutboundBasis _ qs ts =>
+    {price := servicePriceFiling x f qs ts}
+  | .fixedSeniorAddition q _ | .soleOwnerAddition q _ => {price := servicePriceFiling x f [q] []}
+  | .pendingRedemptionBasis qs _ _ _ _ ts => {price := servicePriceFiling x f qs ts}
+  | .stockSaleSeries rows => {price := servicePriceFiling x f [] (rows.filterMap fun (_, r) =>
+      match r with | .ordinarySale t => some t | _ => none)}
+  | .shareSurrender _ _ _ r | .abandonedProperty _ r | .operatingAssetPurchase _ r
+  | .stocklessOperatingTransfer _ _ r | .foreignBranchTransfer r _
+  | .forwardTriangular _ _ _ _ _ r | .pendingNoteSources r _ | .pendingDebtAllocation r _ _
+  | .courtAttributeReductions r _ _ | .courtPlan _ _ r | .qualifiedGainPending _ r
+  | .principalUnderwriting r _ => awardFilings x f r
+  | .propertyBarters _ _ r | .stockConduitRedemption _ r | .inKindRedemption _ _ _ r
+  | .directReorganization _ r | .pendingMarketDiscount _ _ r =>
+    match r with | none => {} | some other => awardFilings x f other
+  | .stockPurchaseWithFormation purchase formation =>
+    AwardFilings.combine (awardFilings x f formation) (awardFilings x f purchase)
+  | .pendingZeroOwners _ _ r alternative | .separateForeignAsset _ _ _ r alternative
+  | .cashDebtInstrumentPurchase _ _ _ _ _ _ r alternative
+  | .cashNoncorporateInterestPurchase _ _ _ r alternative =>
+    let primary := awardFilings x f r
+    match alternative with
+    | none => primary
+    | some other => AwardFilings.agree primary (awardFilings x f other)
+  | .pendingCourtGControlGroup _ _ _ l r | .noncorporatePoolAlternatives _ l r
+  | .contingentRightValueRange _ _ _ _ l r =>
+    AwardFilings.agree (awardFilings x f l) (awardFilings x f r)
+  | .pendingPurchasedArrears _ _ _ _ _ _ l r _ _ _
+  | .pendingPurchasedClaims _ _ _ l r _ _ =>
+    match l, r with
+    | some low, some high => AwardFilings.agree (awardFilings x f low) (awardFilings x f high)
+    | some low, none => awardFilings x f low
+    | none, some high => AwardFilings.agree {} (awardFilings x f high)
+    | none, none => {}
+  | .pendingZeroControlViews _ _ _ _ _ cases =>
+    let filings := cases.attach.map fun ⟨(_, _, _, r), mem⟩ =>
+      have := List.sizeOf_lt_of_mem mem
+      awardFilings x f r
+    match filings with
+    | [] => {}
+    | a :: rest => rest.foldl AwardFilings.agree a
+  | .stocklessReferral _ _ determined l r =>
+    match determined with
+    | some actual => awardFilings x f actual
+    | none =>
+      let a := match l with | none => {} | some low => awardFilings x f low
+      let b := match r with | none => {} | some high => awardFilings x f high
+      AwardFilings.agree a b
+  | .pendingOrdinary355Control _ _ _ distributor l r =>
+    let a := match l with | none => {} | some low => awardFilings x f low
+    let b := match r with | none => {} | some high => awardFilings x f high
+    AwardFilings.combine (awardFilings x f distributor) (AwardFilings.agree a b)
+  | .relatedRedemption _ | .undeterminedLeg _ | .pendingJointRedemption _ _ _
+  | .otherTreatment _ => {}
+termination_by result => sizeOf result
+decreasing_by all_goals simp_all +arith <;> omega
+
+private def formationFilingCore (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat := 1) :
     Except FormationReview Filing351 := do
-  let pricedAward := x.founderTransfers.any fun t =>
-    t.serviceFacts.any fun s => s.restrictedIssuerAward.any (·.priceExchange.isSome)
-  if f.awardProperty.isSome && x.awardPropertySubscription.isNone && !pricedAward then
-    throw orphanAwardFiling
   match result with
   | .shareSurrender issuer issue rows other =>
     if let .undeterminedLeg why := other then throw why
-    formationFiling (← applySurrenderBasis x issuer issue rows denominator) other f denominator
+    formationFilingCore (← applySurrenderBasis x issuer issue rows denominator) other f denominator
   | .operatingAssetPurchase _ other =>
     if let .undeterminedLeg why := other then throw why
     let (_,remaining) ← separateOperatingPurchases x
-    formationFiling remaining other f denominator
+    formationFilingCore remaining other f denominator
   | .cashDebtInstrumentPurchase seller _ _ _ _ scenario companion _
   | .cashNoncorporateInterestPurchase {seller, ..} _ scenario companion _ =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
@@ -658,7 +793,7 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
     if let .undeterminedLeg why := companion then
       return {toStatementSet351 := emptyStatements, actualReview := some why}
     if remaining.parties.isEmpty then return {toStatementSet351 := emptyStatements}
-    formationFiling remaining companion {f with transferors := f.transferors.filter (·.owner != seller)} denominator
+    formationFilingCore remaining companion {f with transferors := f.transferors.filter (·.owner != seller)} denominator
   | .pendingMarketDiscount bonds issue companion =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
       throw reportIdentityIssue
@@ -687,25 +822,15 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
       if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
       return {toStatementSet351 := emptyStatements, actualReview := some issue}
     let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
-    return ← formationFiling remaining other facts denominator
-  | .pendingIndependentAward _ _ _ _ issue original =>
-    return awardFilingResult (formationFiling x original {f with awardProperty := none} denominator)
-      (.error issue)
-  | .awardAndPropertyIssue _ owner _ original property =>
-    let originalFiling := formationFiling {x with awardPropertySubscription := none} original
-      {f with awardProperty := none} denominator
-    let propertyFiling : Except FormationReview StatementSet351 := do
-      if let .taxable .. := property then return emptyStatements
-      if let .undeterminedLeg why := property then throw why
-      let some issue := x.awardPropertySubscription | throw orphanAwardFiling
-      let records ← separateAwardRecords f
-      return ← actualStatements (issue.exchange owner x.auditSection351) property
-        {toIssueStatementFacts := records}
-    return awardFilingResult originalFiling propertyFiling
+    return ← formationFilingCore remaining other facts denominator
+  | .pendingIndependentAward _ _ _ _ _ original =>
+    formationFilingCore x original f denominator
+  | .awardAndPropertyIssue _ _ _ original _ =>
+    formationFilingCore {x with awardPropertySubscription := none} original f denominator
   | .forwardTriangular _ _ _ _ _ other =>
-    formationFiling {x with forwardTriangularMerger := none} other f denominator
+    formationFilingCore {x with forwardTriangularMerger := none} other f denominator
   | .separateForeignAsset _ _ _ other none =>
-    formationFiling {x with foreignAssetTransfer := none} other f denominator
+    formationFilingCore {x with foreignAssetTransfer := none} other f denominator
   | .separateForeignAsset _ _ _ _ (some _) =>
     throw (review .missing "foreignContributorFiling" "Reg. §1.351-3"
       "establish whether the distinct domestic stock issue belongs to the unresolved property exchange")
@@ -719,7 +844,7 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
         if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
         return {toStatementSet351 := emptyStatements}
     let facts := {f with transferors := f.transferors.filter (fun t => remaining.parties.any (·.id == t.owner))}
-    return ← formationFiling remaining other facts denominator
+    return ← formationFilingCore remaining other facts denominator
   | .propertyBarters rows pending other =>
     let owners := rows.map (·.owner) ++ pending.map Prod.fst
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
@@ -734,11 +859,19 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
         if owners.contains p.id then (barterAndZeroIssue p).map Prod.snd else some p
       let remaining := {x with parties := parties}
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
-      return ← formationFiling remaining r facts denominator
-  | _ =>
-    let base := filingForIssuance x result {f with awardProperty := none} denominator
-    if let some service := completedPriceService result then
-      return awardFilingResult base (employeePriceStatement x service f)
-    base
+      return ← formationFilingCore remaining r facts denominator
+  | _ => filingForIssuance x result f denominator
+
+def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFacts)
+    (denominator : Nat := 1) : Except FormationReview Filing351 := do
+  let pricedAward := x.founderTransfers.any fun t =>
+    t.serviceFacts.any fun s => s.restrictedIssuerAward.any (fun a =>
+      a.priceExchange.isSome || a.priceProperties.any (·.separateTaxableDisposition != some true))
+  if (f.awardProperty.isSome && x.awardPropertySubscription.isNone && !pricedAward) ||
+      (f.awardPriceProperty.isSome && (x.awardPropertySubscription.isNone || !pricedAward)) then
+    throw orphanAwardFiling
+  let base := formationFilingCore x result {f with awardProperty := none, awardPriceProperty := none} denominator
+  awardFilingResult base (awardFilings x f result)
+    x.awardPropertySubscription.isSome
 
 end Legal.USTax.Corporate

@@ -95,6 +95,37 @@ def check_v1_compound(executable: Path) -> None:
             corporation = filed["reporting"]["corporationStatement"]["property"]
             assert corporation["recognized"]==dict(marketValue=80,adjustedBasis=42),filed
             assert corporation["other"]==dict(marketValue=20,adjustedBasis=10),filed
+            # At-cost in-kind award price: the original court remainder is
+            # reportable even though the independent price exchange is unresolved.
+            family = dict(owned=70,outstanding=100)
+            ownership = dict(votesBefore=family,votesAfter=family,commonBefore=family,
+                             commonAfter=family,ownsAnyStockAfter=True,
+                             disqualifyingSeries=False,otherExchangeGround=False)
+            award = dict(validElection=True,
+                         priceProperties=[dict(asset=17,marketValue=5,employeeBasis=5)],
+                         payerCashFacts=dict(ownership=ownership,availableEP=5))
+            compensation = dict(later,purpose="compensation",
+                                serviceFacts=dict(serviceRecipient="issuer",expense="ordinaryCurrent",
+                                                  restrictedIssuerAward=award))
+            annual = dict(debtor=0,electedBasisFirst=0,eligibleDepreciableBasis=0,
+                          attributes=[],additionalDischarges=[])
+            for extra in ({},dict(courtTaxYears=[annual])):
+                case = dict(tx,founderTransfers=[compensation],**extra)
+                with_filing = dict(case,reporting=reporting)
+                awarded = run(with_filing)
+                assert {key: value for key, value in awarded.items() if key != "reporting"} == run(case), awarded
+                v1 = cli_json([executable, "--v1"], input=json.dumps(with_filing), text=True)
+                assert v1["reporting"] == awarded["reporting"], v1["reporting"]
+                assert awarded["status"]=="courtPlan",awarded
+                payer = next(p for p in awarded["remainingExchange"]["postings"] if p["owner"]==0)
+                service, = payer["founderServices"]
+                review = service["restrictedAward"]["priceHoldingPeriodReview"]
+                assert review["code"]=="awardPriceExchangeEvidence",awarded
+                filing = awarded["reporting"]
+                assert filing["awardPropertyReview"]==review,awarded
+                assert filing["corporationStatement"]==filed["reporting"]["corporationStatement"],awarded
+                if extra:
+                    assert "attributeReductions" in awarded,awarded
             creditor_short = [dict(h,shares=19) if h["owner"]==2 else h for h in holders]
             assert run(dict(tx,holdings=creditor_short))["code"]=="courtFinalOwner"
             if_creditor_is_founder = dict(later,recipient=2)

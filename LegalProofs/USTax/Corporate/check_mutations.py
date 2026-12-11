@@ -82,7 +82,8 @@ open Legal.USTax.Corporate
 def positions : List Position := [⟨1,.money,79⟩,⟨1,.operating 4,19⟩,
   ⟨2,.interest 8 0 (.otherEntity (some false)),2⟩]
 def facts : InvestmentFacts := {underlyingEntities := some [⟨8,[⟨.money,60⟩,⟨.operating 4,40⟩]⟩]}
-#guard match noncorporatePoolAlternatives positions facts with
+def ratable : List Position := [⟨2,.interest 8 0 (.otherEntity (some false)),2⟩]
+#guard match noncorporatePoolAlternatives positions facts ratable with
   | .ok (some result) => result.withoutPartial == 79 && result.interimPartial == (401 : Rat)/5
   | _ => false
 """)

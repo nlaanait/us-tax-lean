@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 import check_cli
-from check_inventory import evaluator_sources, lean_token_spans, review_references
+from check_inventory import evaluator_sources, find_lake, lean_token_spans, review_references
 
 
 TAG = " [corp351-witness "
@@ -38,7 +38,17 @@ def review_locations(sources):
         counts[code, decl] += 1
         ordinal = counts[code, decl]
         label = f"{decl}/{code}#{ordinal}"
-        token, start, end = spans[module][index]
+        tokens = spans[module]
+        token, start, end = tokens[index]
+        if not literal and tokens[index-1][0] == "{" and tokens[index+1][0] == "with":
+            # Annotate the updated review, since overriding its message can erase an inner tag.
+            start = tokens[index-1][1]
+            depth = 1
+            for part, _, end in tokens[index+2:]:
+                depth += int(part == "{") - int(part == "}")
+                if depth == 0:
+                    break
+            token = sources[module][start:end]
         yield label, (code, decl, ordinal), module, start, end, token, literal
 
 
@@ -215,7 +225,7 @@ def list_unseen(root, plan, clause):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
-    parser.add_argument("--lake", default="lake")
+    parser.add_argument("--lake", help="Lake program for the pinned Lean toolchain")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--unseen", metavar="CLAUSE", help="list unwitnessed source locations from the inventory for one clause or all")
     mode.add_argument("--proposed-plan", type=Path, help="write a separate annotated copy for comparison")
@@ -228,8 +238,9 @@ def main():
         list_unseen(root, plan, args.unseen)
         return
     project = root.parents[2]
-    subprocess.run([args.lake, "build", "corp351"], cwd=project, check=True)
-    with witness_run(root, args.lake) as (labels, seen):
+    lake = find_lake(project, args.lake)
+    subprocess.run([lake, "build", "corp351"], cwd=project, check=True)
+    with witness_run(root, lake) as (labels, seen):
         for suite in check_cli.PUBLIC_SUITES:
             suite(project / ".lake/build/bin/corp351")
     if args.proposed_plan:

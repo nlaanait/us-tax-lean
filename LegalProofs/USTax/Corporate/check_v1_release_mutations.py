@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from check_inventory import evaluator_sources
+from check_inventory import evaluator_sources, find_lake
 
 
 def evaluate(binary, txn):
@@ -57,10 +57,11 @@ def filing_isolated(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lake", default="lake")
+    parser.add_argument("--lake", help="Lake program for the pinned Lean toolchain")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     project = root.parents[2]
+    lake = find_lake(project, args.lake)
     binary = project / ".lake/build/bin/corp351"
     base, split, missing = public_cases(binary)
     old_filing = "    let output := response.toJson"
@@ -97,7 +98,7 @@ def main():
             if original.count(old) != 1:
                 raise AssertionError(f"{label}: source location changed")
             dest.write_text(original.replace(old, new))
-            subprocess.run([args.lake, "build", "corp351"], cwd=work, check=True)
+            subprocess.run([lake, "build", "corp351"], cwd=work, check=True)
             outcome = evaluate(work / ".lake/build/bin/corp351", txn)
             if passes(outcome):
                 raise AssertionError(f"{label}: public test accepted the mutation")
