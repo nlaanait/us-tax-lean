@@ -1837,6 +1837,34 @@ def check_v1_transfers(executable: Path):
                         bad = run(people,register,reporting=dict(filing,completeAttachmentsOn=claims))["reporting"]
                         assert bad["actualReview"]["code"] == "reportAttachment",bad
                         assert bad["corporationExceptionReturns"] == [] and len(bad["transferorStatements"]) == 1,bad
+            plain = run([founder,dict(traced,debtAllocation=[[71,0]])],register,audit=True)
+            no_allocation = run([founder,traced],register,audit=True)
+            explicit = next(r for r in plain["companion"]["postings"] if r["owner"] == 1)
+            absent = next(r for r in no_allocation["companion"]["postings"] if r["owner"] == 1)
+            assert explicit["section351Trace"]["liabilityByLot"] == [[71,0]], explicit
+            assert absent["section351Trace"]["liabilityByLot"] == [], absent
+            explicit["section351Trace"]["liabilityByLot"] = []
+            assert plain == no_allocation, plain
+            if not reverse:
+                for entries in ([[71,0],[71,0]],[[72,0]],[[71,1]]):
+                    rejected = run([founder,dict(traced,debtAllocation=entries)],register,audit=True)
+                    assert rejected["kind"] == "invalid" and rejected["code"] == "liabilityAllocation", rejected
+            financed_holder = dict(traced,debt=20,lots=[lot(71,120,70)],debtAllocation=[[71,20]])
+            financed_people = [founder,financed_holder][::-1] if reverse else [founder,financed_holder]
+            financed = run(financed_people,register,audit=True,reporting=filing if founder_shares == 78 else None)
+            assert financed["status"] == "pendingPurchasedArrears", financed
+            assert financed["purchasedArrears"] == 40 and financed["currentInterest"] == 60, financed
+            assert financed["controlBounds"]["passesWithPossible"] == (founder_shares == 78), financed
+            companion = financed["companion"]
+            debtor = next(p for p in companion["postings"] if p["owner"] == 1)
+            if founder_shares == 78:
+                assert gain(companion,1) == 0 and debtor["aggregateStockBasis"] == 50, debtor
+                assert debtor["lots"][0]["corporateBasis"] == 70, debtor
+                partial, = financed["reporting"]["partialTransferorStatements"]
+                assert partial["statement"]["property"]["other"] == dict(marketValue=120,adjustedBasis=70), partial
+            else:
+                assert gain(companion,1) == 50 and debtor["stockCost"] == 100, debtor
+                assert debtor["assetResults"] == [dict(lot=71,recognized=50,corporateBasis=120)], debtor
             omitted = run([founder,property_holder],register,audit=True)
             assert omitted["companionReview"]["code"] == "purchasedCouponPropertyShares"
             assert "companion" not in omitted and "couponShareRegister" in omitted["recordsNeeded"]

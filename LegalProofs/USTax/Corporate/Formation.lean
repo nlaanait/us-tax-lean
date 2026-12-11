@@ -2139,14 +2139,25 @@ private def DatedIssuerSecurity.needsMarketDiscountReview (s : DatedIssuerSecuri
   | .surrendered .., none => s.hasEarlierArrearsRetirement || s.propertyStock > s.openingBasis
   | .surrendered .., some _ => s.marketDiscountInteraction || s.unincludedMarketDiscount.isNone
 
+/-- A single known parcel bears the ordinary counted liability independently
+of the outstanding coupon claim. The debt cannot change qualification or
+give rise to section 357(c) gain in this branch. -/
+private def ordinaryCouponParcelDebt (p : Transferor) : Bool :=
+  if p.debt == 0 then true
+  else match p.lots with
+    | [l] => !p.avoidance && p.deductibleDebt == 0 && p.expenseSchedule.isNone &&
+        p.debt ≤ l.basis && l.basis ≤ l.value &&
+        (p.debtAllocation.isEmpty || p.debtAllocation == [(l.id,p.debt)])
+    | _ => false
+
 /-- Ordinary property consideration stated independently from the principal
 and coupon amounts given in the security schedule. -/
 private def statedOrdinaryIssuerPropertyPrice (p : Transferor) : Bool :=
   !p.lots.isEmpty && p.lots.all (fun l => match l.exposure with
     | .operating _ => l.value > 0
     | _ => false) &&
-  p.stockValue > 0 && p.stockValue + p.cash == (p.lots.map (·.value)).sum &&
-  p.otherBoot+p.services+p.debt+p.deductibleDebt+p.nonqualifiedPreferred == 0 &&
+  p.stockValue > 0 && p.stockValue + p.cash + p.debt == (p.lots.map (·.value)).sum &&
+  p.otherBoot+p.services+p.deductibleDebt+p.nonqualifiedPreferred == 0 && ordinaryCouponParcelDebt p &&
   p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone && p.purchaseNote.isNone &&
   p.earnouts.isNone && (p.cash == 0 || p.expenseSchedule.isNone)
 
@@ -2156,6 +2167,7 @@ private def separatelyPricedIssuerProperty (p : Transferor) : Bool :=
 
 private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSecurity) : Except FormationReview Unit := do
   let f := p.issuerDebtFacts.getD {}
+  validateLotDebt p
   if !calendarDate s.purchasedOn || !calendarDate s.holdingPeriodStart ||
       s.holdingPeriodStart != firstBondHoldingDay s.purchasedOn || x.date < s.purchasedOn ||
       s.accruals.any (fun a => !calendarDate a.accruedOn || a.accruedOn > x.date || a.amount == 0) ||
@@ -9659,13 +9671,13 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
       x.investment.plannedCompany.isSome || x.investment.ricOrReit || x.investment.laterDiversification ||
       (!holderIssues.isEmpty && !x.distributions.isEmpty) ||
       holders.any (fun holder =>
-        (holder.cash > 0 && !(holderIssues.any (·.id == holder.id) && separatelyPricedIssuerProperty holder)) ||
-        holder.otherBoot+holder.services+holder.debt+holder.deductibleDebt+holder.nonqualifiedPreferred != 0 ||
+        (holder.cash+holder.debt > 0 && !(holderIssues.any (·.id == holder.id) && separatelyPricedIssuerProperty holder)) ||
+        holder.otherBoot+holder.services+holder.deductibleDebt+holder.nonqualifiedPreferred != 0 ||
       (!holder.lots.isEmpty && !holderIssues.any (·.id == holder.id)) ||
       (!holderIssues.any (·.id == holder.id) && (holder.stockValue > 0 || !holder.issuedClasses.isEmpty)) ||
       !holder.preferredIssues.isEmpty ||
       holder.issuerPurchaseRights.isSome || holder.purchaseNote.isSome || holder.earnouts.isSome ||
-      holder.expenseSchedule.isSome || holder.distributedAssets.isSome || !holder.debtAllocation.isEmpty ||
+      holder.expenseSchedule.isSome || holder.distributedAssets.isSome || !ordinaryCouponParcelDebt holder ||
       holder.restrictedServiceAwards.isSome) ||
       x.existingAssets.any (fun l => match l.exposure with | .operating _ => false | _ => true) ||
       companions.any (fun p => p.propertyBarters.isSome || p.operatingPurchaseDebt.isSome ||

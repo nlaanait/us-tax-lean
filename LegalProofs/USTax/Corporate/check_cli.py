@@ -8361,10 +8361,17 @@ def check_zero_value_and_issuer_debt(executable: Path) -> None:
         assert mixed["currentInterest"] == 45, mixed
         assert mixed["companionReview"]["code"] == "purchasedCouponPropertyShares", mixed
         assert mixed.get("ifHolderCounts") is None and mixed.get("ifHolderDoesNotCount") is None, mixed
-        # Assumed debt may affect the exchange before the coupon and
-        # equipment have been separated. It cannot use the cash-only path.
+        # The dated coupon facts stay known with ordinary assumed debt.
+        # The property and coupon shares still need the closing register.
+        explicit_zero = dict(mixed_holder,debtAllocation=[[31,0]])
+        assert assess(terms,extra=dict(parties=[opener,explicit_zero])) == mixed
         financed_holder = dict(mixed_holder, cash=0, debt=10)
-        rejected = assess(terms,extra=dict(parties=[opener,financed_holder]))
+        financed = assess(terms,extra=dict(parties=[opener,financed_holder]))
+        assert financed["status"] == "pendingPurchasedArrears", financed
+        assert (financed["purchasedArrears"],financed["excludedInterestStock"],financed["currentInterest"]) == (40,60,45), financed
+        assert financed["companionReview"]["code"] == "purchasedCouponPropertyShares", financed
+        special_debt = dict(financed_holder,avoidance=True)
+        rejected = assess(terms,extra=dict(parties=[opener,special_debt]))
         assert rejected["code"] == "issuerSecurityInteraction", rejected
         excess = assess(dict(terms,openingBasis=39))
         assert excess["review"]["code"] == "purchasedArrearsBasis"
