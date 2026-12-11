@@ -547,6 +547,9 @@ structure ShareDistribution where
   shareholder : Nat
   stockClass : Nat
   shares : Nat
+  /-- Source record showing delivery from this transferor's own current
+  issuer allotment when it also receives the same class from another owner. -/
+  ownIssueSource : Option String := none
   deriving Repr, Inhabited
 
 /-- The established reason for shifting newly issued shares between property contributors
@@ -3660,12 +3663,17 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
       !x.parties.any (fun p => p.id == s.seller) || x.parties.any (fun p => p.id == s.buyer) then
     throw (if newIssue.isSome then invalidNew else invalidOld)
   else pure (⟨h⟩ : PLift _)
-  -- For one documented §351(c)(1) delivery, checkedFormationHoldings
-  -- restores the issue before the old-block ledger is reconciled.
-  let tracedDistribution := match x.distributions with
-    | [d] => newIssue.isNone && x.parties.any (fun p => p.id == d.corporateTransferor &&
-        p.issuedClasses.any (fun r => r.stockClass == d.stockClass))
-    | _ => false
+  -- Section 351(c)(1) disregards each separately traced delivery of
+  -- stock received in the exchange. The settled purchase of old stock still
+  -- belongs in the buyer's register. A distributor that also gets shares
+  -- of the same class must trace its delivery to its own issuer allotment.
+  let tracedDistribution := !x.distributions.isEmpty && newIssue.isNone &&
+    x.distributions.all (fun d =>
+      x.parties.any (fun p => p.id == d.corporateTransferor &&
+        p.issuedClasses.any (fun r => r.stockClass == d.stockClass)) &&
+      (!x.distributions.any (fun other => other.shareholder == d.corporateTransferor &&
+        other.corporateTransferor != d.corporateTransferor && other.stockClass == d.stockClass) ||
+        d.ownIssueSource.any (fun ref => !ref.trimAscii.isEmpty)))
   if x.foreignParty || x.international.isSome || x.foreignAssetTransfer.isSome ||
       x.awardPropertySubscription.isSome || x.recordHoldingsForAwards.isSome ||
       x.priorShareSurrender.isSome || x.surrenderIssuerNewShares.isSome ||
@@ -3684,7 +3692,7 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
         !(p.restrictedServiceAwards.getD []).isEmpty || !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
         p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty) then
     throw (review .gap "bindingOldShareSaleInteraction" "§351(a), §368(c)"
-      "reconcile the separate cash purchase with the additional issuance, distribution, or special regime")
+      "reconcile the settled old-share purchase with the other regime, or identify the independent current-issue source of each overlapping delivery")
   if tracedDistribution then
     -- Reversal can remove an entire shareholder row. Check its actual
     -- voting rights before it disappears from the adjusted register.
@@ -3780,7 +3788,7 @@ private def mergerBindingRegister (x : Exchange) (s : BindingOldShareSale)
     m.shareholders.all (fun h => h.owner != s.seller) &&
     x.parties.all (fun p => !p.lots.isEmpty && p.stockValue > 0))
   return (m.shareholders.filter (·.sharesReceived > 0)).map fun h =>
-    ⟨m.target,h.owner,m.stockClass,h.sharesReceived⟩
+    ⟨m.target,h.owner,m.stockClass,h.sharesReceived,none⟩
 
 /-- Assess one documented exchange. The caller supplies the integrated cap table.
 The supplied consideration and share blocks describe the property exchange before any
@@ -6392,7 +6400,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       h.stockValue*shares != t.stockValue*h.sharesReceived) ||
       (!t.issuedClasses.isEmpty && t.issuedClasses != [⟨m.stockClass,shares,t.stockValue⟩]) then
     throw (review .invalid "mergerStockTrace" "§354, §358" "reconcile all shareholder consideration to one issued common class with a consistent per-share value")
-  let dists := (holders.filter (·.sharesReceived > 0)).map fun h => (⟨t.id,h.owner,m.stockClass,h.sharesReceived⟩ : ShareDistribution)
+  let dists := (holders.filter (·.sharesReceived > 0)).map fun h => (⟨t.id,h.owner,m.stockClass,h.sharesReceived,none⟩ : ShareDistribution)
   if x.holdings.any (fun h => h.shares == 0 || x.holdings.any (fun k =>
       h.stockClass == k.stockClass && h.votesPerShare != k.votesPerShare)) then
     throw (review .invalid "mergerCapTable" "§351(c)(1)" "reconcile positive outstanding shares and consistent class voting rights")
@@ -6995,7 +7003,7 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
         m.shareholders.any (fun h => h.cash > 0 || !h.acquirerLots.isEmpty || !h.targetProperty.isEmpty) then
       throw courtPlanGap
     let shareholderRows := m.shareholders.filterMap fun h => if h.sharesReceived > 0 then
-      some (⟨m.target,h.owner,m.stockClass,h.sharesReceived⟩ : ShareDistribution) else none
+      some (⟨m.target,h.owner,m.stockClass,h.sharesReceived,none⟩ : ShareDistribution) else none
     let ordinary ← controlTable {residual with distributions := shareholderRows, qualified355ControlTable := none}
     if x.ordinary355ControlTable.any (fun supplied => supplied.length != ordinary.length ||
         !ordinary.all (fun h => supplied.contains h)) then throw invalidOrdinaryTable

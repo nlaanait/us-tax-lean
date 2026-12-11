@@ -642,6 +642,68 @@ def check_v1_transfers(executable: Path):
     inconsistent = run([a25,seller],wrong_votes,bindingOldShareSale=delivery_sale,
                        distributions=[dict(delivery,shareholder=4)],**binding)
     assert (inconsistent["kind"],inconsistent["code"]) == ("invalid","invalidClass"),inconsistent
+    # Both distributions reverse, including the delivery to a buyer who
+    # retains the independently purchased old stock. Only those old shares
+    # change the §368(c) threshold.
+    deliveries = [dict(delivery, shares=2), dict(delivery, shareholder=4, shares=3)]
+    opening = [holding(0, 2), holding(1, 4), holding(2, 9)]
+    for sold, reverse in product((3, 4), (False, True)):
+        sale = dict(delivery_sale, shares=sold, cashPaidToSeller=4*sold, preIssueHoldings=opening)
+        register = [holding(0, 22), holding(1, 24-sold), holding(2, 9),
+                    holding(3, sold+2), holding(4, 3)]
+        scheduled = deliveries[::-1] if reverse else deliveries
+        result = run([a25, seller], register, bindingOldShareSale=sale,
+                     distributions=scheduled, audit=True, **binding)
+        units = result["amountDenominator"]
+        posting = next(row for row in result["postings"] if row["owner"] == 0)
+        trace = posting["section351Trace"]["control"]
+        assert [(h["owner"], h["shares"]) for h in trace["holdings"]] == [
+            (0, 27), (1, 24-sold), (2, 9), (3, sold)], result
+        assert trace["passes"] == (sold == 3), result
+        assert Fraction(gain(result, 0), units) == (0 if sold == 3 else 60), result
+    short = [holding(0, 22), holding(1, 21), holding(2, 9), holding(3, 6), holding(4, 2)]
+    missing_delivered_shares = run([a25, seller], short,
+        bindingOldShareSale=dict(delivery_sale, preIssueHoldings=opening), distributions=deliveries, **binding)
+    assert missing_delivered_shares["code"] == "excessDistribution", missing_delivered_shares
+
+    # Distributor 1 also receives the same class from distributor 0.
+    # Distributor 1's ledger identifies the shares delivered to buyer 3
+    # as its own issue, separate from both the shares received and sold.
+    second_delivery = dict(corporateTransferor=1, shareholder=3, stockClass=0, shares=4)
+    first_delivery = dict(delivery, shareholder=1)
+    downstream = [holding(0, 22), holding(1, 22), holding(2, 9), holding(3, 7)]
+    downstream_sale = dict(delivery_sale, preIssueHoldings=opening)
+    for source in (None, "", "Issuer allotment 1 followed into disbursement to buyer 3"):
+        named = dict(second_delivery, ownIssueSource=source)
+        for scheduled in ([first_delivery, named], [named, first_delivery]):
+            result = run([a25, seller], downstream, bindingOldShareSale=downstream_sale,
+                         distributions=scheduled, audit=True, **binding)
+            if not source:
+                assert result["code"] == "bindingOldShareSaleInteraction", result
+            else:
+                assert result["status"] == "qualified", result
+                trace = result["postings"][0]["section351Trace"]["control"]
+                assert trace["holdings"] == [holding(0,27), holding(1,21), holding(2,9), holding(3,3)], result
+
+    # Reversing the incoming delivery first temporarily leaves distributor
+    # 1 at zero. Its own five shares can still be restored in either order.
+    small_issue = dict(seller, issuedClasses=[dict(stockClass=0, shares=5, value=80)])
+    sold_out_old = dict(downstream_sale, shares=4, cashPaidToSeller=16)
+    at_zero = [holding(0,22), holding(1,5), holding(2,9), holding(3,9)]
+    supported = dict(second_delivery, shares=5, ownIssueSource="Distributor 1's full original allotment")
+    excessive = dict(supported, shares=6)
+    for reverse in (False, True):
+        ledger = [first_delivery, supported]
+        over = [first_delivery, excessive]
+        result = run([a25,small_issue],at_zero,bindingOldShareSale=sold_out_old,
+                     distributions=ledger[::-1] if reverse else ledger,audit=True,**binding)
+        trace = result["postings"][0]["section351Trace"]["control"]
+        assert trace["holdings"] == [holding(0,27), holding(1,5), holding(2,9), holding(3,4)], result
+        assert result["status"] == "taxable", result
+        bad = run([a25,small_issue],at_zero,bindingOldShareSale=sold_out_old,
+                  distributions=over[::-1] if reverse else over,**binding)
+        assert bad["code"] == "distributedIssueShares", bad
+
     for malformed in (dict(approval,settledOn=20250701),dict(approval,shares=5),
                       dict(approval,buyer=0),dict(approval,seller=2),dict(approval,cashPaidToSeller=0),
                       dict(approval,preIssueHoldings=old+old[:1])):

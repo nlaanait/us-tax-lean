@@ -273,7 +273,7 @@ def secondAndThird : Exchange := {
 
 -- §351(c)(1) corporate transferor distributed all newly issued stock to its shareholder.
 #guard judgment {caseOf [founder 0 100 40] [⟨1,0,100,1⟩] with
-  distributions := [⟨0,1,0,100⟩]} == "qualified"
+  distributions := [⟨0,1,0,100,none⟩]} == "qualified"
 #guard judgment {caseOf [founder 0 100 40] with bankruptcyStockForDebt := true} == "review"
 #guard judgment {caseOf [founder 0 100 40] with foreignParty := true} == "review"
 #guard judgment {caseOf [founder 0 100 40] with date := 20250230} == "review"
@@ -1370,7 +1370,7 @@ private def distributedZeroIssue (issued delivered : Nat) : Exchange :=
   let contributor := {founder 1 0 0 with
     zeroValueFacts := some [⟨1,.exchangedForStock 1 issued,none⟩]}
   {caseOf [founder 0 100 40, contributor] [⟨0,0,78,1⟩,⟨2,1,delivered,1⟩,⟨3,0,22-delivered,1⟩] with
-    distributions := [⟨1,2,1,delivered⟩]}
+    distributions := [⟨1,2,1,delivered,none⟩]}
 
 theorem distributed_zero_issue_requires_actual_issue :
     (match assessFormation (distributedZeroIssue 1 2) with
@@ -1441,7 +1441,7 @@ theorem positiveClassBasis_exact :
 
 def corporateDistributionZeroCompanion (post voteDistribution : Nat) : Option (List Int) := do
   let x := zeroFounderControl post
-  let ds := if voteDistribution == 0 then [] else [⟨0,2,0,voteDistribution⟩]
+  let ds := if voteDistribution == 0 then [] else [⟨0,2,0,voteDistribution,none⟩]
   let .pendingZeroOwners [1] _ low high ← (assessFormation {x with distributions := ds}).toOption | none
   let gain := fun (r : FormationResult) => match r with
     | .taxable _ [t] => t.assetResults.head?.map fun (_,g,_) => g
@@ -1924,7 +1924,7 @@ private def acquisitiveLiabilityCase (merger : Bool) : Exchange :=
   {caseOf [target,contributor] [⟨0,0,40,1⟩,⟨2,0,40,1⟩,⟨8,0,20,1⟩] with
     reorganizationPlan := merger
     assetPlan := if merger then some plan else none
-    distributions := if merger then [] else [⟨1,2,0,40⟩]}
+    distributions := if merger then [] else [⟨1,2,0,40,none⟩]}
 
 theorem acquisitive_liability_differs_from_351_only :
     (match assessFormation (acquisitiveLiabilityCase true) with
