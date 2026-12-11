@@ -353,16 +353,16 @@ def check_v1_compound(executable: Path) -> None:
         lower = result["ifNoDomesticPropertyExchange"]
         upper = result["ifDomesticPropertyExchange"]
         for completed in ([upper,lower] if shares == 80 else [upper]):
-            if traced:
-                assert completed["status"]=="qualified",completed
-                posting, = completed["postings"]
-                assert sum(r["recognized"] for r in posting["lots"])==40*units,posting
-            else:
-                assert completed["status"]=="qualifiedGainPending",completed
-                posting, = completed["pendingPostings"]
-                assert posting["settlementReview"]["code"]=="liabilityWeights",posting
-                assert "lots" not in posting and "aggregateStockBasis" not in posting,posting
-                assert completed["companion"]["postings"]==[],completed
+            assert completed["status"] == "qualifiedGainPending", completed
+            posting, = completed["pendingPostings"]
+            assert posting["settlementReview"]["code"] == "domesticExcessLiabilityBasis", posting
+            assert posting["aggregateStockBasis"] == 0, posting
+            assert posting["section357cByLot"] == [[40, 0], [41, 40 * units]], posting
+            assert posting["corporateBasisRanges"] == [
+                dict(lot=40, lower=40 * units, upper=40 * units),
+                dict(lot=41, lower=0, upper=40 * units),
+            ], posting
+            assert completed["companion"]["postings"] == [], completed
             assert posting["owner"]==0 and posting["exchangeGain"]["section357c"]==40*units,posting
             assert posting["exchangeGain"]["total"]==40*units,posting
         if shares == 79:

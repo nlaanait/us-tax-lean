@@ -1432,6 +1432,22 @@ structure Section351Trace where
   issuerSecurityPropertyStockValue : Nat
   deriving Repr, BEq
 
+structure DomesticExcessLot where
+  lot : Nat
+  section351b : Nat
+  stockAcquired : Nat
+  assetAcquired : Nat
+  deriving Repr, BEq
+
+structure DomesticExcessDetails where
+  lots : List DomesticExcessLot
+  stockClasses : List (Nat × Nat × Nat)
+  bootPropertyBasis : Nat
+  corporateBootGain : Option Nat
+  corporateBootGainReview : Option FormationReview
+  distributedAssetPostings : List DistributedAssetPosting
+  deriving Repr, BEq
+
 structure PendingQualifiedGain where
   owner : Nat
   /-- None when the established qualification does not fix the gain. -/
@@ -1441,6 +1457,9 @@ structure PendingQualifiedGain where
   /-- Present only when the aggregate basis is fixed independently of the open settlement. -/
   aggregateStockBasis : Option Nat := none
   corporateBasisRanges : List LiabilityBasisRange := []
+  /-- Known parcel attributions for transferor character, exclusive of corporate basis. -/
+  section357cByLot : List (Nat × Nat) := []
+  domesticExcess : Option DomesticExcessDetails := none
   deriving Repr, BEq
 
 structure PartialFounderPayment where
@@ -2303,6 +2322,13 @@ private def formationLots (date : Nat) (t : Transferor) (redeemedLot : Option Na
                  lot.acquired,ordinary⟩ : BasisLot) :: entries
   return (entries.reverse,cross.reverse,preInstallmentGain recognizedBoot t)
 
+private def qualifiedCorporateBoot (t : Transferor) (issued : List DistributedAssetPosting) :
+    Except FormationReview Nat := do
+  if t.distributedAssets.isSome then pure (issued.filterMap (·.recognized311)).sum
+  else if tangibleBoot t == 0 then pure 0 else do
+    let some basis := t.bootBasisToCorporation | throw (review .missing "corporateBootBasis" "§351(f)" "§351(f), §311(b): basis of distributed property required")
+    pure (tangibleBoot t - basis)
+
 private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option Nat)
     (initial : List BasisLot × List InternationalPosting × QualifiedExchangeGain)
     (resetImports outsideException : Bool) (cashByParcel : List (Nat × Nat) := []) :
@@ -2327,10 +2353,7 @@ private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option
         return r
       return {r with corporateBasis := r.corporateBasis - cut}
   let issued := (t.distributedAssets.getD []).map (·.post true)
-  let companyGain ← if t.distributedAssets.isSome then pure (issued.filterMap (·.recognized311)).sum
-    else if tangibleBoot t == 0 then pure 0 else do
-    let some transferredBasis := t.bootBasisToCorporation | throw (review .missing "corporateBootBasis" "§351(f)" "§351(f), §311(b): basis of distributed property required")
-    pure (tangibleBoot t - transferredBasis)
+  let companyGain ← qualifiedCorporateBoot t issued
   let components := (entries.map BasisLot.stockBasis).sum.toNat
   let before358h := if t.reduceStock then components-excessBasis else components
   let reduction ← if !t.avoidance && t.deductibleDebt > 0 && before358h > t.stockValue then do
@@ -2482,9 +2505,49 @@ theorem ordinaryLiabilityKnownBases_agree
     rw [ordinaryLiabilityStockBasis_sum, parcels, liabilities]
     exact ⟨rfl,rfl⟩
 
+/-- Raich and Rosen exclude face-value U.S. currency for character. An
+otherwise ordinary exchange with one appreciated noncash parcel attributes the
+positive excess to that parcel. Corporate basis requires a separate rule. -/
+private def domesticCurrencyExcess (t : Transferor) (cashByParcel : List (Nat × Nat)) :
+    Option (List Lot) :=
+  let currency := t.lots.filter (·.exposure == .money)
+  let assets := t.lots.filter (·.exposure != .money)
+  if currency.isEmpty || assets.isEmpty || !currency.all (fun l => l.value == l.basis) ||
+      t.debt ≤ (t.lots.map (·.basis)).sum || t.avoidance || t.stockValue == 0 ||
+      t.deductibleDebt != 0 || t.purchaseNote.isSome || t.expenseSchedule.isSome ||
+      t.issuerDebtFacts.isSome || t.issuerPurchaseRights.isSome || t.investmentContract.isSome ||
+      t.pooledZeroValuePrice.isSome || !(t.earnouts.getD []).isEmpty || !cashByParcel.isEmpty then none
+  else some assets
+
 private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt := false)
     (cashByParcel : List (Nat × Nat) := []) :
     Except FormationReview (Settlement ⊕ PendingQualifiedGain) := do
+  if let some assets := domesticCurrencyExcess t cashByParcel then
+    let (value,basis) ← validateFormationAmounts t
+    let lots ← t.lots.mapM fun l => do
+      let boot ← allocatedBoot t l value none
+      return (⟨l.id,bootGain l.value l.basis boot,
+        if l.tackable && l.exposure != .money then l.acquired else date,l.acquired⟩ : DomesticExcessLot)
+    let gain := preInstallmentGain (lots.map (·.section351b)).sum t
+    let attributed := t.lots.filterMap fun l =>
+      if l.exposure == .money then some (l.id,0)
+      else if assets.length == 1 then some (l.id,gain.section357c)
+      else none
+    let ranges := (t.lots.zip lots).map fun (l,r) =>
+      LiabilityBasisRange.ofGain l.id (l.basis+r.section351b) l.value gain.section357c
+    let aggregate := basis+gain.total-t.debt-t.cash-t.otherBoot-t.nonqualifiedPreferred
+    let stock ← t.issuedClasses.mapM fun c =>
+      return (c.stockClass,c.shares,← allocate aggregate c.value t.stockValue)
+    let issued := (t.distributedAssets.getD []).map (·.post true)
+    let (issuerGain, issuerReview) := match qualifiedCorporateBoot t issued with
+      | .ok n => (some n,none)
+      | .error r => (none,some r)
+    let currencyBasisReview := review .gap "domesticExcessLiabilityBasis" "§357(c), §362(a),(d)"
+      "establish the parcel allocation of liability gain for corporate basis independently of shareholder character"
+    return .inr {
+      owner := t.id, gain := some gain, settlementReview := currencyBasisReview,
+      aggregateStockBasis := some aggregate, corporateBasisRanges := ranges, section357cByLot := attributed,
+      domesticExcess := some ⟨lots,stock,t.otherBoot+t.nonqualifiedPreferred,issuerGain,issuerReview,issued⟩ }
   if reviewPooledDebt && t.pooledZeroValuePrice.isSome && t.debt > 0 && !t.avoidance then
     let issue := if t.debt > (t.lots.map (·.basis)).sum then
         some (review .gap "pooledZeroValueExcessAllocation" "§357(c), §§358,362"
@@ -2506,24 +2569,24 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
       let basisRanges := if gain.section357c > 0 then
         perLot.map fun (l,g) => LiabilityBasisRange.ofGain l.id (l.basis+g) l.value gain.section357c
         else []
-      return .inr ⟨t.id,some gain,issue,none,stockBasis,basisRanges⟩
+      return .inr ⟨t.id,some gain,issue,none,stockBasis,basisRanges,[],none⟩
   match formationLots date t none [] cashByParcel with
   | .error issue =>
     if issue.code == "liabilityWeights" then
       if t.avoidance && reviewPooledDebt && t.pooledZeroValuePrice.isSome then
         -- Under §357(b), allocating the deemed money can change each
         -- parcel's capped gain. The group and other owners are already fixed.
-        return .inr ⟨t.id,none,issue,none,none,[]⟩
+        return .inr ⟨t.id,none,issue,none,none,[],[],none⟩
       if !t.avoidance && t.cash + t.otherBoot + t.nonqualifiedPreferred == 0 then
         let known := ordinaryLiabilityKnownBases t cashByParcel
         return .inr ⟨t.id,some (preInstallmentGain 0 t),issue,none,known.map Prod.fst,
-          known.elim [] Prod.snd⟩
+          known.elim [] Prod.snd,[],none⟩
     if issue.code == "recaptureLimit" then
       -- The cap changes recapture and downstream bases. The statutory gain
       -- from boot and liability relief is computed before either recapture result.
       let capped := {t with purchaseNote := t.purchaseNote.map fun n => {n with carryoverRecaptureLimit := some true}}
       let (_,_,gain) ← formationLots date capped none []
-      return .inr ⟨t.id,some gain,issue,none,none,[]⟩
+      return .inr ⟨t.id,some gain,issue,none,none,[],[],none⟩
     throw issue
   | .ok raw =>
     match finishSettlement date t none raw false false cashByParcel with
@@ -2531,7 +2594,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     | .error issue =>
       if issue.scaleFactor == 1 &&
           (["qualifiedInstallment","corporateBootBasis","businessException"].contains issue.code) then
-        return .inr ⟨t.id,some raw.2.2,issue,none,none,[]⟩
+        return .inr ⟨t.id,some raw.2.2,issue,none,none,[],[],none⟩
       throw issue
 
 private def taxableExpenses (date : Nat) (p : Transferor) :

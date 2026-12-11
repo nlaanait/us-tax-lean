@@ -729,6 +729,49 @@ private def directIssuanceStatements (physical : Exchange) (result : FormationRe
       return ← partialIssuanceStatements x qualified f [] issue denominator knownPreferred
   return {toStatementSet351 := ← actualStatements x result f [] denominator}
 
+/-- The statement reports pre-transfer amounts, so an unresolved corporate
+basis does not prevent reporting a parcel with established transferor gain.
+A positive §351(b) amount suffices even when §357(c) attribution is open. -/
+private def pendingLiabilityReportProperty (x : Exchange) (row : PendingQualifiedGain)
+    (denominator : Nat) : Option (OwnerReportProperty × Bool) := do
+  let detail ← row.domesticExcess
+  let transferor ← x.parties.find? (·.id == row.owner)
+  let (categories,aggregate,complete) := transferor.lots.foldl (fun (categories,aggregate,complete) l =>
+    let original : ReportAmount := ⟨l.value*denominator,l.basis*denominator⟩
+    let boot := (detail.lots.find? (·.lot == l.id)).map (·.section351b)
+    let excess := row.section357cByLot.lookup l.id
+    let recognized := boot.any (· > 0) || excess.any (· > 0)
+    let known := recognized || (boot.isSome && excess.isSome)
+    let fixed := if known then reportLot original false false recognized else {}
+    (categories.add fixed,aggregate.add original,complete && known))
+      (({} : ReportTotals),({} : ReportAmount),true)
+  return (⟨row.owner,categories,aggregate⟩,complete)
+
+private def pendingLiabilityStatements (x : Exchange) (result : FormationResult)
+    (f : ReportingFacts) (pending : List PendingQualifiedGain) (qualified : List Settlement)
+    (issue : FormationReview) (denominator : Nat) : Except FormationReview Filing351 := do
+  let x ← actualIssueSnapshot x
+  validateReportedOwners x f
+  validateReportClasses x f
+  let rows := pending.filterMap (fun row => pendingLiabilityReportProperty x row denominator)
+  let records := rows.map Prod.fst
+  let preferred := match result with
+    | .mixed _ sales => taxablePreferredParties x sales
+    | _ => []
+  let owners := (qualified.filter hasReportableProperty).map (·.owner) ++
+    records.map (·.owner) ++ preferred.map (fun (_,q) => q.owner)
+  let resolveOwner := fun owner => reportingTaxpayer x f owner
+  let ownerIssue := owners.findSome? (fun owner =>
+    match resolveOwner owner with | .error why => some why | .ok _ => none)
+  if ownerIssue.isNone && rows.length == pending.length &&
+      (f.grandfatheredAgreement || rows.all Prod.snd) then
+    return {toStatementSet351 := ← actualStatements x result f [] denominator records}
+  let knownPreferred := preferred.filterMap fun (p,q) =>
+    if (resolveOwner q.owner).isOk then (preferredReportProperty f p q [] denominator).toOption else none
+  let supported := records.filter (fun row => (resolveOwner row.owner).isOk)
+  partialIssuanceStatements x qualified f (pending.map (·.owner)) (ownerIssue.getD issue)
+    denominator (knownPreferred ++ supported)
+
 private def redemptionStatementView (filing : Except FormationReview StatementSet351) : RedemptionFilingView :=
   match filing with
   | .ok result => {statements := some result}
@@ -858,6 +901,9 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
         | .qualified qs | .mixed qs _ => qs
         | _ => []
       let pendingReview := if let [row] := pending then row.settlementReview else compoundReport
+      if pending.any (·.domesticExcess.isSome) then
+        return ← pendingLiabilityStatements x (founderIssuanceResult companion) f
+          pending qualified pendingReview units
       let owners := pending.map (·.owner)
       if qualified.isEmpty then throw compoundReport
       partialIssuanceStatements x qualified f owners pendingReview units

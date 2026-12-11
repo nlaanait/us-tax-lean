@@ -69,9 +69,81 @@ def check_exchange_gain(executable: Path) -> None:
         assert result["postings"][0]["exchangeGain"]["section357bDeemedMoney"] == expected
     p = dict(base, lots=[asset(0, 40, 40, "money"), asset(1, 160, 0)],
              stockValue=120, cash=0, debt=80)
-    unresolved = run(p)
-    assert unresolved["pendingPostings"][0]["settlementReview"]["code"] == "liabilityWeights"
-    assert gain(unresolved) == gain(run(dict(p, debtAllocation=[[0, 0], [1, 80]]))) == (0, False, 40, 40)
+    for allocation in ([], [[0, 0], [1, 80]]):
+        attributed = run(dict(p, debtAllocation=allocation))
+        assert gain(attributed) == (0, False, 40, 40), attributed
+        posting, = attributed["pendingPostings"]
+        assert posting["settlementReview"]["code"] == "domesticExcessLiabilityBasis", attributed
+        units = attributed["amountDenominator"]
+        assert posting["aggregateStockBasis"] == 0, posting
+        assert posting["section357cByLot"] == [[0, 0], [1, 40 * units]], posting
+        assert posting["corporateBasisRanges"] == [
+            dict(lot=0, lower=40 * units, upper=40 * units),
+            dict(lot=1, lower=0, upper=40 * units),
+        ], posting
+
+    for lots in ([asset(0, 40, 40, "money"), asset(1, 7, 0), asset(2, 153, 0)],
+                 [asset(2, 153, 0), asset(1, 7, 0), asset(0, 40, 40, "money")]):
+        competing = run(dict(p, lots=lots, debtAllocation=[[0, 0], [1, 0], [2, 80]]))
+        assert gain(competing) == (0, False, 40, 40), competing
+        posting, = competing["pendingPostings"]
+        units = competing["amountDenominator"]
+        assert posting["aggregateStockBasis"] == 0 and posting["section357cByLot"] == [[0, 0]], posting
+        assert {b["lot"]: (Fraction(b["lower"], units), Fraction(b["upper"], units))
+                for b in posting["corporateBasisRanges"]} == {0: (40, 40), 1: (0, 7), 2: (0, 40)}, posting
+
+    no_excess = run(dict(p, stockValue=180, debt=20, debtAllocation=[[0, 0], [1, 20]]))
+    assert gain(no_excess) == (0, False, 0, 0), no_excess
+    complete, = no_excess["postings"]
+    units = no_excess["amountDenominator"]
+    assert complete["aggregateStockBasis"] == 20 * units, complete
+    assert [row["corporateBasis"] for row in complete["lots"]] == [40 * units, 0], complete
+
+    mixed_values = run(dict(p, lots=[p["lots"][0], asset(1, 140, 0), asset(2, 20, 20)],
+                            debtAllocation=[[0, 0], [1, 80], [2, 0]]))
+    assert gain(mixed_values) == (0, False, 20, 20), mixed_values
+    posting, = mixed_values["pendingPostings"]
+    units = mixed_values["amountDenominator"]
+    assert posting["section357cByLot"] == [[0, 0]], posting
+    assert posting["corporateBasisRanges"] == [
+        dict(lot=0, lower=40 * units, upper=40 * units),
+        dict(lot=1, lower=0, upper=20 * units),
+        dict(lot=2, lower=20 * units, upper=20 * units),
+    ], posting
+
+    # The same attribution applies to an appreciated security, regardless
+    # of whether boot is money or a separately valued item of other property.
+    security = asset(1, 160, 0, {"security": {"issuer": 2, "issue": 0}})
+    for cash, boot, corporate_basis in ((0, 0, None), (20, 0, None),
+                                        (0, 20, 13), (0, 20, None)):
+        owner = dict(p, lots=[p["lots"][0], security], cash=cash, otherBoot=boot,
+                     stockValue=120-cash-boot, debtAllocation=[[0, 0], [1, 80]],
+                     bootBasisToCorporation=corporate_basis,
+                     issuedClasses=[dict(stockClass=0, shares=80, value=120-cash-boot)])
+        result = run(owner, audit=True)
+        posting, = result["pendingPostings"]
+        units = result["amountDenominator"]
+        boot_gain = 16 if cash or boot else 0
+        assert gain(result) == (boot_gain, False, 40, 40 + boot_gain), result
+        assert posting["section357cByLot"] == [[0, 0], [1, 40 * units]], posting
+        assert posting["knownLots"] == [
+            dict(lot=0, section351b=0, stockAcquired=template["date"], assetAcquired=proto["acquired"]),
+            dict(lot=1, section351b=boot_gain * units, stockAcquired=proto["acquired"],
+                 assetAcquired=proto["acquired"]),
+        ], posting
+        assert posting["stockClasses"] == [dict(stockClass=0, shares=80, basis=0)], posting
+        assert posting["section351Trace"]["route"] == "qualified", posting
+        assert posting["aggregateStockBasis"] == 0 and posting["bootPropertyBasis"] == boot * units, posting
+        assert posting["corporateBasisRanges"][1] == dict(lot=1, lower=boot_gain * units,
+                upper=(40 + boot_gain) * units), posting
+        if boot and corporate_basis is None:
+            assert posting["corporateBootGain"] is None, posting
+            assert posting["corporateBootGainReview"]["code"] == "corporateBootBasis", posting
+        else:
+            assert posting["corporateBootGain"] == (boot - (corporate_basis or 0)) * units, posting
+        assert run(dict(owner, debtAllocation=[[0, 0], [1, 81]]))["code"] == "liabilityAllocation"
+        assert run(dict(owner, issuedClasses=[dict(stockClass=0, shares=80, value=1)]))["code"] == "issuedClassValue"
+
     p = dict(base, lots=[asset(0, 100, 40)], stockValue=80, cash=0, otherBoot=20)
     pending = run(p)
     assert pending["pendingPostings"][0]["settlementReview"]["code"] == "corporateBootBasis"
@@ -89,6 +161,80 @@ def check_exchange_gain(executable: Path) -> None:
     known, = filed["transferorStatements"]
     assert known["subject"]["name"] == "1", known
     assert known["property"]["other"] == dict(marketValue=80,adjustedBasis=20), known
+
+    # Inside basis review does not control the filing's pre-transfer amounts.
+    currency_exchange = dict(base, lots=[asset(0, 40, 40, "money"), asset(1, 160, 0)],
+                             stockValue=120, cash=0, debt=80)
+    companion = dict(other, lots=[asset(3, 80, 20)])
+    currency_records = dict(records, transferors=[
+        dict(owner=0, taxpayer=dict(name="Cash and machine contributor", taxId="M", ownReturn=4)),
+        dict(owner=1, taxpayer=dict(name="Equipment contributor", taxId="E", ownReturn=5)),
+    ], rulings=[dict(controlNumber="202501001", date=20250501)])
+    for loan_trace in ([], [[0, 0], [1, 80]]):
+        tx = dict(currency_exchange, debtAllocation=loan_trace)
+        plain = run(tx, companion, audit=True)
+        with_filing = run(tx, companion, audit=True, reporting=currency_records)
+        filed = with_filing.pop("reporting")
+        assert with_filing == plain and filed["actualReview"] is None, filed
+        statements = {row["subject"]["taxId"]: row for row in filed["transferorStatements"]}
+        machine, equipment = statements["M"], statements["E"]
+        assert machine["attachToReturns"] == [4] and equipment["attachToReturns"] == [5], statements
+        assert machine["rulings"] == currency_records["rulings"], machine
+        assert machine["transferDates"] == [template["date"]], machine
+        assert machine["property"]["recognized"] == dict(marketValue=160, adjustedBasis=0), machine
+        assert machine["property"]["other"] == dict(marketValue=40, adjustedBasis=40), machine
+        assert equipment["property"]["other"] == dict(marketValue=80, adjustedBasis=20), equipment
+        corp = filed["corporationStatement"]
+        assert corp["attachToReturns"] == [9] and corp["property"]["recognized"] == machine["property"]["recognized"], corp
+        assert corp["property"]["other"] == dict(marketValue=120, adjustedBasis=60), corp
+
+    as_single = dict(currency_records, transferors=currency_records["transferors"][:1])
+    sole = run(currency_exchange, holdings=holds((0, 100)), reporting=as_single)["reporting"]
+    assert sole["actualReview"] is None and sole["corporationStatement"]["property"]["recognized"] == dict(
+        marketValue=160, adjustedBasis=0), sole
+    with_basis = dict(currency_exchange, lots=[asset(0, 40, 40, "money"), asset(1, 160, 20)])
+    posted_basis = run(with_basis, holdings=holds((0, 100)), reporting=as_single)["reporting"]
+    assert posted_basis["corporationStatement"]["property"]["recognized"] == dict(
+        marketValue=160, adjustedBasis=20), posted_basis
+
+    exception_facts = dict(as_single, acquirer=dict(name="Issuer", ownReturn=4), completeAttachmentsOn=[4])
+    exc = run(currency_exchange, holdings=holds((0, 100)), reporting=exception_facts)["reporting"]
+    assert exc["actualReview"] is None and exc["corporationStatement"] is None and exc["corporationExceptionReturns"] == [4], exc
+    bad_attachment = run(currency_exchange, holdings=holds((0, 100)),
+                         reporting=dict(as_single, completeAttachmentsOn=[9]))["reporting"]
+    assert bad_attachment["code"] == "reportAttachment", bad_attachment
+
+    competing_tx = dict(currency_exchange, lots=[asset(0, 40, 40, "money"),
+                                                asset(1, 7, 0), asset(2, 153, 20)])
+    plain = run(competing_tx, companion, audit=True)
+    with_filing = run(competing_tx, companion, audit=True, reporting=currency_records)
+    competing_filing = with_filing.pop("reporting")
+    assert with_filing == plain and competing_filing["actualReview"]["code"] == "domesticExcessLiabilityBasis"
+    assert competing_filing["corporationStatement"] is None, competing_filing
+    statements = {row["subject"]["taxId"]: row for row in competing_filing["transferorStatements"]}
+    assert statements["M"]["property"]["other"] == dict(marketValue=40, adjustedBasis=40), statements
+    assert statements["M"]["property"]["recognized"] == dict(marketValue=0, adjustedBasis=0), statements
+    assert statements["E"]["property"]["other"] == dict(marketValue=80, adjustedBasis=20), statements
+    missing_owner = dict(currency_records, transferors=currency_records["transferors"][1:])
+    unaffected = run(competing_tx, companion, reporting=missing_owner)["reporting"]
+    assert unaffected["actualReview"]["code"] == "reportIdentity", unaffected
+    assert [row["subject"]["taxId"] for row in unaffected["transferorStatements"]] == ["E"], unaffected
+
+    # Positive proportional boot on both appreciated parcels settles the
+    # filing categories even while their excess-liability gain split is open.
+    boot_tx = dict(competing_tx, cash=20, stockValue=100, debtAllocation=[[0, 0], [1, 0], [2, 80]])
+    plain = run(boot_tx, companion, audit=True)
+    with_filing = run(boot_tx, companion, audit=True, reporting=currency_records)
+    boot_filing = with_filing.pop("reporting")
+    assert with_filing == plain and boot_filing["actualReview"] is None, boot_filing
+    assert gain(plain) == (16, False, 20, 36), plain
+    assert plain["amountDenominator"] > 1, plain
+    statements = {row["subject"]["taxId"]: row for row in boot_filing["transferorStatements"]}
+    assert statements["M"]["property"]["recognized"] == dict(marketValue=160, adjustedBasis=20), statements
+    assert statements["M"]["property"]["other"] == dict(marketValue=40, adjustedBasis=40), statements
+    assert boot_filing["corporationStatement"]["property"]["recognized"] == dict(
+        marketValue=160, adjustedBasis=20), boot_filing
+    assert boot_filing["amountDenominator"] == 1, boot_filing
 
     # The transferor's gain does not use the issuer's adjusted basis in
     # the boot property. Its own taxable disposition remains under review.

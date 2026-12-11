@@ -139,7 +139,7 @@ deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting
 deriving instance ToJson for StocklessReferralOwner
 deriving instance ToJson for StocklessOperatingTransfer
 
-deriving instance ToJson for PendingOutboundBasis
+deriving instance ToJson for PendingOutboundBasis, DomesticExcessLot
 deriving instance ToJson for CourtJointBasis, CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
 deriving instance ToJson for SaleClosingFiling, RedemptionFilingView, RedemptionFilingAlternatives, AwardPriceClosingFiling, Filing351
 
@@ -393,6 +393,17 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
         (fun b => posting.setObjVal! "aggregateStockBasis" (toJson b))
       let posting := if p.corporateBasisRanges.isEmpty then posting else
         posting.setObjVal! "corporateBasisRanges" (toJson p.corporateBasisRanges)
+      let posting := if p.section357cByLot.isEmpty then posting else
+        posting.setObjVal! "section357cByLot" (toJson p.section357cByLot)
+      let posting := p.domesticExcess.elim posting fun d =>
+        let details := posting.setObjVal! "knownLots" (toJson d.lots)
+        let details := details.setObjVal! "stockClasses" (toJson (d.stockClasses.map fun (c,shares,basis) =>
+          Json.mkObj [("stockClass",toJson c),("shares",toJson shares),("basis",toJson basis)]))
+        let details := details.setObjVal! "bootPropertyBasis" (toJson d.bootPropertyBasis)
+        let details := details.setObjVal! "corporateBootGain" (toJson d.corporateBootGain)
+        let details := details.setObjVal! "distributedAssetPostings" (toJson d.distributedAssetPostings)
+        d.corporateBootGainReview.elim details (fun r =>
+          details.setObjVal! "corporateBootGainReview" (reviewJson r))
       withSection351Trace posting p.section351Trace
     Json.mkObj [("status","qualifiedGainPending"),("pendingPostings",toJson rows),
       ("companion",formationJson x companion)]
