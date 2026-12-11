@@ -9339,8 +9339,8 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
   let companions := x.parties.filterMap fun p =>
     if holderIssues.any (·.id == p.id) then some (withoutPurchasedCoupon p)
     else if holders.any (·.id == p.id) then none else some p
-  let claimIssue := if (claims.filter (·.purchasedArrears > 0)).all isTaxableRetirement
-    then marketDiscountEvidence else purchasedArrearsIssue
+  let allTaxableRetirements := (claims.filter (·.purchasedArrears > 0)).all isTaxableRetirement
+  let claimIssue := if allTaxableRetirements then marketDiscountEvidence else purchasedArrearsIssue
   let pending := fun (baseControl : Option Section351Control) (minimum maximum : Option FormationResult)
       (companionReview : Option FormationReview) (bounds : Option PurchasedCouponControlBounds) => match claims with
     | [c] => if c.finding.isSome then
@@ -9419,8 +9419,9 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
       -- After current ordinary recognition, §1276(c)(2)(B) concerns
       -- exchanged-basis nonbond property where (c)(1) does not apply.
       -- Subsection (d)(1)(C) excludes §351 from the separate §1245 analogy.
-      let issue := if claims.all (fun c => c.recordsNeeded == [.marketDiscountStockTreatment]) then
-        {claimIssue with
+      let issue := if !allTaxableRetirements &&
+          claims.all (fun c => c.recordsNeeded == [.marketDiscountStockTreatment]) then
+        {purchasedArrearsIssue with
           message := "under §1276(a)(1), (c)(1)–(2), (d)(1)(C) and §358, establish whether the discount belongs to a disposed market-discount bond without a transferred-basis transferee, a partial principal payment, or a separate claim while the original bond remains outstanding; §1276(c)(2)(B) requires a disposed bond"}
         else claimIssue
       some (FormationResult.pendingPurchasedClaims claims (if determined then none else some issue)
