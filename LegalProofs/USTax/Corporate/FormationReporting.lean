@@ -1298,6 +1298,7 @@ must not be replaced by a residual property or cash-sale exchange. -/
 private def awardFilings (x : Exchange) (f : ReportingFacts) :
     FormationResult → AwardFilings
   | .successiveIssue _ _ first _ => awardFilings x f first
+  | .separateContractClosings .. => {}
   | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original => awardFilings x f original
   | .pendingIndependentAward index _ owner _ issue original =>
     -- §1.362-4(g)(1) classifies the parcel before the basis election. The

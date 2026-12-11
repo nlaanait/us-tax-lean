@@ -1361,6 +1361,31 @@ structure SuccessiveIssue where
   reporting : Option ReportingFacts := none
   deriving Inhabited
 
+/-- Two actually separate issuances by the same corporation. The first
+closing consists only of the identified contract owner's priced tranche.
+All other stock deliveries in the exchange belong to the second closing.
+The share ledger contains no intervening dispositions or issuances. -/
+structure SeparateContractClosings where
+  owner : Nat
+  historicalFirst : Bool
+  firstDate : Nat
+  independentClosingsReference : String
+  openingHoldings : Option (List Holding) := none
+  firstHoldings : Option (List Holding) := none
+  /-- An explicit empty list establishes that no nontransferred assets enter
+  the first closing portfolio. Omission leaves that portfolio unknown. -/
+  firstExistingAssets : Option (List Position) := none
+  /-- First closing investment facts, including any later plan then in
+  effect. The outer exchange supplies the later closing's facts. -/
+  firstInvestment : Option InvestmentFacts := none
+  firstPostLookThrough : Option (List Position) := none
+  firstReporting : Option ReportingFacts := none
+  /-- One entry per earlier parcel. A present value is its later FMV and null
+  records disposal before the later closing. The outer portfolio supplies
+  remaining assets, excluding these individually traced parcels. -/
+  earlierLotValuesAtSecond : Option (List (Nat × Option Nat)) := none
+  deriving Inhabited
+
 structure SuccessiveCarryForward where
   owner : Nat
   lot : Nat
@@ -1412,6 +1437,7 @@ structure Exchange where
   integration : Integration := .independent
   /-- For a fully traced successive exchange, holdings is the first issuer's
   legal register before tender and successiveIssue holds the second register. -/
+  separateContractClosings : Option SeparateContractClosings := none
   successiveIssue : Option SuccessiveIssue := none
   agreementDate : Option Nat := none
   bindingOldShareSale : Option BindingOldShareSale := none
@@ -2042,6 +2068,7 @@ theorem founderGiftPoolConservation (historical current total draw : Nat)
       total-current ≤ draw ∧ draw ≤ min total historical := by omega
 
 inductive FormationResult where
+  | separateContractClosings (first second : FormationResult)
   | successiveIssue (carried : List SuccessiveCarryForward) (qualificationReview : Option FormationReview)
       (firstIssue secondIssue : FormationResult)
   | awardAndPropertyIssue (awardIndex owner : Nat) (subscription : AwardPropertySubscription)
@@ -11233,7 +11260,169 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
     return .successiveIssue carried (some {successiveScope with message := why}) first second
   return .successiveIssue carried none first second
 
+private def invalidContractClosingRegister := review .invalid "contractClosingRegister" "§351(a), §368(c)"
+  "reconcile the independent closing dates, opening owners and additions from the actual class allotments"
+
+private def matchesContractIssue (before after : List Holding) (parties : List Transferor) : Bool :=
+  let key := fun (h : Holding) => (h.owner,h.stockClass)
+  let issues := parties.flatMap fun p =>
+    p.propertyIssueClasses.map fun c => ((p.id,c.stockClass),c.shares)
+  (before.map key).Nodup && (after.map key).Nodup &&
+    before.all (fun h => h.shares > 0 && after.any fun a => key h == key a && h.votesPerShare == a.votesPerShare) &&
+    issues.all (fun (k,_) => after.any (fun h => key h == k)) &&
+    after.all fun h =>
+      let old := (before.find? (fun prior => key prior == key h)).elim 0 (·.shares)
+      let issued := (issues.filterMap fun (k,n) => if k == key h then some n else none).sum
+      h.shares > 0 && h.shares == old + issued &&
+        !after.any (fun k => k.stockClass == h.stockClass && k.votesPerShare != h.votesPerShare)
+
+/-- With no alternate portfolio, omitted operating parcels can only
+increase the denominator. Do not infer an asset percentage from a supplied
+potential owner whose stock or cash is partitioned by a different regime. -/
+private def earlierPortfolioImmaterial (earlier : Transferor) (later : Exchange) : Bool :=
+  let f := later.investment
+  let noAlternate := later.postLookThrough.isNone && f.subsidiaryStructure.isNone &&
+    f.plannedCompany.isNone && !f.ricOrReit
+  let ordinary := later.parties.all fun p =>
+    p.stockValue > 0 && !p.nominalForQualification && p.issuerDebtFacts.isNone &&
+      p.issuerPurchaseRights.isNone && p.operatingPurchaseDebt.isNone && p.propertyBarters.isNone &&
+      p.investmentContractLots.isNone && p.investmentContractPrice.isNone && p.preferredIssues.isEmpty
+  let factsConsistent := f.existingPoolDiversifies.isNone || !later.existingAssets.isEmpty
+  if !noAlternate || !ordinary || !factsConsistent then false
+  else if !later.existingAssets.isEmpty && f.existingPoolDiversifies == some false &&
+      !f.laterDiversification then true
+  else
+    let onlyOperating := earlier.lots.all fun l =>
+      match l.exposure with | .operating _ => true | _ => false
+    let known := later.existingAssets ++ later.parties.flatMap fun p =>
+      p.lots.map (fun l => (⟨p.id,l.exposure,l.value⟩ : Position))
+    let below := fun historical => match investmentAssetTest known f historical with
+      | .ok (some false) => true
+      | _ => false
+    let oldLaw := later.parties.any (fun p => p.investmentContract.any (·.protects))
+    let currentLaw := later.parties.any (fun p => !p.investmentContract.any (·.protects))
+    onlyOperating && (!oldLaw || below true) && (!currentLaw || below false)
+
+/-- The two closing prices need not imply one per-share valuation. With one
+valued class, its actual whole quantities come from the registers and each
+arm's residual consideration supplies its value at that date. -/
+private def splitDatedZeroContract (p : Transferor) (historicalFirst : Bool) (date : Nat)
+    (opening firstHoldings : List Holding) : Except FormationReview (Transferor × Transferor) := do
+  let some terms := p.investmentContractPrice | throw contractPriceMissing
+  let [issued] := p.issuedClasses | throw worthlessLotIssue
+  let covered := p.investmentContractLots.getD []
+  if p.zeroStockExchanges.any (fun exchange =>
+      exchange.lots.any (fun lot => covered.contains lot != covered.contains exchange.anchor)) then
+    throw zeroContractStockAllocation
+  let held := fun (register : List Holding) =>
+    (register.find? (fun h => h.owner == p.id && h.stockClass == issued.stockClass)).elim 0 (·.shares)
+  let early := held firstHoldings - held opening
+  let historical := if historicalFirst then early else issued.shares-early
+  if early == 0 || early >= issued.shares ||
+      terms.classShares.any (· != [(issued.stockClass,historical)]) then
+    throw invalidContractClosingRegister
+  let pricing := {p with investmentContractPrice := some {terms with classShares := none}}
+  validateContractPrice pricing
+  let ((first,_),(second,_)) ← splitContractParty pricing date
+  if first.stockValue == 0 || second.stockValue == 0 then throw worthlessLotIssue
+  let traced := fun (arm : Transferor) (shares : Nat) =>
+    {arm with
+      issuedClasses := [⟨issued.stockClass,shares,arm.stockValue⟩]
+      zeroValueFacts := p.zeroValueFacts.map (·.filter fun f => arm.lots.any (·.id == f.lot))}
+  return (traced first historical,traced second (issued.shares-historical))
+
+/-- Both output and filing paths use the same actual transaction ledger. -/
+def separateContractExchanges (x : Exchange) (e : SeparateContractClosings) :
+    Except FormationReview (Except FormationReview Exchange × Except FormationReview Exchange) := do
+  validateExchangeContext x
+  if e.independentClosingsReference.trimAscii.isEmpty || !calendarDate e.firstDate || e.firstDate >= x.date then
+    throw invalidContractClosingRegister
+  validateExchangeContext {x with date := e.firstDate, agreementDate := none}
+  if x.integration != .independent || x.foreignParty || x.international.isSome ||
+      x.relatedAcquisition.isSome || x.stockSaleSeries.isSome || x.assetPlan.isSome ||
+      x.reorganizationPlan || x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome ||
+      x.bankruptcyStockForDebt || x.bankruptcyStockUsed.isSome || x.courtPayments.isSome ||
+      x.courtG.isSome || x.courtTaxYears.isSome || x.courtRetainedConsideration.isSome ||
+      x.distributions.length > 0 || x.qualified355ControlTable.isSome || x.distributor355.isSome ||
+      x.ordinary355ControlTable.isSome || x.ordinaryGiftHistories.isSome || x.recordHoldingsForAwards.isSome ||
+      x.awardPropertySubscription.isSome || x.founderTransfers.length > 0 || x.cashUnderwritings.length > 0 ||
+      x.successiveIssue.isSome || x.priorShareSurrender.isSome || x.surrenderIssuerNewShares.isSome ||
+      x.preferredTransition.isSome || x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome ||
+      x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
+      x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome || x.cashDebtPurchase.isSome ||
+      x.cashNoncorporateInterestPurchase.isSome || x.cashNoncorporateInterestPurchases.isSome ||
+      x.parties.any (fun q => q.id != e.owner &&
+        q.services + q.nonsecurityClaim + q.accruedInterest > 0) then
+    throw worthlessLotIssue
+  let registers := e.openingHoldings.bind fun opening =>
+    e.firstHoldings.map fun first => (opening,first)
+  let some (opening,firstHoldings) := registers | throw (
+    review .missing "contractClosingControl" "§351(a), §368(c)"
+      "supply the actual legal ownership registers immediately before and after the first independently dated issue")
+  checkTransferorIds x
+  if x.parties.any (fun q => q.id != e.owner && q.stockValue > 0 && q.issuedClasses.isEmpty) then
+    throw (review .missing "contractClosingShares" "§351(a), §368(c)"
+      "identify the actual stock allotments of each companion transferor at the later closing")
+  let some p := x.parties.find? (·.id == e.owner) | throw invalidContractClosingRegister
+  if !p.zeroContractPriceScope then throw worthlessLotIssue
+  if p.investmentContractPrice.any (fun c =>
+      c.oneCoordinatedClosing == some true ||
+        c.firstAcquiredStock.any (fun a => (a.first == .historical) != e.historicalFirst)) then
+    throw invalidContractClosingRegister
+  validateZeroShareTrace p x.holdings true true true
+  let (historical,current) ← splitDatedZeroContract p e.historicalFirst x.date opening firstHoldings
+  let forClosing := fun (q : Transferor) (old : Bool) =>
+    {q with
+      investmentContract := if old then q.investmentContract else none
+      investmentContractLots := none
+      investmentContractPrice := none
+      pooledZeroValuePrice := some ⟨(q.lots.filter (·.value > 0)).map (·.id),
+        e.independentClosingsReference⟩}
+  let early := if e.historicalFirst then forClosing historical true else forClosing current false
+  let late := if e.historicalFirst then forClosing current false else forClosing historical true
+  let first : Exchange := {x with
+    date := e.firstDate, agreementDate := none, parties := [early], holdings := firstHoldings,
+    investment := e.firstInvestment.getD {}, existingAssets := e.firstExistingAssets.getD [],
+    postLookThrough := e.firstPostLookThrough, reporting := none, separateContractClosings := none}
+  let second : Exchange := {x with
+    parties := x.parties.map (fun q => if q.id == p.id then late else q),
+    separateContractClosings := none, reporting := none}
+  if early.lots.any (fun l => !calendarDate l.acquired || l.acquired > first.date) ||
+      !matchesContractIssue opening first.holdings first.parties ||
+      !matchesContractIssue first.holdings second.holdings second.parties then
+    throw invalidContractClosingRegister
+  let earlyView := if (e.firstExistingAssets.isNone || e.firstInvestment.isNone) &&
+      controls [early.id] first.holdings then
+    .error (review .missing "firstContractClosingPortfolio" "§351(e)(1), Reg. §1.351-1(c)"
+      "establish the earlier investment facts and the other assets present immediately after the first issuance")
+    else .ok first
+  let some retained := e.earlierLotValuesAtSecond | do
+    if !controls (second.parties.map (·.id)) second.holdings ||
+        earlierPortfolioImmaterial early second then return (earlyView,.ok second)
+    return (earlyView,.error (review .missing "contractClosingPortfolio" "§351(e)(1), Reg. §1.351-1(c)"
+      "identify the earlier parcels retained or disposed of and value each retained parcel at the later closing"))
+  if !(retained.map Prod.fst).Nodup || retained.length != early.lots.length ||
+      !retained.all (fun (id,_) => early.lots.any (·.id == id)) then
+    throw invalidContractClosingRegister
+  let earlierPositions := early.lots.filterMap fun lot => do
+    let value ← (retained.lookup lot.id).join
+    return (⟨e.owner,lot.exposure,value⟩ : Position)
+  return (earlyView,.ok {second with existingAssets := x.existingAssets ++ earlierPositions})
+
 private def assessFormationAtKnownValues (x : Exchange) : Except FormationReview FormationResult := do
+  if let some e := x.separateContractClosings then
+    let (first,second) ← separateContractExchanges x e
+    let assess := fun view => do
+      match assessPoolAlternatives view (assessHistoricalSurrender view) with
+      | .ok result => pure result
+      | .error issue =>
+        if issue.scaleFactor == 1 && (issue.kind == .missing || issue.kind == .gap) then
+          pure (.undeterminedLeg issue)
+        else throw issue
+    let evaluate := fun closing => match closing with
+      | .error issue => pure (.undeterminedLeg issue)
+      | .ok view => assess view
+    return .separateContractClosings (← evaluate first) (← evaluate second)
   if let some s := x.successiveIssue then return ← assessSuccessiveIssue x s
   if let some terms := x.cashNoncorporateInterestPurchases then return ← assessCashNoncorporatePurchases x terms
   if let some e := x.cashNoncorporateInterestPurchase then return ← assessCashNoncorporatePurchase x e
@@ -11290,6 +11479,7 @@ private def bindingPurchaseBeforeUntracedPlan (x : Exchange) (s : BindingOldShar
   return .stockPurchaseWithFormation (.bindingOldShareDisposition sale saleIssue) (.undeterminedLeg planIssue)
 
 def assessFormation (x : Exchange) : Except FormationReview FormationResult := do
+  if x.separateContractClosings.isSome then return ← assessFormationAtKnownValues x
   if x.parties.any (fun p => p.propertyBarters.any (fun terms => terms.any (fun contract => contract.independentPrice.isSome)) &&
       !reconcilesBarterIndependentPrice p) then throw barterTrace
   if let some s := x.bindingOldShareSale then

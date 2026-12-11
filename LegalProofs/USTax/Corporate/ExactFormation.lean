@@ -112,6 +112,12 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
     investment := investment s.investment
     postLookThrough := s.postLookThrough.map positions}
   {x with successiveIssue := successor
+          separateContractClosings := x.separateContractClosings.map fun s => {s with
+            firstExistingAssets := s.firstExistingAssets.map positions
+            firstInvestment := s.firstInvestment.map investment
+            firstPostLookThrough := s.firstPostLookThrough.map positions
+            earlierLotValuesAtSecond := s.earlierLotValuesAtSecond.map (·.map fun (id,v) =>
+              (id,v.map (k*·)))}
           priorShareSurrender := x.priorShareSurrender.map (·.scale k)
           cashDebtPurchase := x.cashDebtPurchase.map fun p =>
             {p with remainingMarketDiscount := p.remainingMarketDiscount.map (k*·)}

@@ -1063,6 +1063,212 @@ def check_v1_transfers(executable: Path):
     assert dated_row["settlementReview"]["code"] == "zeroContractClosing",dated_row
     assert dated_row["aggregateStockBasis"] == 30,dated_row
 
+    def contract_sequence(earlier_historical, opening_b):
+        opening = [holding(1,opening_b),holding(2,9),holding(3,3)]
+        first_count = 14 if earlier_historical else 1
+        first = [holding(1,opening_b+first_count),holding(1,1,stock_class=1),*opening[1:]]
+        final = [holding(0,25),holding(1,opening_b+15),holding(1,2,stock_class=1),*opening[1:]]
+        closing = dict(owner=1,historicalFirst=earlier_historical,firstDate=20250601,
+            independentClosingsReference="Two delivered issuances, neither conditioned on the other",
+            openingHoldings=opening,firstHoldings=first,
+            firstExistingAssets=[],firstInvestment=example["investment"],
+            earlierLotValuesAtSecond=[[1,0],[4,100]] if earlier_historical else [[3,0],[9,10]],
+            firstReporting=dict(filing_facts,transferors=filing_facts["transferors"][1:]))
+        return (final,closing)
+
+    for historical_first, opening_shares in product((False, True),(6,65)):
+        final, closing = contract_sequence(historical_first,opening_shares)
+        separate = run([a25,linked],final,audit=True,separateContractClosings=closing,reporting=filing_facts)
+        assert separate["status"] == "separateContractClosings",separate
+        assert separate["firstClosing"]["date"] == 20250601,separate
+        assert separate["secondClosing"]["date"] == example["date"],separate
+        early = separate["firstClosing"]["assessment"]
+        late = separate["secondClosing"]["assessment"]
+        assert early["status"] == ("taxable" if opening_shares==6 else "qualified"),early
+        assert late["status"] == "qualified",late
+        first_positive = 4 if historical_first else 9
+        next_positive = 9 if historical_first else 4
+        first, = early["postings"]
+        second, = [r for r in late["postings"] if r["owner"] == 1]
+        assets = first.get("lots",first.get("assetResults"))
+        expected_first = (60 if historical_first else 9) if opening_shares==6 else (
+            30 if historical_first else 5)
+        assert next(r["recognized"] for r in assets if r["lot"] == first_positive) == expected_first,early
+        assert next(r["recognized"] for r in second["lots"] if r["lot"] == next_positive) == (
+            5 if historical_first else 30),late
+        assert set(separate["reporting"]) == {"firstClosing","secondClosing"},separate
+
+    def direct_arm(is_historical, ref):
+        ids = (1,4) if is_historical else (3,9)
+        old = is_historical
+        return dict(linked,lots=[l for l in linked["lots"] if l["id"] in ids],
+            zeroValueFacts=[f for f in linked["zeroValueFacts"] if f["lot"] in ids],
+            investmentContract=historical if old else None,
+            investmentContractLots=None,investmentContractPrice=None,
+            issuedClasses=[dict(stockClass=0,shares=14 if old else 1,value=70 if old else 5)],
+            stockValue=70 if old else 5,nonqualifiedPreferred=5 if old else 0,
+            otherBoot=25 if old else 5,bootBasisToCorporation=10 if old else 5,
+            distributedAssets=[linked["distributedAssets"][0 if old else 1]],
+            allowableLossLots=[] if old else [3],
+            pooledZeroValuePrice=dict(positiveLots=[4 if old else 9],closingReference=ref))
+
+    for audit, historical_first in product((False,True),(False,True)):
+        final, closing = contract_sequence(historical_first,65)
+        separate = run([a25,linked],final,audit=audit,separateContractClosings=closing,reporting=filing_facts)
+        ref = closing["independentClosingsReference"]
+        early = direct_arm(historical_first,ref)
+        late = direct_arm(not historical_first,ref)
+        first = run([early],closing["firstHoldings"],audit=audit,date=closing["firstDate"])
+        earlier_assets = [dict(owner=1,exposure=l["exposure"],value=l["value"]) for l in early["lots"]]
+        second = run([a25,late],final,audit=audit,existingAssets=earlier_assets)
+        assert first.pop("amountDenominator") == second.pop("amountDenominator") == separate["amountDenominator"]
+        assert separate["firstClosing"]["assessment"] == first,separate
+        assert separate["secondClosing"]["assessment"] == second,separate
+        fewer_reports = run([a25,linked],final,audit=audit,reporting=filing_facts,
+                             separateContractClosings=dict(closing,firstReporting=None))
+        assert fewer_reports.pop("reporting") == {"secondClosing":separate.pop("reporting")["secondClosing"]}
+        assert fewer_reports == separate,fewer_reports
+
+    for opening_owner in (6,65):
+        cap, sequence = contract_sequence(True,opening_owner)
+        for field in ("firstExistingAssets","firstInvestment"):
+            without_first_portfolio = run([a25,linked],cap,reporting=filing_facts,
+                separateContractClosings=dict(sequence,**{field:None}))
+            assert without_first_portfolio["secondClosing"]["assessment"]["status"] == (
+                "qualified"),without_first_portfolio
+            early = without_first_portfolio["firstClosing"]["assessment"]
+            if opening_owner == 6:
+                assert early["status"] == "taxable",early
+            else:
+                assert (early["kind"],early["code"]) == ("missing","firstContractClosingPortfolio"),early
+                assert without_first_portfolio["reporting"]["secondClosing"]["corporationStatement"],without_first_portfolio
+
+    final, closing = contract_sequence(True,6)
+    for register in ("openingHoldings","firstHoldings"):
+        missing_register = run([a25,linked],final,separateContractClosings=dict(closing,**{register:None}))
+        assert (missing_register["kind"],missing_register["code"]) == ("missing","contractClosingControl"),missing_register
+    missing_shares = run([dict(a25,issuedClasses=[]),linked],final,separateContractClosings=closing)
+    assert (missing_shares["kind"],missing_shares["code"]) == ("missing","contractClosingShares"),missing_shares
+    missing_portfolio = run([a25,linked],final,separateContractClosings=dict(
+        closing,earlierLotValuesAtSecond=None))
+    assert missing_portfolio["firstClosing"]["assessment"]["status"] == "taxable",missing_portfolio
+    pending_later = missing_portfolio["secondClosing"]["assessment"]
+    assert (pending_later["kind"],pending_later["code"]) == ("missing","contractClosingPortfolio"),pending_later
+    all_operating = dict(linked,lots=[dict(l,exposure=machine["exposure"]) for l in linked["lots"]])
+    for historical_first in (False,True):
+        operating_register, operating_sequence = contract_sequence(historical_first,65)
+        operating_sequence["earlierLotValuesAtSecond"] = None
+        unchanged = run([a25,all_operating],operating_register,audit=True,
+                        separateContractClosings=operating_sequence)
+        assert unchanged["firstClosing"]["assessment"]["status"] == "qualified",unchanged
+        assert unchanged["secondClosing"]["assessment"]["status"] == "qualified",unchanged
+    reserve = [dict(owner=9,value=400,exposure={"security":dict(issuer=90,issue=0)})]
+    no_diversification = run([a25,linked],final,separateContractClosings=dict(
+        closing,earlierLotValuesAtSecond=None),existingAssets=reserve,
+        investment=dict(example["investment"],existingPoolDiversifies=False))
+    assert no_diversification["secondClosing"]["assessment"]["status"] == "qualified",no_diversification
+
+    outside_open = [dict(h,shares=h["shares"]+(1 if h["owner"]==2 else 0))
+                    for h in closing["openingHoldings"]]
+    outside_first = [dict(h,shares=h["shares"]+(1 if h["owner"]==2 else 0))
+                     for h in closing["firstHoldings"]]
+    outside_final = [dict(h,shares=h["shares"]+(1 if h["owner"]==2 else 0)) for h in final]
+    no_control = run([a25,linked],outside_final,audit=True,separateContractClosings=dict(
+        closing,openingHoldings=outside_open,firstHoldings=outside_first,earlierLotValuesAtSecond=None))
+    assert no_control["firstClosing"]["assessment"]["status"] == "taxable",no_control
+    assert no_control["secondClosing"]["assessment"]["status"] == "taxable",no_control
+    wrong_portfolio = run([a25,linked],final,separateContractClosings=dict(
+        closing,earlierLotValuesAtSecond=[[1,0],[9,100]]))
+    assert (wrong_portfolio["kind"],wrong_portfolio["code"]) == ("invalid","contractClosingRegister"),wrong_portfolio
+    def differing_class_votes(register):
+        return [dict(h,votesPerShare=2) if h["owner"] == 2 else h for h in register]
+
+    invalid_class = run([a25,linked],differing_class_votes(final),separateContractClosings=dict(
+        closing,openingHoldings=differing_class_votes(closing["openingHoldings"]),
+        firstHoldings=differing_class_votes(closing["firstHoldings"]),
+        firstExistingAssets=None,earlierLotValuesAtSecond=None))
+    assert (invalid_class["kind"],invalid_class["code"]) == ("invalid","contractClosingRegister"),invalid_class
+    wrong_first = dict(closing,firstHoldings=[h for h in closing["firstHoldings"] if h["stockClass"] == 0])
+    wrong = run([a25,linked],final,separateContractClosings=wrong_first)
+    assert (wrong["kind"],wrong["code"]) == ("invalid","contractClosingRegister"),wrong
+    invalid_date = run([a25,linked],final,separateContractClosings=dict(closing,firstDate=example["date"]))
+    assert (invalid_date["kind"],invalid_date["code"]) == ("invalid","contractClosingRegister"),invalid_date
+    year_outside = run([a25,linked],final,separateContractClosings=dict(closing,firstDate=20241231))
+    assert (year_outside["kind"],year_outside["code"]) == ("scope","formationDate"),year_outside
+    after_first = dict(linked,lots=[dict(l,acquired=20250602) if l["id"] == 4 else l for l in linked["lots"]])
+    late_title = run([a25,after_first],final,separateContractClosings=closing)
+    assert (late_title["kind"],late_title["code"]) == ("invalid","contractClosingRegister"),late_title
+    invalid_joint = run([a25,coordinated],final,separateContractClosings=closing)
+    assert (invalid_joint["kind"],invalid_joint["code"]) == ("invalid","contractClosingRegister"),invalid_joint
+    absent_owner = run([a25,linked],final,separateContractClosings=dict(closing,owner=99))
+    assert (absent_owner["kind"],absent_owner["code"]) == ("invalid","contractClosingRegister"),absent_owner
+    unsupported_owner = run([a25,linked],final,separateContractClosings=dict(closing,owner=0))
+    assert (unsupported_owner["kind"],unsupported_owner["code"]) == ("gap","worthlessLot"),unsupported_owner
+    unsupported_distribution = run([a25,linked],final,separateContractClosings=closing,distributions=[distribution])
+    assert (unsupported_distribution["kind"],unsupported_distribution["code"]) == ("gap","worthlessLot"),unsupported_distribution
+
+    final, closing = contract_sequence(True,65)
+    changing_value = dict(linked,distributedAssets=[
+        dict(linked["distributedAssets"][0],value=23),dict(linked["distributedAssets"][1],value=7)])
+    separate_prices = run([a25,changing_value],final,audit=True,separateContractClosings=closing)
+    assert separate_prices["status"] == "separateContractClosings",separate_prices
+    old, = separate_prices["firstClosing"]["assessment"]["postings"]
+    new, = [r for r in separate_prices["secondClosing"]["assessment"]["postings"] if r["owner"] == 1]
+    assert old["exchangeGain"]["section351b"] == 28,old
+    assert new["exchangeGain"]["section351b"] == 7,new
+    assert old["section351Trace"]["issuedPropertyClasses"][0] == dict(stockClass=0,shares=14,value=72),old
+    assert new["section351Trace"]["issuedPropertyClasses"][0] == dict(stockClass=0,shares=1,value=3),new
+    wrongly_prorated = dict(changing_value,investmentContractPrice=dict(
+        changing_value["investmentContractPrice"],classShares=[[0,13]]))
+    wrong_counts = run([a25,wrongly_prorated],final,separateContractClosings=closing)
+    assert (wrong_counts["kind"],wrong_counts["code"]) == ("invalid","contractClosingRegister"),wrong_counts
+
+    missing_contract_price = run([a25,dict(linked,investmentContractPrice=None)],final,
+                                 separateContractClosings=closing)
+    assert (missing_contract_price["kind"],missing_contract_price["code"]) == ("missing","contractPriceTrace")
+    zero_package = run([a25,joint],final,separateContractClosings=closing)
+    assert (zero_package["kind"],zero_package["code"]) == ("missing","zeroContractStockAllocation"),zero_package
+    zero_later_stock = dict(linked,distributedAssets=[
+        dict(linked["distributedAssets"][0],value=20),dict(linked["distributedAssets"][1],value=10)])
+    zero_later = run([a25,zero_later_stock],final,separateContractClosings=closing)
+    assert (zero_later["kind"],zero_later["code"]) == ("gap","worthlessLot"),zero_later
+    extra_class = dict(linked,issuedClasses=[dict(stockClass=0,shares=14,value=70),
+                                           dict(stockClass=2,shares=1,value=5)])
+    final_extra = [dict(h,shares=h["shares"]-1) if h["owner"]==1 and h["stockClass"]==0 else h
+                   for h in final]+[holding(1,1,stock_class=2)]
+    missing_multiclass_prices = run([a25,extra_class],final_extra,separateContractClosings=closing)
+    assert (missing_multiclass_prices["kind"],missing_multiclass_prices["code"]) == (
+        "gap","worthlessLot"),missing_multiclass_prices
+
+    fractional_owner = dict(linked,lots=linked["lots"]+[lot(11,0,7)],investmentContractLots=[1,4,11],
+        zeroValueFacts=linked["zeroValueFacts"]+[dict(lot=11,title={"exchangedForStock":dict(stockClass=1,shares=1)})])
+    final, closing = contract_sequence(True,65)
+    final = [dict(h,shares=3) if h["stockClass"]==1 else h for h in final]
+    closing["firstHoldings"] = [dict(h,shares=2) if h["stockClass"]==1 else h for h in closing["firstHoldings"]]
+    closing["earlierLotValuesAtSecond"].append([11,0])
+    for external in (340,341):
+        priced = run([a25,fractional_owner],final,audit=True,separateContractClosings=closing,
+            reporting=filing_facts,investment=dict(example["investment"],existingPoolDiversifies=True),
+            existingAssets=[dict(owner=9,value=external,exposure={"security":dict(issuer=90,issue=0)})])
+        assert priced["status"] == "separateContractClosings",priced
+        units = priced["amountDenominator"]
+        assert units == 19,priced
+        first, = priced["firstClosing"]["assessment"]["postings"]
+        assert {r["lot"]:Fraction(r["corporateBasis"],units) for r in first["lots"]} == {
+            1:Fraction(500,19),4:70,11:Fraction(70,19)},first
+        assert {r["stockClass"]:r["shares"] for r in first["originalPropertyClasses"]} == {0:14,1:2},first
+        second = priced["secondClosing"]["assessment"]
+        assert second["status"] == ("qualified" if external==340 else "taxable"),second
+        reports = priced["reporting"]
+        assert reports["firstClosing"]["amountDenominator"] == reports["secondClosing"]["amountDenominator"] == units,reports
+        assert reports["firstClosing"]["corporationStatement"]["transferDates"] == [20250601],reports
+        statement = reports["secondClosing"]["corporationStatement"]
+        if external == 340:
+            assert statement["transferDates"] == [example["date"]],reports
+            assert Fraction(statement["grandfatheredProperty"]["marketValue"],units) == 110,reports
+        else:
+            assert statement is None,reports
+
     # A sale of the entire newly issued nonvoting block can leave the
     # contributor with only its old nonvoting holdings for §368(c).
     new_holder = dict(b20,issuedClasses=[dict(stockClass=3,shares=20,value=80)])

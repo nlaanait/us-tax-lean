@@ -107,7 +107,7 @@ deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractA
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
 deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, LiquidatingLotHistoryKind, LiquidatingLotHistory, FailedAcquisitiveLiquidation, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
   Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
-deriving instance FromJson, ToJson for SuccessiveIssue, Exchange
+deriving instance FromJson, ToJson for SuccessiveIssue, SeparateContractClosings, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
   | value => value
@@ -405,8 +405,29 @@ private def bindingDispositionJson (sale : BindingOldShareDisposition)
   let posting := (toJson sale).setObjVal! "status" (toJson "bindingOldShareDisposition")
   saleReview.elim posting (fun issue => posting.setObjVal! "saleReview" (reviewJson issue))
 
+private def withZeroValueHistory (j : Json) (history : List (Nat × ZeroValueFact)) : Json :=
+  if history.isEmpty then j else
+    j.setObjVal! "zeroValueHistory" (toJson (history.map fun (owner,fact) =>
+      (toJson fact).setObjVal! "owner" (toJson owner)))
+
+private def issuanceZeroValueHistory (x : Exchange) : List (Nat × ZeroValueFact) :=
+  x.parties.flatMap fun p => (p.zeroValueFacts.getD []).map (fun f => (p.id,f))
+
 private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   match result with
+  | .separateContractClosings first second =>
+    let evidence := x.separateContractClosings.getD default
+    let (early,late) := (separateContractExchanges x evidence).toOption.getD (.ok x,.ok x)
+    let firstView := match early with
+      | .ok view => withZeroValueHistory (formationJson view first) (issuanceZeroValueHistory view)
+      | .error _ => formationJson x first
+    let secondView := match late with
+      | .ok view => withZeroValueHistory (formationJson view second) (issuanceZeroValueHistory view)
+      | .error _ => formationJson x second
+    Json.mkObj [
+      ("status","separateContractClosings"),
+      ("firstClosing",Json.mkObj [("date",toJson evidence.firstDate),("assessment",firstView)]),
+      ("secondClosing",Json.mkObj [("date",toJson x.date),("assessment",secondView)])]
   | .successiveIssue carried qualificationReview first second =>
     let issue := x.successiveIssue.getD default
     let controlFindings := Json.mkObj [
@@ -788,7 +809,9 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
   match assessExact x with
   | .error issue => ⟨reviewJson issue, none⟩
   | .ok exact =>
-    let j := (formationJson x exact.result).setObjVal! "amountDenominator" (toJson exact.denominator)
+    let assessmentInputs := scaleExchange exact.denominator x
+    let context := if x.separateContractClosings.isSome then assessmentInputs else x
+    let j := (formationJson context exact.result).setObjVal! "amountDenominator" (toJson exact.denominator)
     let saleEvidence := x.bindingOldShareSale.map (fun sale => ("bindingOldShareSale",sale))
     let saleEvidence := saleEvidence.orElse (fun _ => x.bindingNewShareSale.map
       (fun (row : BindingNewShareSale) => ("bindingNewShareSale",row.sale)))
@@ -807,14 +830,11 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
           let (sale,why) := (evidence.scaleAmounts exact.denominator).disposition
           j.setObjVal! "bindingOldShareDisposition" (bindingDispositionJson sale why)
       | _, _ => j
-    let j := if exact.zeroValueHistory.isEmpty then j else
-      j.setObjVal! "zeroValueHistory" (toJson (exact.zeroValueHistory.map fun (event : Nat × ZeroValueFact) =>
-        (toJson event.2).setObjVal! "owner" (toJson event.1)))
+    let j := withZeroValueHistory j exact.zeroValueHistory
     let report := filing.map fun facts =>
       match formationFiling x exact.result facts exact.denominator with
       | .ok r => filingJson r
       | .error issue => reviewJson issue
-    let assessmentInputs := scaleExchange exact.denominator x
     let report := match exact.result, assessmentInputs.successiveIssue with
       | .successiveIssue carried qualification first second, some issue =>
         let assessmentFiling (physical : Exchange) (result : FormationResult) (facts : ReportingFacts) :=
@@ -833,6 +853,25 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
         else match later with
           | some r => some ((report.getD (Json.mkObj [])).setObjVal! "successorFiling" r)
           | none => report
+      | _, _ => report
+    let report := match exact.result, assessmentInputs.separateContractClosings with
+      | .separateContractClosings first second, some evidence =>
+        match separateContractExchanges assessmentInputs evidence with
+        | .error issue => some (reviewJson issue)
+        | .ok (early,late) =>
+          let closing (view : Exchange) (result : FormationResult) (facts : ReportingFacts) :=
+            match formationFiling view result facts exact.denominator 1 with
+            | .ok r => filingJson {r with amountDenominator := exact.denominator}
+            | .error issue => reviewJson issue
+          let earlier := evidence.firstReporting.map fun f => match early with
+            | .ok view => closing view first f
+            | .error issue => reviewJson issue
+          let later := filing.map fun f => match late with
+            | .ok view => closing view second f
+            | .error issue => reviewJson issue
+          let reports := (earlier.map fun r => ("firstClosing",r)).toList ++
+            (later.map fun r => ("secondClosing",r)).toList
+          if reports.isEmpty then none else some (Json.mkObj reports)
       | _, _ => report
     ⟨j, report⟩
 
