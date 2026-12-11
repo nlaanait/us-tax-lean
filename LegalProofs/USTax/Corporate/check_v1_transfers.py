@@ -2416,6 +2416,20 @@ def check_v1_transfers(executable: Path):
     assert unknown_inside["corporateGain"] is None and unknown_inside["departingRecognized"] == 2600000, unknown_inside
     assert unknown_inside["basisReview"]["code"] == "conduitRedemptionBasis", unknown_inside
 
+    foreign_distribution = dict(foreignAcquirer=True,additionalRegime=False,owners=[
+        dict(owner=0,usPerson=True,outsideLossException=False,lots=[
+            dict(lot=0,subjectBefore=True,subjectAfter=False,rule="noOutboundTransfer")])])
+    for exchange, schedule in product((False, True), (None, foreign_distribution)):
+        unresolved_cross_border = run(issues,cap,date=20250228,foreignParty=True,
+            international=schedule,
+            stockConduitRedemption=dict(counterfactual,separateDistribution=dict(distribution,exchangeTreatment302=exchange)))
+        documented = unresolved_cross_border["separateDistribution"]
+        expected = "internationalFacts" if schedule is None else "inKindRedemptionInteraction"
+        assert documented["taxReview"]["code"] == expected, documented
+        assert {k:v for k,v in documented.items() if k != "taxReview"} == dict(
+            distributionDate=conduit["redemptionDate"],departing=conduit["departing"],
+            distributedStockValue=3000000,reportedDepartingStockBasis=400000), documented
+
     # A stock-only contribution by a fourth owner can be assessed separately
     # when its issuance follows the independently established shareholder swap.
     companion = party(3,[lot(3,400,200)],stockValue=400,
@@ -2428,9 +2442,62 @@ def check_v1_transfers(executable: Path):
     assert pending_companion["directCompanion"]["code"] == "redemptionCompanionTiming", pending_companion
     untraced_regime = run([companion],cap,date=20250228,foreignParty=True,
                          stockConduitRedemption=dict(direct_with_companion,character="unresolved"))
-    assert untraced_regime["shareholderExchange"] == historical["shareholderExchange"], untraced_regime
+    known_swap = untraced_regime["shareholderExchange"]
+    assert known_swap["treatment"] == "pendingCrossBorderTreatment", known_swap
+    assert known_swap["taxReview"]["code"] == "internationalFacts", known_swap
+    assert "participantPostings" not in known_swap, known_swap
+    for field in ("exchangedBlocks","returnedBlock","equalizingCash","redeemedShares"):
+        assert known_swap[field] == historical["shareholderExchange"][field], known_swap
+    assert known_swap["recordedDividendFindings"] == historical["shareholderExchange"]["constructiveDividends"], known_swap
     assert untraced_regime["separateFormation"]["code"] == untraced_regime["directCompanion"]["code"] == (
-        "inKindRedemptionInteraction"), untraced_regime
+        "internationalFacts"), untraced_regime
+    # The actual domestic swap precedes a separate foreign owner's issue.
+    # Inbound net loss changes the US corporation's inside basis independently
+    # of the historical owners' stock swap and dividend amounts.
+    inbound_cap = [holding(0,75),holding(1,75),holding(2,1850),holding(3,8000)]
+    loss_asset = party(3,[lot(3,400,650)],stockValue=400,reduceStock=True,
+                       issuedClasses=[dict(stockClass=0,shares=200,value=400)])
+    inbound_facts = dict(foreignAcquirer=False,additionalRegime=False,owners=[
+        dict(owner=3,usPerson=False,outsideLossException=False,lots=[
+            dict(lot=3,subjectBefore=False,subjectAfter=True,rule="noOutboundTransfer",actualSaleSubject=False)])])
+    foreign_companion_only = dict(direct_with_companion,foreignScopeConfinedToLaterIssue=True)
+    inbound = run([loss_asset],inbound_cap,date=20250228,stockConduitRedemption=foreign_companion_only,
+                  foreignParty=True,international=inbound_facts)
+    assert inbound["shareholderExchange"] == historical["shareholderExchange"], inbound
+    assert inbound["directCompanion"]["status"] == "qualified", inbound
+    without_owners = run([loss_asset],inbound_cap,date=20250228,
+        stockConduitRedemption=foreign_companion_only,foreignParty=True,international=dict(inbound_facts,owners=[]))
+    withheld = without_owners["shareholderExchange"]
+    assert withheld["treatment"] == "pendingCrossBorderTreatment" and "participantPostings" not in withheld, withheld
+    assert withheld["taxReview"]["code"] == without_owners["directCompanion"]["code"] == "internationalFacts", without_owners
+    [importer] = inbound["directCompanion"]["postings"]
+    assert importer["aggregateStockBasis"] == 650 and importer["lots"][0]["corporateBasis"] == 400, importer
+    assert importer["internationalLots"][0]["resetToMarket"] is True, importer
+    for finding,key in ((None,"internationalFacts"),(False,"inKindRedemptionInteraction")):
+        without_scope = run([loss_asset],inbound_cap,date=20250228,
+            stockConduitRedemption=dict(direct_with_companion,foreignScopeConfinedToLaterIssue=finding),
+            foreignParty=True,international=inbound_facts)
+        assert without_scope["shareholderExchange"]["taxReview"]["code"] == key, without_scope
+        assert without_scope["directCompanion"]["code"] == key, without_scope
+    malformed_voting = [*inbound_cap[:-1],dict(inbound_cap[-1],votesPerShare=2)]
+    bad_control = run([loss_asset],malformed_voting,date=20250228,
+        stockConduitRedemption=foreign_companion_only,foreignParty=True,international=inbound_facts)
+    assert bad_control["code"] == "stockConduitTrace", bad_control
+    already_taxable = dict(inbound_facts, owners=[dict(inbound_facts["owners"][0],lots=[
+        dict(inbound_facts["owners"][0]["lots"][0],subjectBefore=True,actualSaleSubject=True)])])
+    domestic_gain_regime = run([loss_asset],inbound_cap,date=20250228,
+        stockConduitRedemption=foreign_companion_only,foreignParty=True,international=already_taxable)
+    assert domestic_gain_regime["shareholderExchange"] == inbound["shareholderExchange"], domestic_gain_regime
+    [nonimporter] = domestic_gain_regime["directCompanion"]["postings"]
+    assert nonimporter["aggregateStockBasis"] == 400 and nonimporter["lots"][0]["corporateBasis"] == 650, nonimporter
+    assert nonimporter["internationalLots"][0]["resetToMarket"] is False, nonimporter
+    alternative = run([loss_asset],inbound_cap,date=20250228,
+                      stockConduitRedemption=dict(direct_with_companion,character="unresolved"),
+                      foreignParty=True,international=inbound_facts)
+    assert alternative["shareholderExchange"]["treatment"] == "pendingCrossBorderTreatment", alternative
+    assert "participantPostings" not in alternative["shareholderExchange"], alternative
+    assert alternative["directCompanion"]["code"] == alternative["separateFormation"]["code"] == (
+        "inKindRedemptionInteraction"), alternative
     duplicate_values = dict(conduit,directValues=prescribed_values*2)
     assert run([],cap,date=20250228,stockConduitRedemption=duplicate_values)["code"] == "stockConduitTrace"
     assert run(issues,cap,date=20250228,stockConduitRedemption=conduit)["code"] == "stockConduitTrace"

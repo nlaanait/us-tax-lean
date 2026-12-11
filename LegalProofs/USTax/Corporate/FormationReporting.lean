@@ -934,7 +934,7 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       | some result => redemptionCompanionStatement x f (some result) denominator
       | none => if let some why := separateReview then .error why else .ok emptyStatements
     return ← filingForRedemption character directStatement separateStatement
-  | .stockConduitRedemption r formal companion _ =>
+  | .stockConduitRedemption r formal companion _ _ =>
     validateReportedOwners x f
     let later := {x with
       holdings := conduitSwapHoldings x r

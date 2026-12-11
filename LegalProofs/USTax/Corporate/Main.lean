@@ -515,20 +515,31 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       else toJson bond
     Json.mkObj [("status",toJson "pendingMarketDiscount"),("bonds",toJson posted),("review",reviewJson issue),
       ("companion",match companion with | some value => formationJson x value | none => Json.null)]
-  | .stockConduitRedemption r separate companion distribution =>
+  | .stockConduitRedemption r separate companion distribution directTaxReview =>
     let direct := if r.character == .separateSteps then Json.null else
-      Json.mkObj ([("authority",toJson "§1001; Kuper v. Commissioner, 533 F.2d 152"),
-        ("treatment",toJson "taxableStockExchange"),
+      let amounts := [
         ("departing",toJson r.departing),("redeemedBlock",toJson r.redeemedBlock),
         ("redeemedShares",toJson r.redeemedShares),("exchangedBlocks",toJson (r.blocks.filter (·.owner != r.departing))),
         ("returnedBlock",toJson (r.blocks.find? (·.owner == r.departing))),
-        ("equalizingCash",toJson r.equalizingCash),("constructiveDividends",toJson r.constructiveDividends)] ++
-        (conduitDirectPostings r).toList.map (fun rows => ("participantPostings",toJson rows)))
+        ("equalizingCash",toJson r.equalizingCash)]
+      Json.mkObj (amounts ++ (match directTaxReview with
+        | some issue => [("treatment",toJson "pendingCrossBorderTreatment"),("taxReview",reviewJson issue),
+            ("recordedDividendFindings",toJson r.constructiveDividends)] ++
+            r.directValues.toList.map (fun rows => ("documentedDirectValues",toJson rows))
+        | none => [("authority",toJson "§1001; Kuper v. Commissioner, 533 F.2d 152"),
+            ("treatment",toJson "taxableStockExchange"),("constructiveDividends",toJson r.constructiveDividends)] ++
+          (conduitDirectPostings r).toList.map (fun rows => ("participantPostings",toJson rows))))
     Json.mkObj ([("status",toJson "stockConduitRedemption"),("character",toJson r.character),
       ("shareholderExchange",direct),
       ("separateFormation",match separate with | some case => formationJson x case | none => Json.null)] ++
       (match companion with | some case => [("directCompanion",formationJson x case)] | none => []) ++
-      distribution.toList.map (fun row => ("separateDistribution",toJson row)))
+      distribution.toList.map (fun row => ("separateDistribution", match row with
+        | .inl posting => toJson posting
+        | .inr issue => Json.mkObj [
+          ("distributionDate",toJson r.redemptionDate),("departing",toJson r.departing),
+          ("distributedStockValue",toJson (r.separateDistribution.map (·.distributedStockValue))),
+          ("reportedDepartingStockBasis",toJson (r.separateDistribution.map (·.departingStockBasis))),
+          ("taxReview",reviewJson issue)])))
   | .inKindRedemption character direct separate issue companion directReview separateReview directObligation =>
     Json.mkObj ([("status",toJson "inKindRedemption"),("character",toJson character),
       ("shareholderExchange",redemptionOutcomeJson direct),("separateSteps",redemptionOutcomeJson separate)] ++

@@ -3701,7 +3701,35 @@ def check_authorities(executable: Path) -> None:
         open_companion = run([p,companion],[5,1,1],inKindRedemption=dict(records,companionIssueAfterSwap=None))
         assert open_companion["directCompanion"]["code"] == "redemptionCompanionTiming", open_companion
         assert open_companion["separateFormation"]["status"] == "qualified", open_companion
-        assert run([p],[5,1],inKindRedemption=records,foreignParty=True)["code"] == "inKindRedemptionInteraction"
+        foreign_open = run([p],[5,1],inKindRedemption=records,foreignParty=True)
+        assert foreign_open["status"] == "inKindRedemption", foreign_open
+        assert foreign_open["directReview"]["code"] == foreign_open["separateReview"]["code"] == "internationalFacts", foreign_open
+        known = foreign_open["shareholderExchange"]
+        assert (known["contributorRealized"], known["departingRealized"]) == (100,70), known
+        assert all(known[k] is None for k in (
+            "contributorStockBasis", "contributorRecognized", "departingRecognized", "corporateGain")), known
+        foreign_cash = run([p],[5,1],inKindRedemption=dict(records,equalizingCash=15,cashPaidToDeparting=None),
+                           foreignParty=True)
+        assert foreign_cash["directReview"]["code"] == "redemptionCashSource", foreign_cash
+        assert foreign_cash["directCompanion"]["code"] == "internationalFacts", foreign_cash
+        foreign_duty = run([p],[5,1],inKindRedemption=dict(records,personalPurchaseObligation=True,
+                           purchaseTerms=distribution(75)),foreignParty=True)
+        assert foreign_duty["directReview"]["code"] == "integratedRedemptionDuty", foreign_duty
+        assert foreign_duty["directCompanion"]["code"] == "internationalFacts", foreign_duty
+        duty = foreign_duty["directPurchaseObligation"]
+        assert duty["distributionAmount"] == 120 and duty["dividend"] is None, duty
+        assert duty["obligationReview"]["code"] == "internationalFacts", duty
+        foreign_filed = run([p],[5,1],inKindRedemption=records,foreignParty=True,reporting=report)
+        alternatives = foreign_filed["reporting"]["redemptionAlternatives"]
+        assert all(alternatives[arm]["issue"]["code"] == "internationalFacts"
+                   for arm in ("shareholderExchange","separateSteps")), alternatives
+        attributed = dict(votes=dict(owned=80,outstanding=100),value=dict(owned=80,outstanding=100))
+        portfolio = dict(stock=dict(facts=dict(investorAfter=attributed,effectiveFiveYearAgreement=False)))
+        complete_foreign = dict(foreignAcquirer=True,additionalRegime=False,owners=[
+            dict(owner=0,usPerson=True,outsideLossException=False,lots=[
+                dict(lot=facts["contributedLot"],subjectBefore=True,subjectAfter=False,rule=portfolio)])])
+        coupled = run([p],[5,1],inKindRedemption=records,foreignParty=True,international=complete_foreign)
+        assert (coupled["kind"],coupled["code"]) == ("gap","inKindRedemptionInteraction"), coupled
         stable = run([p],[4,1,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
         assert stable["transferorStatements"] == [] and stable["corporationStatement"] is None,stable
 

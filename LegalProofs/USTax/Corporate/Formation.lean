@@ -1125,6 +1125,9 @@ structure StockConduitRedemption where
   constructiveDividends : Option (List ConduitDividend) := none
   /-- Separate actual stock issuances by owners outside the conduit. -/
   companionIssueAfterSwap : Option Bool := none
+  /-- An identified international schedule covers only the independently
+  priced later issue. The shareholder swap has a separate domestic record. -/
+  foreignScopeConfinedToLaterIssue : Option Bool := none
   separateDistribution : Option ConduitDistributionFacts := none
   directValues : Option (List ConduitDirectValue) := none
   deriving Repr, BEq
@@ -2016,7 +2019,7 @@ inductive FormationResult where
       (companionReview : Option FormationReview) (controlBounds : Option PurchasedCouponControlBounds)
   | stockConduitRedemption (facts : StockConduitRedemption)
       (separateFormation directCompanion : Option FormationResult)
-      (distribution : Option ConduitDistributionPosting)
+      (distribution : Option (ConduitDistributionPosting ⊕ FormationReview)) (directTaxReview : Option FormationReview)
   | inKindRedemption (character : RedemptionCharacter) (shareholderExchange separateSteps : Option RedemptionOutcome)
       (formalIssuance directCompanion : Option FormationResult) (directReview separateReview : Option FormationReview)
       (directObligation : Option DirectPurchaseObligationPosting)
@@ -3209,9 +3212,12 @@ private def missingRelatedLot := review .invalid "relatedStockLot" "§304(a)" "s
 private def invalidInternationalOwners := review .invalid "internationalOwners" "§367, §362(e)" "identify each transferor and its jurisdiction exactly once"
 private def invalidInternationalProperty := review .invalid "internationalProperty" "Reg. §§1.362-3, 1.362-4" "reconcile each asset and the wholly foreign exception with the identified taxpayers"
 
+private def missingInternationalFacts := review .missing "internationalFacts" "§367, §362(e)"
+  "identify acquirer jurisdiction, transferors and hypothetical sale taxability by asset"
+
 private def validateInternational (x : Exchange) : Except FormationReview Unit := do
   let some f := x.international | do
-    if x.foreignParty then throw (review .missing "internationalFacts" "§367, §362(e)" "identify acquirer jurisdiction, transferors and hypothetical sale taxability by asset")
+    if x.foreignParty then throw missingInternationalFacts
     return
   if f.additionalRegime || x.reorganizationPlan || x.bankruptcyStockForDebt ||
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty then throw foreignInteraction
@@ -8918,7 +8924,7 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
     "reconcile the contributor, corporate issuers, single contributed stock lot, departed shareholder’s block, consideration and dates"
   validateExchangeContext x
   if x.integration != .independent || x.relatedAcquisition.isSome || x.stockSaleSeries.isSome ||
-      x.foreignParty || x.international.isSome || x.assetPlan.isSome || x.reorganizationPlan ||
+      x.international.isSome || x.assetPlan.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || x.courtPayments.isSome || x.courtG.isSome || x.courtTaxYears.isSome ||
       x.courtRetainedConsideration.isSome || x.bankruptcyStockUsed.isSome || x.soleOwnerContribution.isSome ||
       !x.distributions.isEmpty || x.qualified355ControlTable.isSome || x.distributor355.isSome ||
@@ -8985,6 +8991,25 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       "trace which property and cash satisfy the old-stock price and which property remains in the direct exchange after the issuer paid the primary obligation")
     else if r.equalizingCash > 0 && r.cashPaidToDeparting.isNone then some redemptionCashReview
     else none
+  if x.foreignParty then
+    let why := missingInternationalFacts
+    -- Values and title flows are known under the direct exchange view even
+    -- without the participants' applicable United States tax treatment.
+    let knownDirect := if r.character == .separateSteps || directReview.isSome then none else
+      some {swap with
+        contributorStockBasis := none
+        contributorStockAcquired := none
+        contributorRecognized := none
+        departingRecognized := none
+        departingPropertyBasis := none
+        departingPropertyAcquired := none
+        corporateGain := none}
+    let paid := directObligation.map fun row => {row with
+      payment := {distributionAmount := row.payment.distributionAmount, obligationReview := some why}}
+    return .inKindRedemption r.character knownDirect none none
+      (if r.character == .separateSteps then none else some (.undeterminedLeg why))
+      (if r.character == .separateSteps then none else directReview.orElse (fun _ => some why))
+      (if r.character == .shareholderExchange then none else some why) paid
   let others := x.parties.filter (·.id != r.contributor)
   let directCompanion ← if r.character == .separateSteps || others.isEmpty then pure none
     else if r.companionIssueAfterSwap != some true then
@@ -9146,6 +9171,24 @@ def conduitSwapHoldings (x : Exchange) (r : StockConduitRedemption) : List Holdi
       (holders.find? (·.owner == owner)).elim 0 (·.shares) +
       (r.blocks.find? (·.owner == owner)).elim 0 (·.redeemedSharesReceived),votes⟩
 
+/-- A separately identified investor keeps its actual voting block through
+the conduit swap. The subsequent issue may use the adjusted register without
+assigning any of the redeemed shares to that investor. -/
+theorem conduitSwapHoldings_keepsIndependentHolder (x : Exchange) (r : StockConduitRedemption)
+    (h : Holding)
+    (recorded : ((x.holdings.filter (·.owner != r.departing)).find? (·.owner == h.owner)) = some h)
+    (independent : (r.blocks.find? (·.owner == h.owner)) = none)
+    (sameClass : r.stockClass = h.stockClass)
+    (sameVotes : (x.holdings.find? (·.owner == r.departing)).elim 0 (·.votesPerShare) = h.votesPerShare) :
+    h ∈ conduitSwapHoldings x r := by
+  have belongs := List.mem_of_find?_eq_some recorded
+  unfold conduitSwapHoldings
+  apply List.mem_map.mpr
+  refine ⟨h.owner, ?_, ?_⟩
+  · simp only [List.mem_eraseDups, List.mem_append]
+    exact Or.inl (List.mem_map.mpr ⟨h,belongs,rfl⟩)
+  · simp [recorded, independent, sameClass, sameVotes]
+
 def conduitDirectPostings (r : StockConduitRedemption) : Option (List ConduitDirectPosting) :=
   r.directValues.map fun values => values.map fun v =>
     let basis := (r.blocks.find? (·.owner == v.owner)).bind (·.basis)
@@ -9179,6 +9222,7 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
     Except FormationReview FormationResult := do
   validateExchangeContext x
   let table := x.holdings
+  let votes := (table.find? (·.owner == r.departing)).elim 0 (·.votesPerShare)
   let issue := review .invalid "stockConduitTrace" "§§1001, 301, 351; Kuper, 533 F.2d 152"
     "reconcile the contributed stock blocks, their ultimate recipients, the departed shareholder’s entire block, and the separate cash distribution"
   if r.acquirer == r.sourceIssuer || r.redeemedShares == 0 || r.sourceSharesOutstanding == 0 ||
@@ -9192,7 +9236,7 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
       !r.blocks.any (·.owner == r.departing) ||
       !(table.filter (·.owner == r.departing) |>.any (fun h =>
         h.stockClass == r.stockClass && h.shares == r.redeemedShares)) ||
-      table.any (fun h => h.stockClass != r.stockClass || h.votesPerShare == 0) ||
+      table.any (fun h => h.stockClass != r.stockClass || h.votesPerShare == 0 || h.votesPerShare != votes) ||
       r.constructiveDividends.any (fun rows => !(rows.map (·.owner)).Nodup ||
         (rows.map (·.amount)).sum != r.equalizingCash ||
         rows.any (fun row => row.amount == 0 || !table.any (·.owner == row.owner))) then throw issue
@@ -9202,7 +9246,7 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
         !r.blocks.any (fun block => block.owner == row.owner && block.owner != r.departing))) ||
       r.separateDistribution.any (fun facts =>
         facts.capitalContributionBasisIncrease.any (· > r.equalizingCash)) then throw issue
-  let isolated := x.integration == .independent && !x.foreignParty && x.international.isNone &&
+  let isolated := x.integration == .independent &&
     x.relatedAcquisition.isNone && x.inKindRedemption.isNone && x.soleOwnerContribution.isNone &&
     x.stockSaleSeries.isNone && !x.reorganizationPlan && x.assetPlan.isNone && !x.bankruptcyStockForDebt &&
     x.courtPayments.isNone && x.forwardTriangularMerger.isNone && x.foreignAssetTransfer.isNone &&
@@ -9210,8 +9254,27 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
     x.founderTransfers.isEmpty && x.cashUnderwritings.isEmpty
   let participants := r.blocks.map (·.owner)
   let others := x.parties.filter (fun p => !participants.contains p.id)
+  let domestic := !x.foreignParty && x.international.isNone
+  -- A documented later contribution to the domestic issuer can bring new
+  -- property within United States tax jurisdiction. Its separate register
+  -- contains no party to the shareholder swap.
+  let identifiedLaterIssue := r.character == .shareholderExchange && !others.isEmpty &&
+    r.companionIssueAfterSwap == some true
+  let separateInboundRegister := identifiedLaterIssue &&
+    x.international.any (fun f => !f.foreignAcquirer && !f.owners.isEmpty &&
+      f.owners.all (fun o => !participants.contains o.owner))
+  let laterInbound := separateInboundRegister && r.foreignScopeConfinedToLaterIssue == some true
+  let missingForeign := if x.foreignParty && x.international.isNone ||
+      identifiedLaterIssue && x.international.any (fun f => !f.foreignAcquirer && f.owners.isEmpty) ||
+      separateInboundRegister && r.foreignScopeConfinedToLaterIssue.isNone then
+    some {missingInternationalFacts with message :=
+      "identify the parties, issuer jurisdiction and US taxability of the shareholder swap separately from any later contribution"}
+    else none
+  let directRegime := missingForeign.orElse fun _ =>
+    if !isolated || !(domestic || laterInbound) then some redemptionRegimeReview else none
+  let directTaxReview := if domestic then none else directRegime
   let directCompanion ← if r.character == .separateSteps then pure none
-    else if !isolated then pure (some (.undeterminedLeg redemptionRegimeReview))
+    else if let some why := directRegime then pure (some (.undeterminedLeg why))
     else if others.isEmpty then pure none
     else if r.companionIssueAfterSwap != some true || r.character != .shareholderExchange then
       pure (some (.undeterminedLeg redemptionCompanionTiming))
@@ -9222,9 +9285,11 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
       holdings := conduitSwapHoldings x r})
   if r.character == .shareholderExchange then
     if x.parties.any (fun p => participants.contains p.id) then throw issue
-    return .stockConduitRedemption r none directCompanion none
+    return .stockConduitRedemption r none directCompanion none directTaxReview
+  let separateScope := missingForeign.orElse fun _ =>
+    if !isolated || !domestic then some redemptionRegimeReview else none
   let separate ← captureLeg (do
-    if !isolated then throw redemptionRegimeReview
+    if let some why := separateScope then throw why
     if !r.blocks.all (fun b => x.parties.any (fun p => p.id == b.owner &&
         p.stockValue > 0 && !p.issuedClasses.isEmpty &&
         p.cash+p.otherBoot+p.debt+p.deductibleDebt+p.services+p.nonqualifiedPreferred+
@@ -9234,8 +9299,9 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
       throw (review .missing "independentRedemptionIssue" "§351(a), §368(c)"
         "trace the earlier completed stock-for-property issue and the immediate post-issue cap table")
     assessIndividualFormation {x with stockConduitRedemption := none})
-  return .stockConduitRedemption r (some separate) directCompanion
-    (r.separateDistribution.map (conduitDistributionPost r separate))
+  let distribution := r.separateDistribution.bind fun facts =>
+    if domestic then some (.inl (conduitDistributionPost r separate facts)) else separateScope.map Sum.inr
+  return .stockConduitRedemption r (some separate) directCompanion distribution directTaxReview
 
 private def AcquiredClaimFinding.allStock (f : AcquiredClaimFinding) : List IssuedClass :=
   f.claimStock :: f.earnedInterestStock.toList
