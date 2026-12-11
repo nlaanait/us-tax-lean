@@ -40,6 +40,24 @@ def historicalStatement : Option Statement351 := do
   (← (formationFiling x result facts).toOption).corporationStatement
 #guard historicalStatement.any (fun s => s.property.isNone && s.grandfatheredProperty == some ⟨190,160⟩)
 
+-- Exercise the already-scaled filing entry independently of the successor
+-- engine, whose admission rules currently exclude debt in either exchange.
+private def ordinaryLiabilityFilingScale (snapshotFactor : Nat) : Option Filing351 := do
+  let borrower (k : Nat) := {founder 0 (80*k) 0 with
+    debt := 20*k, lots := [asset 7 (40*k) (25*k),asset 8 (60*k) (48*k)]}
+  let x (k : Nat) := caseOf [borrower k,founder 1 (80*k) (30*k)] [⟨0,0,80,1⟩,⟨1,0,20,1⟩]
+  let taxpayer (n : Nat) : ReportTaxpayer := ⟨toString n,none,some n,none⟩
+  let facts : ReportingFacts := {toIssueStatementFacts :=
+    ⟨taxpayer 2,[⟨0,taxpayer 0,none⟩,⟨1,taxpayer 1,none⟩],[⟨0,1,.neither⟩],[],[],false⟩}
+  let result ← (assessFormation (x 3)).toOption
+  (formationFiling (x snapshotFactor) result facts 3 1).toOption
+
+#guard (ordinaryLiabilityFilingScale 3).any (fun f =>
+  f.actualReview.isNone && f.transferorStatements.any (fun s =>
+    s.subject.name == "0" && s.property.any (fun p => p.other == ⟨300,219⟩)))
+#guard (ordinaryLiabilityFilingScale 1).any (fun f =>
+  f.actualReview.isSome && f.transferorStatements.map (·.subject.name) == ["1"])
+
 /-- Exercise the filing comparison with reordered statements and with one
 reportable transfer absent in the other assessed view. -/
 private def conditionalAttachments (sameContents : Bool) (allExempt := false) : Option Filing351 := do

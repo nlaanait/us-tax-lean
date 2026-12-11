@@ -2476,8 +2476,52 @@ def check_completeness(executable: Path) -> None:
         assert {row["lot"]: (row["lower"], row["upper"]) for row in pending["corporateBasisRanges"]} == {
             8: (28, 28), 10: (45, 45)}, pending
         assert amounts(partial["companion"]["postings"]) == {4: expected[4], 72: expected[72]}, partial
+        pending_filing = partial.pop("reporting")
+        assert partial == run(dict(template, parties=[pending_people[i] for i in order], holdings=table))
+        assert pending_filing["actualReview"] is None, pending_filing
+        borrower_filing = next(t for t in pending_filing["transferorStatements"] if t["subject"]["taxId"] == "19")
+        assert borrower_filing["attachToReturns"] == [19], borrower_filing
+        assert borrower_filing["property"]["other"] == dict(marketValue=120, adjustedBasis=73), borrower_filing
+        assert pending_filing["corporationStatement"]["property"]["other"] == dict(
+            marketValue=300, adjustedBasis=151), pending_filing
 
     ordinary = dict(template, parties=pending_people, holdings=table)
+    # Another owner requires a 1:2 allocation of $1 boot. The economic
+    # result uses thirds, while these forms use original parcel dollars.
+    remainders = deepcopy(dict(ordinary, reporting=facts))
+    payer = remainders["parties"][0]
+    leg, = payer["lots"]
+    payer.update(stockValue=89, cash=1, lots=[
+        dict(leg, value=30, basis=12), dict(leg, id=11, value=60, basis=24)])
+    for factor in (1, 3):
+        scaled = deepcopy(remainders)
+        for p in scaled["parties"]:
+            for field in ("cash", "debt", "stockValue"):
+                p[field] *= factor
+            for lot in p["lots"]:
+                lot["value"] *= factor
+                lot["basis"] *= factor
+        response = run(scaled)
+        if factor == 1:
+            assert response["amountDenominator"] == 3, response
+        filing = response["reporting"]
+        assert filing["actualReview"] is None, filing
+        borrower = next(t for t in filing["transferorStatements"] if t["subject"]["taxId"] == "19")
+        units = filing["amountDenominator"]
+        assert borrower["property"]["other"] == dict(
+            marketValue=120*factor*units, adjustedBasis=73*factor*units), filing
+
+    # Net built-in loss prevents the unresolved owner from using this
+    # ordinary-liability exception. Complete companion-owner forms survive.
+    net_loss = deepcopy(dict(ordinary, reporting=facts))
+    net_loss["parties"][1]["lots"][0]["basis"] = 100
+    loss = run(net_loss)
+    assert loss["status"] == "qualifiedGainPending", loss
+    filing = loss["reporting"]
+    assert filing["actualReview"]["code"] == "liabilityWeights", filing
+    assert filing["corporationStatement"] is None, filing
+    assert {t["subject"]["taxId"] for t in filing["transferorStatements"]} == {"4", "72"}, filing
+
     for allocation in range(21):
         completed = deepcopy(ordinary)
         completed["parties"][1]["debtAllocation"] = [[8, allocation], [10, 20-allocation]]

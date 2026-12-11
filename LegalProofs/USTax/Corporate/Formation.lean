@@ -1467,6 +1467,8 @@ structure PendingQualifiedGain where
   /-- Known parcel attributions for transferor character, exclusive of corporate basis. -/
   section357cByLot : List (Nat × Nat) := []
   domesticExcess : Option DomesticExcessDetails := none
+  /-- Lot ID, FMV and basis verified for ordinary-liability property with zero recognition and no net built-in loss. -/
+  ordinaryLiabilityParcels : Option (List (Nat × Nat × Nat)) := none
   deriving Repr, BEq
 
 structure PartialFounderPayment where
@@ -2613,24 +2615,26 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
       let basisRanges := if gain.section357c > 0 then
         perLot.map fun (l,g) => LiabilityBasisRange.ofGain l.id (l.basis+g) l.value gain.section357c
         else []
-      return .inr ⟨t.id,some gain,issue,none,stockBasis,basisRanges,[],none⟩
+      return .inr ⟨t.id,some gain,issue,none,stockBasis,basisRanges,[],none,none⟩
   match formationLots date t none [] cashByParcel with
   | .error issue =>
     if issue.code == "liabilityWeights" then
       if t.avoidance && reviewPooledDebt && t.pooledZeroValuePrice.isSome then
         -- Under §357(b), allocating the deemed money can change each
         -- parcel's capped gain. The group and other owners are already fixed.
-        return .inr ⟨t.id,none,issue,none,none,[],[],none⟩
+        return .inr ⟨t.id,none,issue,none,none,[],[],none,none⟩
       if !t.avoidance && t.cash + t.otherBoot + t.nonqualifiedPreferred == 0 then
         let known := ordinaryLiabilityKnownBases t cashByParcel
-        return .inr ⟨t.id,some (preInstallmentGain 0 t),issue,none,known.map Prod.fst,
-          known.elim [] Prod.snd,[],none⟩
+        return .inr {
+          owner := t.id, gain := some (preInstallmentGain 0 t), settlementReview := issue
+          aggregateStockBasis := known.map Prod.fst, corporateBasisRanges := known.elim [] Prod.snd
+          ordinaryLiabilityParcels := known.map fun _ => t.lots.map (fun l => (l.id,l.value,l.basis)) }
     if issue.code == "recaptureLimit" then
       -- The cap changes recapture and downstream bases. The statutory gain
       -- from boot and liability relief is computed before either recapture result.
       let capped := {t with purchaseNote := t.purchaseNote.map fun n => {n with carryoverRecaptureLimit := some true}}
       let (_,_,gain) ← formationLots date capped none []
-      return .inr ⟨t.id,some gain,issue,none,none,[],[],none⟩
+      return .inr ⟨t.id,some gain,issue,none,none,[],[],none,none⟩
     throw issue
   | .ok raw =>
     match finishSettlement date t none raw false false cashByParcel with
@@ -2638,7 +2642,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     | .error issue =>
       if issue.scaleFactor == 1 &&
           (["qualifiedInstallment","corporateBootBasis","businessException"].contains issue.code) then
-        return .inr ⟨t.id,some raw.2.2,issue,none,none,[],[],none⟩
+        return .inr ⟨t.id,some raw.2.2,issue,none,none,[],[],none,none⟩
       throw issue
 
 private def taxableExpenses (date : Nat) (p : Transferor) :

@@ -742,11 +742,21 @@ private def directIssuanceStatements (physical : Exchange) (result : FormationRe
 basis does not prevent reporting a parcel with established transferor gain.
 A positive §351(b) amount suffices even when §357(c) attribution is open. -/
 private def pendingLiabilityReportProperty (x : Exchange) (row : PendingQualifiedGain)
-    (denominator : Nat) : Option (OwnerReportProperty × Bool) := do
-  let detail ← row.domesticExcess
+    (units snapshotToAssessmentScale : Nat) : Option (OwnerReportProperty × Bool) := do
   let transferor ← x.parties.find? (·.id == row.owner)
+  if let some parcels := row.ordinaryLiabilityParcels then
+    -- Normal issuance supplies the unscaled exchange. The successor
+    -- filing supplies the reconstructed exchange already in exact units.
+    let sorted := parcels.mergeSort (fun a b => a.1 ≤ b.1)
+    let actual := (transferor.lots.map (fun l => (l.id,l.value,l.basis))).mergeSort (fun a b => a.1 ≤ b.1)
+    let scaled := actual.map fun (id,value,basis) => (id,value*snapshotToAssessmentScale,basis*snapshotToAssessmentScale)
+    if sorted != scaled then none else
+    let property := actual.foldl (fun (totals : ReportAmount) (_,value,basis) =>
+      totals.add ⟨value*units,basis*units⟩) {}
+    return (⟨row.owner,reportLot property false false false,property⟩,true)
+  let detail ← row.domesticExcess
   let (categories,aggregate,complete) := transferor.lots.foldl (fun (categories,aggregate,complete) l =>
-    let original : ReportAmount := ⟨l.value*denominator,l.basis*denominator⟩
+    let original : ReportAmount := ⟨l.value*units,l.basis*units⟩
     let boot := (detail.lots.find? (·.lot == l.id)).map (·.section351b)
     let excess := row.section357cByLot.lookup l.id
     let recognized := boot.any (· > 0) || excess.any (· > 0)
@@ -758,11 +768,11 @@ private def pendingLiabilityReportProperty (x : Exchange) (row : PendingQualifie
 
 private def pendingLiabilityStatements (x : Exchange) (result : FormationResult)
     (f : ReportingFacts) (pending : List PendingQualifiedGain) (qualified : List Settlement)
-    (issue : FormationReview) (denominator : Nat) : Except FormationReview Filing351 := do
+    (issue : FormationReview) (denominator snapshotToAssessmentScale : Nat) : Except FormationReview Filing351 := do
   let x ← actualIssueSnapshot x
   validateReportedOwners x f
   validateReportClasses x f
-  let rows := pending.filterMap (fun row => pendingLiabilityReportProperty x row denominator)
+  let rows := pending.filterMap (fun row => pendingLiabilityReportProperty x row denominator snapshotToAssessmentScale)
   let records := rows.map Prod.fst
   let preferred := match result with
     | .mixed _ sales => taxablePreferredParties x sales
@@ -807,7 +817,7 @@ private def redemptionCompanionStatement (x : Exchange) (f : ReportingFacts)
   actualStatements x result facts [] (parcelUnits x denominator)
 
 private def filingForIssuance (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
-    (denominator : Nat := 1) :
+    (denominator snapshotToAssessmentScale : Nat) :
     Except FormationReview Filing351 := do
   if let [t] := physical.founderTransfers then
     if let some a := t.serviceFacts.bind (·.restrictedIssuerAward) then
@@ -910,9 +920,9 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
         | .qualified qs | .mixed qs _ => qs
         | _ => []
       let pendingReview := if let [row] := pending then row.settlementReview else compoundReport
-      if pending.any (·.domesticExcess.isSome) then
+      if pending.any (fun row => row.domesticExcess.isSome || row.ordinaryLiabilityParcels.isSome) then
         return ← pendingLiabilityStatements x (founderIssuanceResult companion) f
-          pending qualified pendingReview units
+          pending qualified pendingReview units snapshotToAssessmentScale
       let owners := pending.map (·.owner)
       if qualified.isEmpty then throw compoundReport
       partialIssuanceStatements x qualified f owners pendingReview units
@@ -1283,20 +1293,20 @@ private def singleParcelContingentFiling (x : Exchange) (owner lot : Nat) : Bool
   | _ => false
 
 private def formationFilingCore (x : Exchange) (result : FormationResult) (f : ReportingFacts)
-    (denominator : Nat := 1) :
+    (denominator snapshotToAssessmentScale : Nat) :
     Except FormationReview Filing351 := do
   match result with
   | .successiveIssue _ issue first _ =>
     if let some why := issue then
       return {toStatementSet351 := emptyStatements, actualReview := some why}
-    formationFilingCore {x with integration := .independent, successiveIssue := none} first f denominator
+    formationFilingCore {x with integration := .independent, successiveIssue := none} first f denominator snapshotToAssessmentScale
   | .shareSurrender issuer issue rows other =>
     if let .undeterminedLeg why := other then throw why
-    formationFilingCore (← applySurrenderBasis x issuer issue rows denominator) other f denominator
+    formationFilingCore (← applySurrenderBasis x issuer issue rows denominator) other f denominator snapshotToAssessmentScale
   | .operatingAssetPurchase _ other =>
     if let .undeterminedLeg why := other then throw why
     let (_,remaining) ← separateOperatingPurchases x
-    formationFilingCore remaining other f denominator
+    formationFilingCore remaining other f denominator snapshotToAssessmentScale
   | .cashDebtInstrumentPurchase seller _ _ _ _ scenario companion alternative
   | .cashNoncorporateInterestPurchase {seller, ..} _ scenario companion alternative =>
     validateReportedOwners x f
@@ -1304,10 +1314,10 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     let (remaining, facts) := excludingReportedOwners x f [seller]
     let remaining := {remaining with cashDebtPurchase := none, cashNoncorporateInterestPurchase := none}
     if remaining.parties.isEmpty then return {toStatementSet351 := emptyStatements}
-    let primary := formationFilingCore remaining companion facts denominator
+    let primary := formationFilingCore remaining companion facts denominator snapshotToAssessmentScale
     if let some other := alternative then
       let why := scenario.getD compoundReport
-      match agreeFiling why primary (formationFilingCore remaining other facts denominator) with
+      match agreeFiling why primary (formationFilingCore remaining other facts denominator snapshotToAssessmentScale) with
       | .ok filed => return filed
       | .error issue => return {toStatementSet351 := emptyStatements, actualReview := some issue}
     else
@@ -1315,7 +1325,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
         return {toStatementSet351 := emptyStatements, actualReview := some why}
       primary
   | .noncorporatePoolAlternatives _ first second =>
-    agreeFiling compoundReport (formationFilingCore x first f denominator) (formationFilingCore x second f denominator)
+    agreeFiling compoundReport (formationFilingCore x first f denominator snapshotToAssessmentScale) (formationFilingCore x second f denominator snapshotToAssessmentScale)
   | .contingentRightValueRange owner lot _ _ first second =>
     if !singleParcelContingentFiling x owner lot then throw compoundReport
     -- The grandfathered statement needs only pre-transfer value and basis.
@@ -1326,16 +1336,16 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
         let some parcel := (x.parties.head?).bind (fun p => p.lots.head?) | throw compoundReport
         let amount : ReportAmount := ⟨parcel.value,parcel.basis⟩
         return {toStatementSet351 := ← statementSet x f [⟨owner,{},amount⟩]}
-    agreeFiling compoundReport (formationFilingCore x first f denominator) (formationFilingCore x second f denominator)
+    agreeFiling compoundReport (formationFilingCore x first f denominator snapshotToAssessmentScale) (formationFilingCore x second f denominator snapshotToAssessmentScale)
   | .pendingZeroOwners owners issue first alternative =>
     validateReportedOwners x f
     let invariant := invariantZeroOwnerTotals x f owners
     let records := if invariant then f else {f with completeAttachmentsOn := []}
     let (remaining, facts) := excludingReportedOwners x records owners
-    let primary := formationFilingCore remaining first facts denominator
+    let primary := formationFilingCore remaining first facts denominator snapshotToAssessmentScale
     let known := match alternative with
       | none => primary
-      | some other => agreeFiling issue primary (formationFilingCore remaining other facts denominator)
+      | some other => agreeFiling issue primary (formationFilingCore remaining other facts denominator snapshotToAssessmentScale)
     if invariant then known else incompleteActualFiling issue known
   | .pendingZeroControlViews owners _ _ _ issue views =>
     validateReportedOwners x f
@@ -1344,7 +1354,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     let (remaining, facts) := excludingReportedOwners x records owners
     let filings := views.attach.map fun ⟨(_, _, _, other), mem⟩ =>
       have := List.sizeOf_lt_of_mem mem
-      formationFilingCore remaining other facts denominator
+      formationFilingCore remaining other facts denominator snapshotToAssessmentScale
     match filings with
     | [] => throw issue
     | first :: others =>
@@ -1400,23 +1410,23 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
       return {toStatementSet351 := emptyStatements, actualReview := some issue}
     let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
-    return ← formationFilingCore remaining other facts denominator
+    return ← formationFilingCore remaining other facts denominator snapshotToAssessmentScale
   | .pendingIndependentAward _ _ _ _ _ original | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original =>
-    formationFilingCore x original f denominator
+    formationFilingCore x original f denominator snapshotToAssessmentScale
   | .awardAndPropertyIssue _ _ _ original _ =>
-    formationFilingCore {x with awardPropertySubscription := none} original f denominator
+    formationFilingCore {x with awardPropertySubscription := none} original f denominator snapshotToAssessmentScale
   | .forwardTriangular _ _ _ _ _ other =>
-    formationFilingCore {x with forwardTriangularMerger := none} other f denominator
+    formationFilingCore {x with forwardTriangularMerger := none} other f denominator snapshotToAssessmentScale
   | .separateForeignAsset _ _ _ other none =>
-    formationFilingCore {x with foreignAssetTransfer := none} other f denominator
+    formationFilingCore {x with foreignAssetTransfer := none} other f denominator snapshotToAssessmentScale
   | .separateForeignAsset owner _ _ first (some second) =>
     validateReportedOwners x f
     let (remaining, facts) := excludingReportedOwners {x with foreignAssetTransfer := none}
       {f with completeAttachmentsOn := []} [owner]
     let issue := review .missing "foreignContributorFiling" "Reg. §1.351-3"
       "establish whether the distinct domestic stock issue belongs to the unresolved property exchange"
-    let known := agreeFiling issue (formationFilingCore remaining first facts denominator)
-      (formationFilingCore remaining second facts denominator)
+    let known := agreeFiling issue (formationFilingCore remaining first facts denominator snapshotToAssessmentScale)
+      (formationFilingCore remaining second facts denominator snapshotToAssessmentScale)
     if let (.taxable .., .taxable ..) := (first, second) then known else incompleteActualFiling issue known
   | .abandonedProperty rows other =>
     let remaining := withoutAbandonments x rows
@@ -1428,7 +1438,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
         if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
         return {toStatementSet351 := emptyStatements}
     let facts := {f with transferors := f.transferors.filter (fun t => remaining.parties.any (·.id == t.owner))}
-    return ← formationFilingCore remaining other facts denominator
+    return ← formationFilingCore remaining other facts denominator snapshotToAssessmentScale
   | .propertyBarters rows pending other =>
     let owners := rows.map (·.owner) ++ pending.map Prod.fst
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
@@ -1443,14 +1453,15 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
         if owners.contains p.id then (barterAndZeroIssue p).map Prod.snd else some p
       let remaining := {x with parties := parties}
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
-      return ← formationFilingCore remaining r facts denominator
+      return ← formationFilingCore remaining r facts denominator snapshotToAssessmentScale
   | .pendingJointNotePrice _ priceReview => throw priceReview
-  | _ => filingForIssuance x result f denominator
+  | _ => filingForIssuance x result f denominator snapshotToAssessmentScale
 termination_by sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
 
 def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFacts)
-    (denominator : Nat := 1) : Except FormationReview Filing351 := do
+    (denominator : Nat := 1) (snapshotToAssessmentScale : Nat := denominator) :
+    Except FormationReview Filing351 := do
   let pricedAward := x.founderTransfers.any fun t =>
     t.serviceFacts.any fun s => s.restrictedIssuerAward.any (fun a =>
       a.priceExchange.isSome || a.priceProperties.any (·.separateTaxableDisposition != some true))
@@ -1465,7 +1476,7 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
     awardProperty := none
     awardPriceProperty := none
     awardPriceClosings := none}
-  let base := formationFilingCore x result baseFacts denominator
+  let base := formationFilingCore x result baseFacts denominator snapshotToAssessmentScale
   awardFilingResult x base (awardFilings x f result)
     x.awardPropertySubscription.isSome f.awardPriceClosings.isSome
 

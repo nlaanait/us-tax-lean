@@ -718,7 +718,7 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
         | none => report
         | some facts =>
           let successor := successiveExchange issue carried x.auditSection351
-          let later := match formationFiling successor second facts exact.denominator with
+          let later := match formationFiling successor second facts exact.denominator 1 with
             | .ok r => filingJson {r with amountDenominator := exact.denominator}
             | .error issue => reviewJson issue
           some ((report.getD (Json.mkObj [])).setObjVal! "successorFiling" later)
