@@ -2258,8 +2258,15 @@ def returnWithMachineDebt (debt : Nat) :=
 
 def machineDebtBoundary : Bool :=
   match assessFormation (returnWithMachineDebt 40), assessFormation (returnWithMachineDebt 41) with
-  | .ok (.qualified [q]), .error issue =>
-    q.aggregateStockBasis == 70 && q.lots.map (·.corporateBasis) == [10,30] && issue.code == "foreignExchange"
+  | .ok (.qualified [q]), .ok (.qualifiedGainPending [pending] _) =>
+    q.aggregateStockBasis == 70 && q.lots.map (·.corporateBasis) == [10,30] &&
+      pending.gain.any (·.section357c == 0) && pending.aggregateStockBasis == some 69 &&
+      pending.settlementReview.code == "foreignExchange" &&
+      pending.returningIPLiability.any (fun d => d.patentLot == 6 &&
+        d.actualAggregateBasis == 110 && d.formerBasisAggregate == 40 &&
+        d.hypotheticalAggregateGain == 1 && d.actualPatentGainUpperBound == 0 &&
+        d.hypotheticalPatentGainUpperBound == 1 &&
+        d.domesticPatentBasisLowerBeforeLimits == 10 && d.domesticPatentBasisUpperBeforeLimits == 11)
   | _,_ => false
 #guard machineDebtBoundary
 

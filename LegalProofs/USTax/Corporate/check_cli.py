@@ -12438,24 +12438,45 @@ def check_international(executable: Path) -> None:
     assert Fraction(q["lots"][1]["corporateBasis"],d)==12+Fraction(1,3)
     # A separate machine carries the entire loan. Section 357(c) uses the
     # transferor's aggregate basis and the former-basis counterfactual.
-    def mortgaged_machine(former, foreign, debt, owned, reverse=False, **changes):
+    def mortgaged_machine(former, foreign, debt, owned, reverse=False, reporting=None,
+                          companion=None, equipment_tax=None, **changes):
         machine = (4, 30, 130)
         patent = (3, foreign, 100)
         rows = [lot(3,True,True,{"returningIntangible":dict(outbound=dict(prior,formerBasis=former),
                     facts=state)},actualSaleSubject=True),lot(4,True,True,actualSaleSubject=True)]
+        if equipment_tax is not None:
+            rows[1].update(equipment_tax)
         assets = [patent,machine]
         if reverse:
             assets.reverse()
             rows.reverse()
         p = party(6,assets,**dict(dict(debt=debt,stockValue=230-debt,
                                        debtAllocation=[[3,0],[4,debt]]),**changes))
-        return run([p],[person(6,False,rows)],holdings=[(6,owned),(19,100-owned)])
+        parties, owners = [p], [person(6,False,rows)]
+        if companion is not None:
+            peer, record = companion
+            parties.append(peer)
+            owners.append(record)
+        return run(parties,owners,holdings=[(6,owned),(19,100-owned)],reporting=reporting)
     for former,foreign,owned,reverse in product((10,80),(10,80),(79,80),(False,True)):
         limit = 30+min(former,foreign)
         for debt in (limit-1,limit,limit+1):
             out = mortgaged_machine(former,foreign,debt,owned,reverse)
             if owned==80 and debt>limit:
-                assert out["code"]=="foreignExchange"
+                assert out["status"] == "qualifiedGainPending", out
+                units = out["amountDenominator"]
+                [posting] = out["pendingPostings"]
+                assert posting["settlementReview"]["code"] == "foreignExchange", posting
+                actual = max(0, debt-30-foreign)
+                hypothetical = max(0, debt-30-former)
+                assert posting["exchangeGain"]["section357c"] == actual*units, posting
+                assert posting["aggregateStockBasis"] == (30+foreign+actual-debt)*units, posting
+                assert posting["returningIPLiability"] == dict(
+                    patentLot=3, assumedDebt=debt*units, actualAggregateBasis=(30+foreign)*units,
+                    formerBasisAggregate=(30+former)*units, hypotheticalAggregateGain=hypothetical*units,
+                    actualPatentGainUpperBound=actual*units, hypotheticalPatentGainUpperBound=hypothetical*units,
+                    domesticPatentBasisLowerBeforeLimits=min(former,foreign)*units,
+                    domesticPatentBasisUpperBeforeLimits=(min(former,foreign)+max(actual,hypothetical))*units), posting
                 continue
             qualified=owned==80
             assert out["status"]==("qualified" if qualified else "taxable"), out
@@ -12472,6 +12493,56 @@ def check_international(executable: Path) -> None:
             else:
                 assert lines[3]["corporateCostBasis"]==100*d and lines[4]["corporateCostBasis"]==130*d
                 assert lines[4]["taxableUSGain"]==100*d
+    # The former-basis counterfactual does not change actual recognition or
+    # the statement's original market values and adjusted bases.
+    filing = dict(acquirer=dict(name="US Recipient",ownReturn=11),
+                  transferors=[dict(owner=6,taxpayer=dict(name="Foreign Owner",ownReturn=6))],
+                  classes=[dict(stockClass=0,valuePerShare=189,venue="neither")],
+                  rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    report = mortgaged_machine(10,80,41,80,reporting=filing,
+        issuedClasses=[dict(stockClass=0,shares=1,value=189)])["reporting"]
+    assert report["actualReview"] is None, report
+    assert report["corporationStatement"]["property"]["other"] == dict(marketValue=230,adjustedBasis=110), report
+    for peer_basis in (40,80):
+        peer = (party(19,[(5,peer_basis,50)]),person(19,False,[lot(5,False,True)]))
+        combined = mortgaged_machine(10,80,41,80,companion=peer)
+        assert combined["status"] == "qualifiedGainPending", combined
+        [pending] = combined["pendingPostings"]
+        assert pending["aggregateStockBasis"] == 69*combined["amountDenominator"], combined
+        [importer] = combined["companion"]["postings"]
+        assert importer["owner"] == 19 and bases(importer) == {5:min(50,peer_basis)*combined["amountDenominator"]}, importer
+        [imported] = importer["internationalLots"]
+        assert imported["resetToMarket"] is (peer_basis > 50), imported
+
+    for highest, before in ((10,False),(30,True)):
+        profile = dict(subjectBefore=before, debtFinancedBefore=dict(
+            highestAcquisitionDebt=highest, firstDayBasis=30, lastDayBasis=30,
+            appliesToActualSale=False))
+        result = mortgaged_machine(10,80,41,80,equipment_tax=profile)
+        if before:
+            assert result["status"] == "qualifiedGainPending", result
+        else:
+            assert result["code"] == "foreignExchange", result
+
+    malformed = [
+        (dict(stockValue=188), "foreignExchange"),
+        (dict(issuedClasses=[dict(stockClass=0,shares=1,value=188)]), "issuedClassValue"),
+        (dict(issuedClasses=[dict(stockClass=0,shares=0,value=189)]), "issuedClassValue"),
+        (dict(issuedClasses=[dict(stockClass=0,shares=1,value=90),
+                            dict(stockClass=0,shares=1,value=99)]), "issuedClassValue"),
+        (dict(nonexcepted358hAmount=1), "inconsistent358hAmount"),
+        (dict(nonexcepted358hAmount=1,transferredBusinessException=True), "inconsistent358hAmount"),
+        (dict(debtAllocation=[[3,0],[4,40]]), "liabilityAllocation"),
+        (dict(debtAllocation=[[3,1],[3,40]]), "liabilityAllocation"),
+        (dict(deductibleDebt=1,stockValue=188), "foreignExchange"),
+    ]
+    for changes, code in malformed:
+        rejected = mortgaged_machine(10,80,41,80,**changes)
+        assert rejected["code"] == code, rejected
+    # An actual built-in loss can affect limitations independently of the
+    # two aggregate computations. It stays outside the partial calculation.
+    loss_attribution = mortgaged_machine(10,120,41,80)
+    assert loss_attribution["code"] == "foreignExchange", loss_attribution
     # The situs of an ordinary assumed loan does not change either aggregate
     # test. Keep it within each parcel's value and identify both allocations.
     for loan_on_patent in (0,10,40):

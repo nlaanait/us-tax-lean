@@ -1487,6 +1487,21 @@ structure DomesticExcessDetails where
   installment : List InstallmentPosting := []
   deriving Repr, BEq
 
+/-- Separate actual and former-basis computations on one inbound patent.
+The patent and basis bounds assume nonnegative parcel attributions summing
+to each corresponding transferor-level §357(c) amount. -/
+structure ReturningIPLiabilityAmounts where
+  patentLot : Nat
+  assumedDebt : Nat
+  actualAggregateBasis : Nat
+  formerBasisAggregate : Nat
+  hypotheticalAggregateGain : Nat
+  actualPatentGainUpperBound : Nat
+  hypotheticalPatentGainUpperBound : Nat
+  domesticPatentBasisLowerBeforeLimits : Nat
+  domesticPatentBasisUpperBeforeLimits : Nat
+  deriving Repr, BEq
+
 structure PendingQualifiedGain where
   owner : Nat
   /-- None when the established qualification does not fix the gain. -/
@@ -1502,6 +1517,7 @@ structure PendingQualifiedGain where
   /-- Lot ID, FMV and basis verified for ordinary-liability property with zero recognition and no net built-in loss. -/
   ordinaryLiabilityParcels : Option (List (Nat × Nat × Nat)) := none
   corporateBasisConstraints : Option LiabilityBasisConstraints := none
+  returningIPLiability : Option ReturningIPLiabilityAmounts := none
   deriving Repr, BEq
 
 structure PartialFounderPayment where
@@ -2690,7 +2706,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
       if t.avoidance && reviewPooledDebt && t.pooledZeroValuePrice.isSome then
         -- Under §357(b), allocating the deemed money can change each
         -- parcel's capped gain. The group and other owners are already fixed.
-        return .inr ⟨t.id,none,issue,none,none,[],[],none,none,none⟩
+        return .inr {owner := t.id, gain := none, settlementReview := issue}
       if !t.avoidance && t.cash + t.otherBoot + t.nonqualifiedPreferred == 0 then
         let known := ordinaryLiabilityKnownBases t cashByParcel
         return .inr {
@@ -2702,7 +2718,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
       -- from boot and liability relief is computed before either recapture result.
       let capped := {t with purchaseNote := t.purchaseNote.map fun n => {n with carryoverRecaptureLimit := some true}}
       let (_,_,gain) ← formationLots date capped none []
-      return .inr ⟨t.id,some gain,issue,none,none,[],[],none,none,none⟩
+      return .inr {owner := t.id, gain := some gain, settlementReview := issue}
     throw issue
   | .ok raw =>
     match finishSettlement date t none raw false false cashByParcel with
@@ -2710,7 +2726,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     | .error issue =>
       if issue.scaleFactor == 1 &&
           (["qualifiedInstallment","corporateBootBasis","businessException"].contains issue.code) then
-        return .inr ⟨t.id,some raw.2.2,issue,none,none,[],[],none,none,none⟩
+        return .inr {owner := t.id, gain := some raw.2.2, settlementReview := issue}
       throw issue
 
 private def taxableExpenses (date : Nat) (p : Transferor) :
@@ -3269,6 +3285,45 @@ private def validateInternational (x : Exchange) : Except FormationReview Unit :
       | .tangible | .inventory =>
         if !(match l.exposure with | .operating _ | .money | .preciousMetal .. => true | _ => false) then throw (review .invalid "outboundAssetClass" "§367(a)(2)" "reconcile the tangible asset classification with its recorded exposure")
       | _ => pure ()
+
+/-- Reg. §1.367(d)-1(f)(4)(ii)(A) substitutes the former basis only for
+the patent. Section 357(c) supplies both aggregate gains. Paragraph
+(f)(4)(iv)(A) needs the gains attributable to the patent in the two
+computations; documenting collateral does not supply those attributions. -/
+private def pendingReturningIPDebt (x : Exchange) (p : Transferor) : Option PendingQualifiedGain := do
+  let f ← x.international
+  guard (!f.foreignAcquirer && p.lots.length > 1 && p.debt > 0 && !p.avoidance && !p.reduceStock &&
+    p.cash+p.otherBoot+p.nonqualifiedPreferred+p.deductibleDebt+p.services+
+      p.nonsecurityClaim+p.accruedInterest == 0 &&
+    p.expenseSchedule.isNone && p.purchaseNote.isNone && p.issuerDebtFacts.isNone &&
+    p.issuerPurchaseRights.isNone && p.distributedAssets.all List.isEmpty &&
+    p.lots.all (fun l => l.basis ≤ l.value))
+  let o ← f.owners.find? (·.owner == p.id)
+  -- Removing a pending owner must not change the importation comparison
+  -- for anyone else. Section 514 supplies the importation fraction
+  -- when a property is only partially taxable before the transfer.
+  guard (!o.usPerson && o.lots.all (fun r => r.subjectBefore && r.subjectAfter &&
+    r.actualSaleSubject == some true && r.importWeight.1 == 0))
+  let [r] := o.lots.filter (fun r => r.rule != .noOutboundTransfer) | none
+  let .returningIntangible prior facts := r.rule | none
+  guard (facts.route prior.originalUSOwner == .qualifiedDomestic)
+  let patent ← p.lots.find? (·.id == r.lot)
+  let actualBasis := (p.lots.map (·.basis)).sum
+  let hypotheticalBasis := actualBasis-patent.basis+prior.formerBasis
+  let actualGain := p.debt-actualBasis
+  let hypotheticalGain := p.debt-hypotheticalBasis
+  guard (actualGain > 0 || hypotheticalGain > 0)
+  let lower := min patent.basis prior.formerBasis
+  return {
+    owner := p.id
+    gain := some ⟨0,false,0,actualGain,actualGain⟩
+    settlementReview := {foreignInteraction with message :=
+      "attribute the actual and former-basis section 357(c) gains to the patent separately under Reg. §1.367(d)-1(f)(4)(ii)(A),(iv)(A). The patent gain and basis bounds assume nonnegative allocations that conserve each aggregate gain"}
+    aggregateStockBasis := some (actualBasis+actualGain-p.debt)
+    ordinaryLiabilityParcels := if actualGain == 0 then
+      some (p.lots.map fun l => (l.id,l.value,l.basis)) else none
+    returningIPLiability := some ⟨patent.id,p.debt,actualBasis,hypotheticalBasis,hypotheticalGain,
+      actualGain,hypotheticalGain,lower,lower+max actualGain hypotheticalGain⟩}
 
 private def settleQualifying (x : Exchange) (qualifying : List Transferor) : Except FormationReview (List Settlement) := do
   let some f := x.international | return ← qualifying.mapM (settle x.date)
@@ -4153,8 +4208,13 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
       settleDomesticQualifyingGains x.date ordinaryPooled cashAllocations
         (fun p => audit (propertyRoute .qualified p) p) qualifying
     else do
-      let rows ← settleQualifying x qualifying
-      pure (List.zipWith (fun p q => {q with section351Trace := audit (propertyRoute .qualified p) p}) qualifying rows,[])
+      let pending ← (if uncertain.isEmpty then qualifying else []).filterMapM fun p => do
+        let some row := pendingReturningIPDebt x p | return none
+        let _ ← validateFormationAmounts p
+        return some {row with section351Trace := audit (propertyRoute .qualified p) p}
+      let remaining := qualifying.filter fun p => !pending.any (·.owner == p.id)
+      let rows ← settleQualifying x remaining
+      pure (List.zipWith (fun p q => {q with section351Trace := audit (propertyRoute .qualified p) p}) remaining rows,pending)
   let settled ← full.mapM fun q => do
     let blocks := (qualifiedBlocks.lookup q.owner).getD []
     let value := (blocks.map (·.value)).sum

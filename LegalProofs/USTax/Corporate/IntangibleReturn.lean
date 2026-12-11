@@ -233,6 +233,20 @@ private def IPDisclosureRecords.statement (r : IPDisclosureRecords) (expected : 
 def domesticIPBasis (former foreignBasis usGain foreignGain : Nat) :=
   min former foreignBasis + max usGain foreignGain
 
+/-- Holding the two aggregate computations fixed bounds the patent basis
+before any separate limitation. These premises follow if each patent's
+attribution is a member of a nonnegative allocation of its aggregate gain. -/
+theorem domesticIPBasis_bounds (former foreignBasis usGain foreignGain usTotal foreignTotal : Nat)
+    (usBound : usGain ≤ usTotal) (foreignBound : foreignGain ≤ foreignTotal) :
+    min former foreignBasis ≤ domesticIPBasis former foreignBasis usGain foreignGain ∧
+      domesticIPBasis former foreignBasis usGain foreignGain ≤
+        min former foreignBasis + max usTotal foreignTotal := by
+  have upper : max usGain foreignGain ≤ max usTotal foreignTotal :=
+    Nat.max_le.mpr ⟨Nat.le_trans usBound (Nat.le_max_left ..),
+      Nat.le_trans foreignBound (Nat.le_max_right ..)⟩
+  unfold domesticIPBasis
+  omega
+
 /-- One returned patent, ordinary assumed debt and otherwise solely stock.
 Before other basis limits the special basis equals the larger of the debt and
 the lower of the two historical bases. This includes both §357(c) boundaries. -/

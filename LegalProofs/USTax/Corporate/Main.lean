@@ -142,6 +142,7 @@ instance : ToJson TaxableAssetLossReview where
   toJson l := Json.mkObj [("lot",toJson l.lot),("realized",toJson l.realized),
     ("corporateBasis",toJson l.corporateBasis),("review",reviewJson l.lossReview)]
 
+deriving instance ToJson for ReturningIPLiabilityAmounts
 deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtReplacementSecurityPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, FounderGiftBasisTrace, FounderGiftDraw, FounderGiftPool, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
 
 deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, InKindObligationPosting, InKindDistributionPosting, ConduitDistributionPosting, ConduitDirectPosting, RedemptionOutcome
@@ -413,6 +414,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     let rows := pending.map fun p =>
       let posting := Json.mkObj [("owner",toJson p.owner),("exchangeGain",toJson p.gain),
         ("settlementReview",reviewJson p.settlementReview)]
+      let posting := p.returningIPLiability.elim posting
+        (fun r => posting.setObjVal! "returningIPLiability" (toJson r))
       let posting := p.aggregateStockBasis.elim posting
         (fun b => posting.setObjVal! "aggregateStockBasis" (toJson b))
       let posting := if p.corporateBasisRanges.isEmpty then posting else
