@@ -6393,6 +6393,23 @@ def check_related_and_liabilities(executable: Path) -> None:
         assert p["sellerBasisAddedToAcquirerStock"] == max(0,50+gain-(80 if untaxed>50 else 0))
         assert (special["acquirerPoolExcluded"],p["acquiringDividend"],p["issuingDividend"]) == (
             untaxed>50,0 if untaxed>50 else 100,20 if untaxed>50 else 0)
+    # The foreign §304 references are required even when the price is
+    # unseparated or the Notice 2012-15 findings have not been supplied.
+    for notice in (None, inter["notice304"]):
+        international = dict(inter,notice304=notice)
+        for related, owners, code in (
+            (dict(acquisition,owner=77),inter["owners"],"relatedSeller"),
+            (dict(acquisition,lot=77),inter["owners"],"relatedStockLot"),
+            (acquisition,[dict(inter["owners"][0],owner=77)],"internationalOwners"),
+            (acquisition,[dict(inter["owners"][0],lots=[])],"internationalProperty"),
+        ):
+            rejected = run(us,foreignParty=True,international=dict(international,owners=owners),
+                           relatedAcquisition=related)
+            assert (rejected["kind"],rejected["code"]) == ("invalid",code), rejected
+    unmatched = run(us,foreignParty=True,international=dict(inter,notice304=None,
+                    owners=[dict(inter["owners"][0],owner=77)]))
+    assert (unmatched["kind"],unmatched["code"]) == ("invalid","internationalOwners"), unmatched
+
     def check_separately_priced_foreign_issue():
         # A complete cash price for stock leaves the equipment entirely in
         # the separately documented actual stock issue of the same transferee.

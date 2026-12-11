@@ -3159,17 +3159,12 @@ private def validateInternational (x : Exchange) : Except FormationReview Unit :
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty then throw foreignInteraction
   match x.relatedAcquisition, f.notice304 with
   | some a,notice =>
-    let separatelyPriced := f.foreignAcquirer && a.separateCashPrice.isSome
-    if !separatelyPriced && (notice.isNone || x.parties.length != 1 || f.owners.length != 1) then
-      throw foreignInteraction
-    let some p := x.parties.find? (·.id == a.owner)
-      | throw (if separatelyPriced then missingRelatedSeller else foreignInteraction)
-    let some l := p.lots.find? (·.id == a.lot)
-      | throw (if separatelyPriced then missingRelatedLot else foreignInteraction)
-    let some o := f.owners.find? (·.owner == a.owner)
-      | throw (if separatelyPriced then invalidInternationalOwners else foreignInteraction)
-    let some row := o.lots.find? (·.lot == a.lot)
-      | throw (if separatelyPriced then invalidInternationalProperty else foreignInteraction)
+    -- A notice or choice of consideration cannot cure a missing party or
+    -- parcel. Reconcile these references before applying any §367 analysis.
+    let some p := x.parties.find? (·.id == a.owner) | throw missingRelatedSeller
+    let some l := p.lots.find? (·.id == a.lot) | throw missingRelatedLot
+    let some o := f.owners.find? (·.owner == a.owner) | throw invalidInternationalOwners
+    let some row := o.lots.find? (·.lot == a.lot) | throw invalidInternationalProperty
     let split := separateForeign304OperatingIssue x a
     if !split && (notice.isNone || x.parties.length != 1 || f.owners.length != 1) then
       throw foreignInteraction
@@ -3194,10 +3189,15 @@ private def validateInternational (x : Exchange) : Except FormationReview Unit :
   if recipients.eraseDups.length > 1 then
     throw (review .invalid "ipReturnAcquirer" "§351(a)" "identify a single domestic transferee corporation for all returning assets")
   let ids := f.owners.map (·.owner)
-  if !ids.Nodup || ids.length != x.parties.length || !x.parties.all (fun p => ids.contains p.id) then
-    throw invalidInternationalOwners
-  for o in f.owners do
-    let some p := x.parties.find? (·.id == o.owner) | throw foreignInteraction
+  let ⟨ownersCovered⟩ ← (if valid : ids.Nodup ∧ ids.length = x.parties.length ∧
+      (x.parties.all (fun p => ids.contains p.id)) = true ∧
+      (f.owners.all (fun o => x.parties.any (·.id == o.owner))) = true then
+      pure ⟨valid.2.2.2⟩
+    else throw invalidInternationalOwners
+    : Except FormationReview (PLift (f.owners.all (fun o => x.parties.any (·.id == o.owner)) = true)))
+  for h : o in f.owners do
+    let p := (x.parties.find? (·.id == o.owner)).get (by
+      simpa only [List.isSome_find?] using List.all_eq_true.mp ownersCovered o h)
     let lots := o.lots.map (·.lot)
     let ⟨coverage⟩ ← (if valid : lots.Nodup ∧ lots.length = p.lots.length ∧
         (p.lots.all (fun l => lots.contains l.id)) = true ∧
