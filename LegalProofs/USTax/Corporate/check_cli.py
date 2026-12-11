@@ -11883,6 +11883,22 @@ def check_purchase_notes(executable: Path) -> None:
         dict(year=2025,principal=11*u,interestIncome=5*u,remainingPrincipal=29*u),
         dict(year=2027,principal=29*u,interestIncome=2*u,remainingPrincipal=0),
     ])], pending
+    # Ratable closing cash across $50/$100 property requires thirds. The
+    # independent receipt amounts use the same scaled monetary unit exactly.
+    lot = base["lots"][0]
+    financed = lot_terms(40,0,receipts=receipts)
+    second = dict(lot_terms(0,0),lot=1)
+    priced_note = dict(due=20300630,useProposed351=False,lots=[financed,second])
+    scaled = run(150,60,financed,stock=90,owned=80,
+                 lots=[dict(lot,value=50,basis=20),dict(lot,id=1,value=100,basis=40)],
+                 purchaseNote=priced_note)
+    u = scaled["amountDenominator"]
+    assert u == 3, scaled
+    scaled_row, = scaled["pendingPostings"]
+    assert scaled_row["noteCollections"] == [dict(lot=0,principalAtIssue=40*u,years=[
+        dict(year=2025,principal=11*u,interestIncome=5*u,remainingPrincipal=29*u),
+        dict(year=2027,principal=29*u,interestIncome=2*u,remainingPrincipal=0),
+    ])], scaled
     invalid_note = dict(pending_note,receipts=[receipt(2027,41)])
     invalid = run(100,20,invalid_note,stock=35,owned=80)
     assert invalid["code"] == "purchaseNoteAmounts" and "noteCollections" not in invalid, invalid
