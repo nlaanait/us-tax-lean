@@ -1655,7 +1655,13 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
       return ← formationFilingCore remaining r facts denominator snapshotToAssessmentScale
   | .pendingJointNoteCompanionCost _ _ _ _ _ costReview => throw costReview
-  | .pendingPurchaseDateControl _ _ _ _ _ _ _ _ _ controlReview => throw controlReview
+  | .pendingPurchaseDateControl _ _ _ _ _ _ exchangeTreatment _ _ controlReview =>
+    if exchangeTreatment != some true then throw controlReview
+    -- This result identifies a standalone cash purchase. An ordinary
+    -- sale issues no stock, and a §302 exchange does not trigger the
+    -- deemed contribution in §304(a)(1) reserved for §301 distributions.
+    if f.deemed304.isSome || f.saleClosings304.isSome || f.simultaneous304Issue.isSome then throw unexpectedIssue
+    return {toStatementSet351 := emptyStatements}
   | .pendingJointNotePrice _ priceReview => throw priceReview
   | _ => filingForIssuance x result f denominator snapshotToAssessmentScale
 termination_by sizeOf result

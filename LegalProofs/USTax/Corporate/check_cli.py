@@ -7262,6 +7262,22 @@ def check_related_and_liabilities(executable: Path) -> None:
         sale_entry = run(sale,relatedAcquisition=exact_sale)
         assert sale_entry["exchangeTreatment"] is True and sale_entry["sellerRealizedGain"] == 40000, sale_entry
         assert "posting" not in sale_entry, sale_entry
+        plain_reporting = dict(rep,deemed304=None)
+        for stake in (49,50):
+            exact_exchange = dict(exact_sale,sellersInIssuer=control(stake,stake),
+                                  sellersInAcquirer=control(stake,stake))
+            disputed_filing = run(sale,relatedAcquisition=exact_exchange,reporting=plain_reporting)["reporting"]
+            assert disputed_filing["transferorStatements"] == [] and disputed_filing["corporationStatement"] is None
+            assert disputed_filing["permanentRecords"] == [] and disputed_filing["amountDenominator"] == 1
+            assert all(disputed_filing.get(key) is None for key in ("actualReview","deemedReview","deemedContribution"))
+            for stake_at_purchase in (0,100):
+                trace_agreed = dict(dated,control=control(stake_at_purchase,stake_at_purchase),
+                                    principalAvoidancePurpose=False)
+                settled = dict(exact_exchange,issuerInAcquirer=trace_agreed["control"],**{field:trace_agreed})
+                assert run(sale,relatedAcquisition=settled,reporting=plain_reporting)["reporting"] == disputed_filing
+            for request in (rep,dict(plain_reporting,saleClosings304=[dict(sellers=[0])])):
+                refused = run(sale,relatedAcquisition=exact_exchange,reporting=request)["reporting"]
+                assert (refused["kind"],refused["code"]) == ("invalid","unexpectedDeemedReport"), refused
         independent = dict(exact_sale,sellersInIssuer=control(49,49),sellersInAcquirer=control(49,49))
         for ground in (True,False,None):
             redemption = dict(facts["redemption"],otherExchangeGround=ground)
