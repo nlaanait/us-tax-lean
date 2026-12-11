@@ -739,7 +739,7 @@ open Legal.USTax.Corporate
   | _ => false
 """)
 
-    yield ("Formation", "(p.purchaseNote.isSome && !domesticNote)", "p.purchaseNote.isSome",
+    yield ("Formation", "(p.purchaseNote.isSome && !(domesticNote || inboundNote))", "p.purchaseNote.isSome",
           """import LegalProofs.USTax.Corporate.FormationTests
 open Legal.USTax.Corporate
 #guard match assessFormation FormationTests.domesticAndInboundNote with

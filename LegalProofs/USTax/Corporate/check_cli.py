@@ -13239,12 +13239,12 @@ def check_international(executable: Path) -> None:
     def person(i, us, lots, ex=False):
         return dict(owner=i,usPerson=us,lots=lots,outsideLossException=ex)
 
-    def run(parties, records, foreign=False, holdings=None, **extra):
+    def run(parties, records, foreign=False, holdings=None, mode=(), **extra):
         table = holdings or [(p["id"],50) for p in parties]
         terms = dict(foreignAcquirer=foreign,owners=records,additionalRegime=False)
         x = dict(dict(template,parties=parties,foreignParty=True,international=terms,
                  holdings=[dict(owner=i,stockClass=0,shares=n,votesPerShare=1) for i,n in table]),**extra)
-        return cli_json([executable],input=json.dumps(x),text=True)
+        return cli_json([executable, *mode],input=json.dumps(x),text=True)
 
     def bases(q):
         return {l["lot"]:l["corporateBasis"] for l in q["lots"]}
@@ -13315,8 +13315,61 @@ def check_international(executable: Path) -> None:
         d,f = run(parties,owners,holdings=[(0,80),(1,25)])["postings"]
         assert (bases(d)[0],d["aggregateStockBasis"]) == ((110,80) if election else (100,90))
         assert (bases(f)[1],f["aggregateStockBasis"]) == (25,35)
-        owners[0] = person(0,False,[lot(0,False,True)])
-        assert run(parties,owners,holdings=[(0,80),(1,25)])["code"] == "foreignExchange"
+
+    # The same note can pay for one loss parcel imported by a foreign person.
+    # Both foreign owners' importable parcels enter the same §362(e)(1) test
+    # before §362(e)(2) compares the assets and bases of each owner separately.
+    inbound_filing = dict(acquirer=dict(name="Domestic transferee",ownReturn=3),transferors=[
+        dict(owner=i,taxpayer=dict(name=f"Foreign transferor {i}",ownReturn=None,cfcShareholderReturns=[10+i]))
+        for i in (0,1)],classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],
+        completeAttachmentsOn=[],grandfatheredAgreement=False)
+    owners = [person(0,False,[lot(0,False,True)]),person(1,False,[lot(1,False,True)])]
+    for companion_basis, election, reverse, mode, method in product((35,14),(False,True),(False,True),
+            ((),("--v1",)),("electedOut","eligible","mandatoryCurrent")):
+        collections = [dict(date=20270630,principal=20,interestIncome=1)]
+        financed = party(0,[(0,110,100)],stockValue=80,otherBoot=20,reduceStock=election,
+            purchaseNote=dict(due=20270630,useProposed351=False,lots=[dict(terms,method=method,receipts=collections)]))
+        contributors = [financed,party(1,[(1,companion_basis,25)])]
+        result = run(contributors[::-1] if reverse else contributors,owners[::-1] if reverse else owners,
+            holdings=[(0,80),(1,25)],reporting=inbound_filing,mode=mode)
+        assert result["status"] == "qualified",result
+        by_owner = {q["owner"]:q for q in result["postings"]}
+        first, second = by_owner[0], by_owner[1]
+        assert first["lots"][0]["recognized"] == 0 and first["bootPropertyBasis"] == 20,result
+        [note] = first["installment"]
+        assert note["closingGain"] == 0 and note["issueNoteBasis"] == 20,result
+        [received] = [y for y in note["years"] if y["year"] == 2027]
+        assert (received["payments"],received["interestIncome"],received["gain"],
+                received["remainingNoteBasis"]) == (20,1,0,0),result
+        imports = companion_basis == 35
+        assert first["internationalLots"][0]["resetToMarket"] is imports,result
+        assert second["internationalLots"][0]["resetToMarket"] is imports,result
+        assert (bases(first)[0],first["aggregateStockBasis"]) == (
+            (110,80) if election and not imports else (100,90)),result
+        assert (bases(second)[1],second["aggregateStockBasis"]) == (
+            (25,35) if imports else (14,14)),result
+        filing = result["reporting"]
+        assert filing["actualReview"] is None,filing
+        forms = {f["subject"]["name"]: f for f in filing["transferorStatements"]}
+        assert forms["Foreign transferor 0"]["attachToReturns"] == [10],filing
+        assert forms["Foreign transferor 1"]["attachToReturns"] == [11],filing
+        owner_categories = forms["Foreign transferor 0"]["property"]
+        corporate = filing["corporationStatement"]["property"]
+        assert corporate["recognized"] == dict(marketValue=0,adjustedBasis=0),filing
+        assert "recognitionAlternatives" not in corporate,filing
+        if imports:
+            assert corporate["importation"] == dict(marketValue=125,adjustedBasis=145),filing
+            assert owner_categories["importation"] == dict(marketValue=100,adjustedBasis=110),filing
+        else:
+            assert corporate["lossDuplication"] == dict(marketValue=100,adjustedBasis=110),filing
+            assert corporate["other"] == dict(marketValue=25,adjustedBasis=14),filing
+
+    incomplete = run(contributors,[person(0,False,[lot(99,False,True)]),owners[1]],holdings=[(0,80),(1,25)])
+    assert incomplete["code"] == "internationalProperty",incomplete
+    appreciated = dict(financed,lots=[dict(financed["lots"][0],basis=40)],
+        purchaseNote=dict(financed["purchaseNote"],lots=[dict(terms,method="eligible")]))
+    unresolved = run([appreciated,contributors[1]],owners,holdings=[(0,80),(1,25)])
+    assert unresolved["code"] == "foreignExchange",unresolved
     # Reg. §1.362-3(f), Example 6(iii) and (iv). Here the caller identifies the
     # two tentative portions of the same physical asset under paragraph (d)(4).
     for election, reverse in product((False,True),(False,True)):

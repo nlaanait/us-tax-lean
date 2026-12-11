@@ -3511,7 +3511,25 @@ private def settleQualifying (x : Exchange) (qualifying : List Transferor) : Exc
     -- uses this owner's own lots under the ordinary settlement rules.
     let domesticNote := !f.foreignAcquirer && o.usPerson &&
       o.lots.all (fun a => a.rule == .noOutboundTransfer && a.subjectBefore && a.subjectAfter)
-    if (p.purchaseNote.isSome && !domesticNote) || (p.lots.length > 1 && p.debt > (p.lots.map (·.basis)).sum &&
+    -- A foreign transferor's one operating parcel can receive an at-par
+    -- purchaser note. With no appreciated property or liabilities, §351(b)
+    -- produces no gain to source or defer. Reg. §1.362-3(c)(3) still includes
+    -- the provisional inside basis in the transaction-wide importation test.
+    let inboundNote := !f.foreignAcquirer && !o.usPerson &&
+      (match p.lots,o.lots,p.purchaseNote with
+      | [l],[profile],some n => match l.exposure,n.lots with
+        | .operating _,[financing] =>
+          profile.lot == l.id && financing.lot == l.id &&
+          profile.rule == .noOutboundTransfer && !profile.subjectBefore && profile.subjectAfter &&
+          profile.debtFinancedBefore.isNone && l.value ≤ l.basis &&
+          p.cash+p.debt+p.deductibleDebt+p.nonqualifiedPreferred == 0 && !p.avoidance &&
+          p.distributedAssets.isNone && p.expenseSchedule.isNone && p.issuerDebtFacts.isNone &&
+          financing.principal > 0 && p.otherBoot == financing.principal &&
+          financing.qualifyingDebt+financing.otherDebt+financing.sellingCosts+financing.recapture == 0
+        | _,_ => false
+      | _,_,_ => false)
+    if (p.purchaseNote.isSome && !(domesticNote || inboundNote)) ||
+        (p.lots.length > 1 && p.debt > (p.lots.map (·.basis)).sum &&
         o.lots.any (·.rule.currentGain)) then throw foreignInteraction
     let raw ← formationLots x.date p none o.lots
     let imported := (raw.2.1.filter (·.importationProperty)).map fun r =>
