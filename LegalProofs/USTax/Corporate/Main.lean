@@ -402,6 +402,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
         let details := details.setObjVal! "bootPropertyBasis" (toJson d.bootPropertyBasis)
         let details := details.setObjVal! "corporateBootGain" (toJson d.corporateBootGain)
         let details := details.setObjVal! "distributedAssetPostings" (toJson d.distributedAssetPostings)
+        let details := if d.installment.isEmpty then details else
+          details.setObjVal! "installment" (toJson d.installment)
         d.corporateBootGainReview.elim details (fun r =>
           details.setObjVal! "corporateBootGainReview" (reviewJson r))
       withSection351Trace posting p.section351Trace

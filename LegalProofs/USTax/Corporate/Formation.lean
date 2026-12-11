@@ -1446,6 +1446,7 @@ structure DomesticExcessDetails where
   corporateBootGain : Option Nat
   corporateBootGainReview : Option FormationReview
   distributedAssetPostings : List DistributedAssetPosting
+  installment : List InstallmentPosting := []
   deriving Repr, BEq
 
 structure PendingQualifiedGain where
@@ -2512,9 +2513,12 @@ private def domesticCurrencyExcess (t : Transferor) (cashByParcel : List (Nat ×
     Option (List Lot) :=
   let currency := t.lots.filter (·.exposure == .money)
   let assets := t.lots.filter (·.exposure != .money)
+  let unsupportedNote := t.purchaseNote.any fun n =>
+    assets.length != 1 || n.lots.any (fun l => l.recapture + l.sellingCosts != 0 ||
+      (l.principal > 0 && l.method != .electedOut))
   if currency.isEmpty || assets.isEmpty || !currency.all (fun l => l.value == l.basis) ||
       t.debt ≤ (t.lots.map (·.basis)).sum || t.avoidance || t.stockValue == 0 ||
-      t.deductibleDebt != 0 || t.purchaseNote.isSome || t.expenseSchedule.isSome ||
+      t.deductibleDebt != 0 || unsupportedNote || t.expenseSchedule.isSome ||
       t.issuerDebtFacts.isSome || t.issuerPurchaseRights.isSome || t.investmentContract.isSome ||
       t.pooledZeroValuePrice.isSome || !(t.earnouts.getD []).isEmpty || !cashByParcel.isEmpty then none
   else some assets
@@ -2542,12 +2546,21 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     let (issuerGain, issuerReview) := match qualifiedCorporateBoot t issued with
       | .ok n => (some n,none)
       | .error r => (none,some r)
+    let installments ← (t.lots.zip lots).filterMapM fun (l,r) => do
+      let financing := t.purchaseNote.bind (·.lots.find? (fun f => f.lot == l.id && f.principal > 0))
+      let some note := financing | return none
+      -- On the elected-out route the sole noncash parcel carries the
+      -- excess. The at-par note itself is received at full basis.
+      let current := r.section351b + (if l.exposure == .money then 0 else gain.section357c)
+      let boot ← allocatedBoot t l value none
+      let label := if note.barred453g then "qualifiedRelatedDepreciable453g" else "qualifiedElectedOut"
+      return some (← installmentTimeline note date boot 0 0 (boot-note.principal) current label)
     let currencyBasisReview := review .gap "domesticExcessLiabilityBasis" "§357(c), §362(a),(d)"
       "establish the parcel allocation of liability gain for corporate basis independently of shareholder character"
     return .inr {
       owner := t.id, gain := some gain, settlementReview := currencyBasisReview,
       aggregateStockBasis := some aggregate, corporateBasisRanges := ranges, section357cByLot := attributed,
-      domesticExcess := some ⟨lots,stock,t.otherBoot+t.nonqualifiedPreferred,issuerGain,issuerReview,issued⟩ }
+      domesticExcess := some ⟨lots,stock,t.otherBoot+t.nonqualifiedPreferred,issuerGain,issuerReview,issued,installments⟩ }
   if reviewPooledDebt && t.pooledZeroValuePrice.isSome && t.debt > 0 && !t.avoidance then
     let issue := if t.debt > (t.lots.map (·.basis)).sum then
         some (review .gap "pooledZeroValueExcessAllocation" "§357(c), §§358,362"

@@ -236,6 +236,48 @@ def check_exchange_gain(executable: Path) -> None:
         marketValue=160, adjustedBasis=20), boot_filing
     assert boot_filing["amountDenominator"] == 1, boot_filing
 
+    # Electing out keeps the note boot current. The machine also carries
+    # the entire excess liability gain, while the face-value currency has none.
+    elected = note([(0, 0), (1, 20)], debt=80, proposal=False)
+    elected["lots"][1].update(method="electedOut", receipts=[
+        dict(date=20251220, principal=5, interestIncome=0),
+        dict(date=20270630, principal=15, interestIncome=2),
+    ])
+    elected_tx = dict(currency_exchange, stockValue=100, otherBoot=20, purchaseNote=elected,
+                      debtAllocation=[[0, 0], [1, 80]])
+    plain = run(elected_tx, companion)
+    submitted = run(elected_tx, companion, reporting=currency_records)
+    elected_filing = submitted.pop("reporting")
+    assert submitted == plain and plain["status"] == "qualifiedGainPending", plain
+    assert gain(plain) == (20, False, 40, 60), plain
+    elected_row, = plain["pendingPostings"]
+    assert elected_row["section357cByLot"] == [[0, 0], [1, 40]], elected_row
+    assert {r["lot"]: r["section351b"] for r in elected_row["knownLots"]} == {0: 0, 1: 20}, elected_row
+    assert elected_row["settlementReview"]["code"] == "domesticExcessLiabilityBasis", elected_row
+    assert elected_row["aggregateStockBasis"] == 0 and elected_row["bootPropertyBasis"] == 20, elected_row
+    assert elected_row["corporateBootGain"] == 0, elected_row
+    assert elected_row["corporateBasisRanges"] == [
+        dict(lot=0, lower=40, upper=40), dict(lot=1, lower=20, upper=60)], elected_row
+    schedule, = elected_row["installment"]
+    assert schedule["method"] == "qualifiedElectedOut" and schedule["lot"] == 1, schedule
+    assert (schedule["closingGain"], schedule["issueNoteBasis"], schedule["closingNoteBasis"]) == (60, 20, 20), schedule
+    assert [(r["year"], r["payments"], r["gain"], r["remainingNoteBasis"], r["interestIncome"])
+            for r in schedule["years"]] == [(2025, 5, 60, 15, 0), (2027, 15, 0, 0, 2)], schedule
+    assert elected_filing["actualReview"] is None, elected_filing
+    machine = next(r for r in elected_filing["transferorStatements"] if r["subject"]["taxId"] == "M")
+    assert machine["property"]["other"] == dict(marketValue=40, adjustedBasis=40), machine
+    assert machine["property"]["recognized"] == dict(marketValue=160, adjustedBasis=0), machine
+    assert elected_filing["corporationStatement"]["property"]["recognized"] == machine["property"]["recognized"]
+
+    # The zero-principal currency row still needs a valid asset match, and
+    # changing it to positive principal cannot overstate the traced boot.
+    untraced = dict(elected, lots=elected["lots"][1:])
+    bad_untraced = run(dict(elected_tx, purchaseNote=untraced), companion)
+    assert bad_untraced["code"] == "purchaseNoteTerms", bad_untraced
+    overstated = dict(elected, lots=[dict(elected["lots"][0], principal=1), elected["lots"][1]])
+    bad_principal = run(dict(elected_tx, purchaseNote=overstated), companion)
+    assert bad_principal["code"] == "purchaseNoteTerms", bad_principal
+
     # The transferor's gain does not use the issuer's adjusted basis in
     # the boot property. Its own taxable disposition remains under review.
     for boot_value in (10,20,30):
