@@ -3091,7 +3091,10 @@ def check_sole_owner(executable: Path) -> None:
     outsiders = [dict(owner=i,shares=n,stockClass=0,votesPerShare=1) for i,n in ((0,2),(1,1))]
     assert run(party,holdings=outsiders)["code"]=="soleOwnerHoldings"
     assert run(dict(p,lots=[asset],cash=82))["code"]=="soleOwnerHoldings"
-    assert run(dict(p,lots=[asset],debt=82))["code"]=="soleOwnerRegime"
+    zero_equity = run(dict(p,lots=[asset],debt=82))
+    assert zero_equity["code"] == "soleOwnerRegime" and "without an equity increment" in zero_equity["reason"], zero_equity
+    pre_insolvent = run(party,dict(profile,solventBefore=False))
+    assert pre_insolvent["code"] == "soleOwnerRegime" and "post-contribution solvency" in pre_insolvent["reason"], pre_insolvent
     print("Sole-owner cash, appreciated and loss property, existing common blocks, liability gain and exact holding-period increments passed")
 
 

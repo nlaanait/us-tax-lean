@@ -4383,7 +4383,9 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
   let ownership := review .invalid "soleOwnerHoldings" "§351(a), Lessinger"
     "identify the sole owner, the common class and any scheduled fixed preferred class, and reconcile a transfer without a new issue or separate purchase price"
   let regime := review .gap "soleOwnerRegime" "§351(a), §§357, 358, 362, 1223"
-    "determine additional regimes, allocation among classes or obligations, and the continuing equity of an insolvent corporation"
+    (if !f.solventBefore then
+      "establish post-contribution solvency, creditor claims and the continuing rights and value of the old shares"
+    else "determine additional regimes or allocation among classes or obligations")
   let h ← match x.soleOwnerFixedSenior with
     | none => do
       if x.holdings.length > 1 && x.holdings.all (·.owner == f.owner) &&
@@ -4419,7 +4421,16 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
       !x.cashUnderwritings.isEmpty || p.nominalForQualification || !tracedDeductible then throw regime
   let value := (p.lots.map (·.value)).sum
   let obligations := p.debt+p.deductibleDebt
-  if value ≤ obligations then throw regime
+  -- A solvent sole owner's old equity can survive unchanged when proved
+  -- debt equals contributed value. Lessinger excuses a meaningless issue,
+  -- but whether this fully encumbered contribution is an exchange for the
+  -- continuing stock and how its basis follows is a separate question.
+  -- The §351 net-value proposal was withdrawn. CCA 201552026 considers a
+  -- deemed QSub formation and supplies no general operative net-value rule.
+  if value ≤ obligations then throw {regime with message :=
+    if value == obligations && value > 0 && x.holdings.length == 1 then
+      "determine whether Lessinger treats a debt-equal contribution as an exchange for the solvent sole owner's continuing shares and how sections 357, 358 and 362 apply without an equity increment"
+    else "determine the exchange and basis treatment for contributions with no positive equity or unresolved class rights"}
   let equity := value-obligations
   if let some amounts := f.equityByLot then
     let ids := amounts.map Prod.fst
