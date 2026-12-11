@@ -2539,6 +2539,11 @@ private def domesticCurrencyExcess (t : Transferor) (cashByParcel : List (Nat ×
       t.pooledZeroValuePrice.isSome || !(t.earnouts.getD []).isEmpty || !cashByParcel.isEmpty then none
   else some assets
 
+-- Reg. §1.357-2(b), Raich and Rosen address transferor character.
+-- Section 362(a) and Reg. §1.362-1(a) govern the corporation's increment.
+-- Section 362(d)(1) caps a parcel's increase without saying whether an
+-- unusable increment is lost or must be attributed to another parcel.
+-- The debt ledger identifies the liability; it does not supply that tax rule.
 private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt := false)
     (cashByParcel : List (Nat × Nat) := []) :
     Except FormationReview (Settlement ⊕ PendingQualifiedGain) := do
@@ -2572,7 +2577,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
       let label := if note.barred453g then "qualifiedRelatedDepreciable453g" else "qualifiedElectedOut"
       return some (← installmentTimeline note date boot 0 0 (boot-note.principal) current label)
     let currencyBasisReview := review .gap "domesticExcessLiabilityBasis" "§357(c), §362(a),(d)"
-      "establish the parcel allocation of liability gain for corporate basis independently of shareholder character"
+      "determine the corporate allocation of recognized liability gain and the effect of each §362(d) ceiling independently of transferor character or loan tracing"
     return .inr {
       owner := t.id, gain := some gain, settlementReview := currencyBasisReview,
       aggregateStockBasis := some aggregate, corporateBasisRanges := ranges, section357cByLot := attributed,
@@ -2580,7 +2585,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
   if reviewPooledDebt && t.pooledZeroValuePrice.isSome && t.debt > 0 && !t.avoidance then
     let issue := if t.debt > (t.lots.map (·.basis)).sum then
         some (review .gap "pooledZeroValueExcessAllocation" "§357(c), §§358,362"
-          "allocate the established excess liability gain to transferred assets and determine the resulting bases")
+          "determine whether the recognized excess produces a corporate basis increment on each valued parcel and what happens to gain assigned to a parcel already at its §362(d) ceiling")
       else if t.debtAllocation.isEmpty then
         some (review .missing "pooledZeroValueDebtWeights" "§357, §§358,362"
           "identify the allocation of assumed debt among the valued parcels")
@@ -6532,8 +6537,11 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       if gain == 0 then (some 0,carryover,none) else
       match t.lots with
       | [lot] => (some gain,[⟨lot.id,mergerDebtAssetBasis lot.basis lot.value gain⟩],none)
+      -- The divisive D/§355 gain total does not identify the §362(b)
+      -- increment for each acquired parcel. The §362(d) ceiling prevents
+      -- increases above value; the collateral register is not an allocation.
       | _ => (some gain,fixedBases,some (review .gap "mergerDebtBasisAllocation" "§362(b),(d)"
-          "allocate recognized liability gain to the remaining parcels with room for a basis increase"))
+          "determine the §362(b) parcel attribution of the divisive D liability gain and the treatment of any increment limited by §362(d)"))
     -- Rev. Rul. 2007-8 excludes the ordinary §351 overlap for A, C and
     -- qualifying acquisitive D/G plans. The court caller verifies the
     -- substantially-all acquisition and complete distribution for G.

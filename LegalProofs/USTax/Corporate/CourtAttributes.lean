@@ -517,10 +517,15 @@ private def CourtBasisRegister.post (r : CourtBasisRegister) (balance elected : 
       let (rows,n) ← cutBasisTier rows ((parcels.filter (·.category == .inventoryOrReceivables)).map (·.lot)) (cut-businessBasis)
       let (rows,_) ← cutBasisTier rows ((parcels.filter (·.category == .personalUse)).map (·.lot)) (cut-businessBasis-n)
       pure (some rows,none)
+    -- Reg. §1.1017-1(a) orders the property tiers. Its paragraph (b)(2)
+    -- prorates earlier attribute reductions. Paragraph (b)(3) imposes an
+    -- aggregate basis cap without allocating that cap across debt budgets.
+    -- A lien register determines collateral, not which claim uses shared
+    -- collateral basis first or whether the governing rule is simultaneous.
     else if overlap || active.length > 1 && cut < balance && allocation.isNone && parcels.any relevant then
       pure (none,some (review .gap "courtSecuredBasis" "Reg. §1.1017-1(a),(b)(2)"
-        (if overlap then "establish the claim budgets and the legally applicable order for competing cuts on shared collateral"
-         else "determine how a binding aggregate basis limit applies across separately secured debts")))
+        (if overlap then "determine the federally applicable order or simultaneous method for cuts on shared collateral and the secured budgets after any binding cap"
+         else "determine how the aggregate §1017(b)(2) limit reduces the individual discharge budgets before applying the secured-property tiers")))
     else do
       let mut cuts := parcels.map fun b => (⟨b.lot,0,b.basis⟩ : CourtLotCut)
       let mut left := cut
