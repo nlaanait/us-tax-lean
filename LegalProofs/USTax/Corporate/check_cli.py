@@ -3417,14 +3417,80 @@ def check_property_barters(executable: Path) -> None:
                     seller = next(p for p in posted["postings"] if p["owner"]==0)
                     assert seller["assetResults"] == [
                         dict(lot=1,recognized=-20 if allowed else 0,corporateBasis=100)],seller
-        pending = run([dict(shared,propertyBarters=[first_terms]),subscriber],holdings=ownership)
-        assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
+        priced_land = dict(shared,propertyBarters=[first_terms])
+        if founder_shares == 72:
+            pending = run([priced_land,subscriber],holdings=ownership)
+            assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
+        else:
+            short = [dict(h,shares=n) for h,n in zip(ownership,(7,71,22))]
+            invalid_stock_register = run([priced_land,subscriber],holdings=short)
+            assert (invalid_stock_register["kind"],invalid_stock_register["code"]) == (
+                "invalid","barterTrace"),invalid_stock_register
+            for debt,issuer_qualifies,reverse in product((0,10),(True,False,None),(False,True)):
+                contract = dict(first_terms,corporation=dict(use,replacement=issuer_qualifies))
+                owner = dict(priced_land,otherBoot=60-debt,debt=debt,
+                    debtAllocation=[[1,debt]] if debt else [],
+                    distributedAssets=[dict(lot=8,value=60-debt,basis=20)],propertyBarters=[contract])
+                parties = [owner,subscriber]
+                result = run(parties[::-1] if reverse else parties,
+                             holdings=ownership,reporting=dual_reporting)
+                assert result["status"] == "propertyBarters",result
+                posting, = result["barters"]
+                transferor,issuer = posting["transferor"],posting["corporation"]
+                assert posting["stockReceivedBasis"] == 40 and posting["liabilityAssumed"] == debt,posting
+                assert (transferor["realized"],transferor["recognized"],transferor["replacementBasis"]) == (
+                    80,40+debt,20),posting
+                realized = 40-debt
+                assert issuer["realized"] == realized,posting
+                assert issuer["qualifies1031"] is issuer_qualifies,posting
+                if issuer_qualifies is None:
+                    assert (issuer["recognized"],issuer["replacementBasis"]) == (None,None),posting
+                    assert issuer["ifQualifying"] == dict(recognized=0,replacementBasis=60+debt),posting
+                    assert issuer["ifTaxable"] == dict(recognized=realized,replacementBasis=100),posting
+                else:
+                    assert (issuer["recognized"],issuer["replacementBasis"]) == (
+                        (0,60+debt) if issuer_qualifies else (realized,100)),posting
+                assert result["companion"]["status"] == "taxable",result
+                assert result["reporting"]["corporationStatement"] is None,result
+            loss = dict(priced_land,lots=[lot(1,100,120)])
+            result = run([loss,subscriber],holdings=ownership)
+            swap, = result["barters"]
+            assert (swap["transferor"]["recognized"],swap["transferor"]["replacementBasis"]) == (0,80),swap
+            taxable_owner = dict(priced_land,propertyBarters=[
+                dict(first_terms,transferor=dict(use,relinquished=False))])
+            result = run([taxable_owner,subscriber],holdings=ownership)
+            swap, = result["barters"]
+            assert (swap["transferor"]["recognized"],swap["transferor"]["replacementBasis"]) == (80,60),swap
+            assert (swap["corporation"]["recognized"],swap["corporation"]["replacementBasis"]) == (0,60),swap
+            for loss_allowed in (True,False,None):
+                loss_use = dict(use,relinquished=False,lossAllowed=loss_allowed)
+                both_losses = dict(loss,distributedAssets=[dict(lot=8,value=60,basis=75)],
+                    propertyBarters=[dict(first_terms,transferor=loss_use,corporation=loss_use)])
+                result = run([both_losses,subscriber],holdings=ownership)
+                swap, = result["barters"]
+                expected = (None,None) if loss_allowed is None else ((-20,-15) if loss_allowed else (0,0))
+                assert (swap["transferor"]["recognized"],swap["corporation"]["recognized"]) == expected,swap
+            majority_ownership = [dict(h,shares=n) for h,n in zip(ownership,(60,19,21))]
+            minority_issue = dict(b,stockValue=95,lots=[lot(2,95,50)],
+                                 issuedClasses=[dict(stockClass=0,shares=19,value=95)])
+            conditional = run([priced_land,minority_issue],holdings=majority_ownership)
+            swap, = conditional["barters"]
+            assert swap["transferor"]["qualifies1031"] is None and swap["corporation"]["qualifies1031"] is None,swap
+            contradicted = dict(priced_land,propertyBarters=[dict(first_terms,transferorIsIndividual=True)])
+            invalid = run([contradicted,minority_issue],holdings=majority_ownership)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","barterRelatedParty"),invalid
+            known_related = dict(priced_land,propertyBarters=[
+                dict(first_terms,transferorIsIndividual=True,unrelated=False)])
+            related = run([known_related,minority_issue],holdings=majority_ownership)
+            swap, = related["barters"]
+            assert swap["transferor"]["qualifies1031"] is None,swap
+            assert swap["transferor"]["ifQualifying"]["recognized"] == 40,swap
     contingent = dict(a,propertyBarters=[first_terms],debt=2,
         earnouts=[dict(lot=1,rightValue=0,qualifyingDebt=0,sellingCosts=0,recapture=0,
                        years=[],terms={"maximum":{"grossPrice":150}},ended=False)])
     pending = run([contingent,b])
     assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
-    print("72 two-party barter amounts, source classifications, control, filing, untraced and separate contracts passed")
+    print("Two-party barter amounts, realty use, control, filing, untraced and separate contracts passed")
 
 
 def check_authorities(executable: Path) -> None:

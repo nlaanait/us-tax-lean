@@ -486,7 +486,10 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       ("ifSeparateCashSaleAssetsExcluded",match ifCashSaleOutside with | some r => formationJson x r | none => Json.null),
       ("ifSeparateCashSaleAssetsIncluded",match ifCashSaleHeld with | some r => formationJson x r | none => Json.null)]
   | .propertyBarters sales pending other =>
-    Json.mkObj [("status","propertyBarters"),("barters",toJson sales),
+    let parcelJson := fun (posting : BarterPosting) =>
+      let encoded := toJson posting
+      if posting.stockReceivedBasis.isSome then encoded else withoutKey "stockReceivedBasis" encoded
+    Json.mkObj [("status","propertyBarters"),("barters",toJson (sales.map parcelJson)),
       ("untracedContracts",toJson (pending.map fun (owner,r) => Json.mkObj [("owner",toJson owner),("review",reviewJson r)])),
       ("companion",match other with | some r => formationJson x r | none => Json.null)]
   | .pendingPurchasedArrears owner instrument purchased excluded current issue companion ifHolderCounts needs companionReview bounds =>

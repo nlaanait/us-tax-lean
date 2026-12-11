@@ -8046,8 +8046,77 @@ private def barterTrace := review .invalid "barterTrace" "§351(a), §§1001, 10
 private def barterTerms := review .missing "barterContracts" "§1001, §1031, Reg. §1.1031(j)-1"
   "identify the outgoing and replacement parcels and any independently priced contracts or exchange groups"
 
+/-- The most inclusive possible contributor group must fail before applying
+§1031 to an integrated stock and domestic land price. This test uses the
+actual independent closing register without an alternative statutory view. -/
+private def failedControlLandBarter (x : Exchange) (p : Transferor) :
+    Option (BarterFacts × Lot × DistributedAsset) := Id.run do
+  let some [contract] := p.propertyBarters | return none
+  let [lot] := p.lots | return none
+  let [received] := p.distributedAssets.getD [] | return none
+  let shares := p.issuedClasses.map (·.stockClass)
+  if x.integration == .independent && barterContext x p && x.relatedAcquisition.isNone &&
+    x.priorShareSurrender.isNone &&
+    x.awardPropertySubscription.isNone && x.stockConduitRedemption.isNone &&
+    !controls (x.parties.map (·.id)) x.holdings &&
+    contract.surrenderedKind == .usLand && contract.receivedKind == .usLand &&
+    contract.surrenderedLot == lot.id && contract.receivedLot == received.lot &&
+    contract.surrenderedLot != contract.receivedLot && contract.independentPrice.isNone &&
+    (match lot.exposure with | .operating _ => true | _ => false) &&
+    !shares.isEmpty && shares.Nodup && p.issuedClasses.all (fun c => c.value > 0 && c.shares > 0) &&
+    (p.issuedClasses.map (·.value)).sum == p.stockValue &&
+    p.otherBoot == received.value && received.value > 0 &&
+    lot.value == p.stockValue + received.value + p.cash + p.debt &&
+    (if p.debt == 0 then p.debtAllocation.isEmpty || p.debtAllocation == [(lot.id,0)]
+     else p.debtAllocation == [(lot.id,p.debt)]) &&
+    p.deductibleDebt + p.nonqualifiedPreferred + p.services + p.nonsecurityClaim + p.accruedInterest == 0 &&
+    p.preferredIssues.isEmpty && p.purchaseNote.isNone && p.issuerPurchaseRights.isNone &&
+    p.issuerDebtFacts.isNone && (p.earnouts.getD []).isEmpty && p.expenseSchedule.isNone &&
+    p.operatingPurchaseDebt.isNone && p.zeroValueFacts.isNone && p.restrictedServiceAwards.isNone &&
+    p.investmentContract.isNone && p.investmentContractPrice.isNone && p.investmentContractLots.isNone &&
+    p.section267CashLossLots.isNone && p.datedSecurity.isNone && p.couponSecurities.isEmpty then
+    return some (contract,lot,received)
+  return none
+
 private def postBarters (x : Exchange) (p : Transferor) :
     Except FormationReview (List BarterPosting × List (Nat × FormationReview)) := do
+  if let some (contract,lot,received) := failedControlLandBarter x p then
+    if !calendarDate lot.acquired || lot.acquired > x.date ||
+        p.issuedClasses.any (fun c => !x.holdings.any (fun h =>
+          h.owner == p.id && h.stockClass == c.stockClass && c.shares ≤ h.shares)) ||
+        (p.allowableLossLots.contains lot.id && contract.transferor.lossAllowed == some false) then
+      throw barterTrace
+    let classIds := (x.holdings.map (·.stockClass)).eraseDups
+    let directMajority := fun (before : Bool) => !classIds.isEmpty && classIds.all fun cls =>
+      let members := x.holdings.filter (·.stockClass == cls)
+      let all := (members.map (·.shares)).sum
+      let owned := ((members.filter (·.owner == p.id)).map (·.shares)).sum
+      let issued := ((p.issuedClasses.filter (·.stockClass == cls)).map (·.shares)).sum
+      (owned - (if before then issued else 0)) * 2 > all
+    -- More than half of every class by number proves more than half by
+    -- value without relative class weights. Subtract this person's new
+    -- shares and retain the larger total to establish a pre-closing bound.
+    let related := contract.transferorIsIndividual == some true && directMajority true
+    let unresolvedRelation := directMajority false && !related
+    let sellerLoss := if p.allowableLossLots.contains lot.id then some true else contract.transferor.lossAllowed
+    if related && (contract.unrelated == some true ||
+        (lot.basis > lot.value && sellerLoss == some true) ||
+        (received.basis > received.value && contract.corporation.lossAllowed == some true)) then
+      throw (review .invalid "barterRelatedParty" "§1031(f)(3), §267(a)(1),(b)(2)"
+        "the individual owns more than half of the value before and after the exchange; reconcile related-party and loss findings")
+    let eligibility := if related then {contract with unrelated := some false}
+      else if unresolvedRelation then {contract with unrelated := none} else contract
+    let allowed := fun finding => if related then some false else if unresolvedRelation then none else finding
+    let transferor := barterSide lot.basis received.value 0 (p.cash+p.debt+p.stockValue)
+      (eligibility.eligible contract.transferor) (allowed sellerLoss)
+    -- Stock issued by the corporation is additional consideration. Section
+    -- 1032 measures that issue independently of the gain on the land.
+    let issuer := barterSide received.basis lot.value (p.cash+p.debt+p.stockValue) 0
+      (eligibility.eligible contract.corporation) (allowed contract.corporation.lossAllowed)
+    return ([{
+      owner := p.id, surrenderedLot := lot.id, receivedLot := received.lot
+      cashToOwner := p.cash, cashToCorporation := 0, liabilityAssumed := p.debt
+      transferor, corporation := issuer, stockReceivedBasis := some p.stockValue }],[])
   let cashContracts := (p.propertyBarters.getD []).filter (·.surrenderedKind == .usMoney)
   let cashIds := cashContracts.map (·.surrenderedLot)
   let incoming := p.lots.filter (fun l => l.exposure != .money || cashIds.contains l.id)
@@ -8086,7 +8155,7 @@ private def postBarters (x : Exchange) (p : Transferor) :
     let corporationSide := barterSide v.basis l.value (toOwner+debt) toCorporation
       (f.eligible f.corporation) f.corporation.lossAllowed
     return (⟨p.id,l.id,v.lot,toOwner,if cashPurchase then l.value else toCorporation,
-      ownerSide,corporationSide,debt⟩ : BarterPosting)
+      ownerSide,corporationSide,debt,none⟩ : BarterPosting)
   if (rows.map (·.cashToOwner)).sum != p.cash || (rows.map (·.cashToCorporation)).sum != paid then throw barterTrace
   return (rows,[])
 
@@ -8251,7 +8320,7 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
     if barterContext x p then
       match barterAndSeparateIssue p with
       | some (barter,issue) => (some barter,some issue)
-      | none => if ordinaryBarter p then (some p,none) else (none,some p)
+      | none => if ordinaryBarter p || (failedControlLandBarter x p).isSome then (some p,none) else (none,some p)
     else (none,some p)
   let sellers := legs.filterMap Prod.fst
   let others := legs.filterMap Prod.snd
@@ -9862,7 +9931,8 @@ private def assessIssuance (x : Exchange)
           p.allowableLossLots.contains contract.surrenderedLot))
       if (completeSwap && p.otherBoot + p.debt != (p.lots.map (·.value)).sum) || conflictingLoss then throw barterTrace
       if (!ordinaryBarter p && (barterAndSeparateIssue p).isNone &&
-          !(x.integration == .independent && ineligibleBarterBoot p)) || !barterContext x p then
+          !(x.integration == .independent && ineligibleBarterBoot p) && (failedControlLandBarter x p).isNone) ||
+          !barterContext x p then
         -- In a documented single domestic price of qualifying like-kind realty
         -- plus stock, with §368(c) control, the same transfer fits both sets
         -- of eligibility facts. Independent review must establish which boot

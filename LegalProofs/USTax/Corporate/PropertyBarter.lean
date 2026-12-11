@@ -31,6 +31,8 @@ structure BarterFacts where
   transferor : BarterUse := {}
   corporation : BarterUse := {}
   unrelated : Option Bool := none
+  /-- Taxpayer classification for the independent §267(b)(2) majority check. -/
+  transferorIsIndividual : Option Bool := none
   foreignInterestsLikeKind : Option Bool := none
   independentPrice : Option BarterIndependentPrice := none
   deriving Repr, BEq
@@ -95,6 +97,9 @@ structure BarterPosting where
   transferor : BarterSide
   corporation : BarterSide
   liabilityAssumed : Nat := 0
+  /-- Shares received as other property have their closing FMV basis under
+  Reg. §1.1031(d)-1(c), or acquisition cost if §1031 does not apply. -/
+  stockReceivedBasis : Option Nat := none
   deriving Repr, BEq
 
 /-- The recognized gain and replacement basis of a qualifying owner preserve
