@@ -412,6 +412,43 @@ theorem assessExact_exhaustion_of_path (x : Exchange)
     ∃ why, assessExact x = .error why ∧ why.code = "allocationBound" :=
   refineUnits_exhaustion_of_path x 1 _ path
 
+/-- A positive common normalization bounds every real allocator retry path,
+even when the certificate is supplied as a transition invariant instead of
+a list of static allocation sites. Each retry at least doubles the scale. -/
+theorem AllocationRetryPath.boundedByCommonScale (x : Exchange) (common : Nat)
+    (commonPositive : 0 < common)
+    (preserved : ∀ units why, units ∣ common →
+      assessFormation (if units == 1 then x else scaleExchange units x) = .error why →
+      1 < why.scaleFactor → units * why.scaleFactor ∣ common)
+    {units count : Nat} (path : AllocationRetryPath x units count) (divides : units ∣ common) :
+    2 ^ count * units ≤ common := by
+  induction path with
+  | empty units => simpa using Nat.le_of_dvd commonPositive divides
+  | @extend units count why asked finer rest ih =>
+    have next := ih (preserved units why divides asked finer)
+    calc
+      2 ^ (count+1) * units = 2 ^ count * (units*2) := by rw [Nat.pow_succ]; ac_rfl
+      _ ≤ 2 ^ count * (units*why.scaleFactor) :=
+        Nat.mul_le_mul_left _ (Nat.mul_le_mul_left _ (by omega))
+      _ ≤ common := next
+
+/-- A common-unit transition invariant and its numerical size rule out an
+exhausted production path without characterizing any substantive tax rule. -/
+theorem assessExact_failureSource_of_commonScale (x : Exchange) (common : Nat)
+    (commonPositive : 0 < common)
+    (preserved : ∀ units why, units ∣ common →
+      assessFormation (if units == 1 then x else scaleExchange units x) = .error why →
+      1 < why.scaleFactor → units * why.scaleFactor ∣ common)
+    (room : common < 2 ^ (allocationRetryBudget x + 1))
+    (why : FormationReview) (failed : assessExact x = .error why) :
+    ∃ units, 0 < units ∧ why.scaleFactor ≤ 1 ∧
+      assessFormation (if units == 1 then x else scaleExchange units x) = .error why := by
+  rcases assessExact_failureSource x why failed with ordinary | ⟨_, path⟩
+  · exact ordinary
+  · have bound := AllocationRetryPath.boundedByCommonScale x common commonPositive preserved path (Nat.one_dvd _)
+    simp only [Nat.mul_one] at bound
+    omega
+
 /-- At the public assessment boundary every successful posting is the ordinary
 formation evaluator's result in the reported positive unit denominator. A
 top-level error never asks the caller to retry at a finer monetary unit. -/
