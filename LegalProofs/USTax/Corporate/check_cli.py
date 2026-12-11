@@ -2887,7 +2887,7 @@ def check_authorities(executable: Path) -> None:
             row = assess("shareholderExchange",propertyValueAtRedemption=10,
                          contributorLossAllowed=allowed,departingLossAllowed=allowed)["shareholderExchange"]
             assert (row["contributorRecognized"],row["departingRecognized"]) == ((-10,-40) if allowed else (0,0))
-        for change in (dict(attributedSharesAfter=2),dict(qualifies355=True),dict(personalPurchaseObligation=True)):
+        for change in (dict(attributedSharesAfter=2),dict(qualifies355=True)):
             assert assess("separateSteps",**change)["code"] == "inKindRedemptionInteraction"
             partial = assess("unresolved",**change)
             assert partial["shareholderExchange"] == both["shareholderExchange"]
@@ -2903,6 +2903,49 @@ def check_authorities(executable: Path) -> None:
         for character,n in (("shareholderExchange",0),("separateSteps",1)):
             filed = run([p],[5,1],inKindRedemption=dict(facts,character=character),reporting=report)["reporting"]
             assert len(filed["transferorStatements"]) == n,filed
+        # Holsey's unexercised option changes neither the economic postings
+        # nor the independent corporate issuance. Wall's primary duty first
+        # creates a separate distribution to the continuing shareholder.
+        base_filing = run([p],[5,1],inKindRedemption=dict(facts,character="separateSteps"),reporting=report)
+        declined = run([p],[5,1],inKindRedemption=dict(facts,character="separateSteps",
+            purchaseTerms="declinedPurchaseOption"),reporting=report)
+        assert declined == base_filing, declined
+        open_duty = run([p],[5,1],inKindRedemption=dict(facts,character="separateSteps",
+            personalPurchaseObligation=True),reporting=report)
+        assert open_duty["reporting"] == base_filing["reporting"], open_duty
+        assert open_duty["separateSteps"]["purchaseObligation"]["obligationReview"]["code"] == "inKindObligationDischarge", open_duty
+        unresolved_duty = assess("unresolved",personalPurchaseObligation=True)
+        assert unresolved_duty["separateReview"]["code"] == "inKindRedemptionInteraction", unresolved_duty
+        assert unresolved_duty["shareholderExchange"] == both["shareholderExchange"], unresolved_duty
+        distribution = lambda ep: {"dischargedPrimaryObligation":dict(price=120,availableEP=ep)}
+        for ep in (None,0,75,120,140):
+            trace = dict(facts,character="separateSteps",personalPurchaseObligation=True,
+                         purchaseTerms=distribution(ep))
+            result = run([p],[5,1],inKindRedemption=trace,reporting=report)
+            assert result["reporting"] == base_filing["reporting"], result
+            economic = result["separateSteps"].copy()
+            duty = economic.pop("purchaseObligation")
+            assert economic == base_filing["separateSteps"], economic
+            assert duty["distributionAmount"] == 120, duty
+            if ep == 120:
+                observed_input_pairs["personalPurchaseDischarge"] = [
+                    declined["separateSteps"].get("purchaseObligation", {}).get("dividend", 0), duty["dividend"]]
+            if ep is None:
+                assert duty["dividend"] is None and duty["nondividendAmount"] is None, duty
+                assert duty["obligationReview"]["code"] == "inKindObligationEarnings", duty
+            else:
+                assert (duty["dividend"],duty["nondividendAmount"]) == (min(120,ep),max(0,120-ep)), duty
+                if ep < 120:
+                    assert duty["obligationReview"]["code"] == "inKindObligationBasis", duty
+                else:
+                    assert duty["obligationReview"] is None, duty
+        for updates in (dict(purchaseTerms=distribution(120)),
+            dict(personalPurchaseObligation=True,purchaseTerms="declinedPurchaseOption"),
+            dict(personalPurchaseObligation=True,purchaseTerms={
+                "dischargedPrimaryObligation":dict(price=119,availableEP=120)})):
+            assert assess("separateSteps",**updates)["code"] == "inKindObligationFacts", updates
+        assert assess("shareholderExchange",personalPurchaseObligation=True,
+                      purchaseTerms=distribution(120))["code"] == "inKindRedemptionInteraction"
         pending = run([p],[5,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
         assert pending["code"] == "compoundReporting",pending
         stable = run([p],[4,1,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
@@ -3270,11 +3313,56 @@ def check_related_and_liabilities(executable: Path) -> None:
         if finding is True:
             assert row["sellerRealizedGain"] == 41000 and report["deemedReview"] is None
         else:
-            assert row["targetPurchaseAmounts"] is None and row["acquiredLotBasis"] is None, row
+            assert row["targetPurchaseAmounts"] is None, row
+            assert row["acquiredLotBasis"] == (9000 if finding is False else None), row
             assert row["purchasedTargetLotIds"] == [0,1] and row["targetBasisReview"]["code"] == "combinedRelatedAcquisition"
             assert row["acquiringDividend"] == (10000 if finding is False else None), row
             assert report["deemedReview"]["code"] == (
-                "combinedRelatedAcquisition" if finding is False else "deemedReportCharacter"), report
+                "deemedIssueRecords" if finding is False else "deemedReportCharacter"), report
+
+    # Full dividend treatment fixes the deemed contribution even when a
+    # target block has built-in loss. The regulation uses pre-transfer basis.
+    full_dividend = dict(at_control,redemption=dict(remaining,otherExchangeGround=False),
+                         acquiringAvailableEP=40000,issuingAvailableEP=10000)
+    full_party = dict(complete,lots=[first,dict(second,basis=49000)])
+    deemed_facts = dict(issued=[dict(owner=0,stockClass=0,shares=50000,votesPerShare=1)],
+        classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],valueDenominator=1,
+        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    for elect, reverse in product((False,True),(False,True)):
+        party = dict(full_party,lots=full_party["lots"][::-1] if reverse else full_party["lots"])
+        result = run_bundle(party,relatedAcquisition=dict(full_dividend,reduceDeemedStock=elect),
+            holdings=holdings(50),reporting=dict(filing,deemed304=deemed_facts))
+        row = result["posting"]
+        assert (row["acquiringDividend"],row["issuingDividend"]) == (40000,10000), row
+        assert row["targetBasisReview"] is None, row
+        assert {b["lot"]:b["corporateBasis"] for b in row["deemedTargetBlocks"]} == {
+            0:5000,1:49000 if elect else 45000}, row
+        report = result["reporting"]
+        assert report["actualReview"] is None and report["deemedReview"] is None, report
+        deemed = report["deemedContribution"]
+        assert len(deemed["transferorStatements"]) == 1, deemed
+        props = deemed["corporationStatement"]["property"]
+        assert props["other"] == dict(marketValue=30000,adjustedBasis=5000), props
+        assert props["lossDuplication"] == dict(marketValue=20000,adjustedBasis=49000), props
+    # The classification of the redemption, not the size of available E&P,
+    # determines whether the deemed property exchange must be reported.
+    for ep, finding in product((None,10000),(False,True,None)):
+        terms = dict(full_dividend,acquiringAvailableEP=ep,issuingAvailableEP=0,
+                     redemption=dict(remaining,otherExchangeGround=finding))
+        filing_records = dict(filing,deemed304=deemed_facts if finding is not True else None)
+        result = run_bundle(full_party,relatedAcquisition=terms,holdings=holdings(50),reporting=filing_records)
+        row = result["posting"]
+        report = result["reporting"]
+        if finding is False:
+            assert row["acquiredLotBasis"] == 50000 and row["targetBasisReview"]["code"] == "combinedRelatedAcquisition", row
+            assert row["returnedBasis"] is None and row["gainAboveBasis"] is None, row
+            assert report["deemedReview"] is None and report["deemedContribution"]["corporationStatement"]["property"] == props, report
+        else:
+            assert report["deemedContribution"] is None, report
+            if finding is None:
+                assert report["deemedReview"]["code"] == "deemedReportCharacter", report
+            else:
+                assert report["deemedReview"] is None, report
 
     for wrong in ([],[0],[1,2]):
         assert run_bundle(complete,relatedAcquisition=dict(at_control,additionalTargetLots=wrong),
@@ -3857,6 +3945,61 @@ def check_related_and_liabilities(executable: Path) -> None:
     deemed = out["reporting"]["deemedContribution"]["corporationStatement"]
     assert actual["property"]["other"]==dict(marketValue=40,adjustedBasis=8)
     assert deemed["property"]["other"]==dict(marketValue=50,adjustedBasis=12)
+    # A dated pure cash seller can sell two identified lots while another
+    # transferor has a separate stock issue and the earlier seller has no filing.
+    for elect, reverse in product((False,True),(False,True)):
+        bundled = deepcopy(exchange)
+        bundle_series = bundled["stockSaleSeries"]
+        bundle_sale = bundle_series["sales"][1]
+        bundle_sale.update(additionalTargetLots=[22],reduceDeemedStock=elect)
+        bundle_sale.pop("distributionStockBasis")
+        c_party = bundled["parties"][2]
+        original_c, = c_party["lots"]
+        c_lots = [dict(original_c,value=30,basis=8),dict(original_c,id=22,value=20,basis=45)]
+        c_party["lots"] = c_lots[::-1] if reverse else c_lots
+        if reverse:
+            bundled["parties"].reverse()
+            bundle_series["sales"].reverse()
+        c_records = dict(terms,beforeCompanion=old_cap)
+        bundled["reporting"] = dict(actual_form,saleClosings304=[
+            dict(sellers=[1]),dict(sellers=[2],statement=c_records)])
+        result = assess_schedule(bundled)
+        bought = indexed(result["stockPurchase"])[2]["posting"]
+        units = result["amountDenominator"]
+        assert bought["acquiringDividend"] == 50*units, bought
+        assert {b["lot"]:b["corporateBasis"] // units for b in bought["deemedTargetBlocks"]} == {
+            2:8,22:45 if elect else 42}, bought
+        report = result["reporting"]
+        assert report["corporationStatement"] == actual and report["actualReview"] is None, report
+        prior, closing = report["saleClosings"]
+        assert prior["statements"] is None and prior["issue"] is None, prior
+        assert closing["issue"] is None, closing
+        assert len(closing["statements"]["transferorStatements"]) == 1, closing
+        statement = closing["statements"]["corporationStatement"]
+        assert statement["transferDates"] == [20250625], statement
+        assert statement["property"]["other"] == dict(marketValue=30,adjustedBasis=8), statement
+        assert statement["property"]["lossDuplication"] == dict(marketValue=20,adjustedBasis=45), statement
+    # The same package can sit alongside another dated dividend-equivalent
+    # acquisition. Each price gets its own deemed issue and return record.
+    two_closings = deepcopy(bundled)
+    two_series = two_closings["stockSaleSeries"]
+    earlier_offer = next(row for row in two_series["sales"] if row["owner"] == 1)
+    earlier_offer["redemption"]["disqualifyingSeries"] = True
+    earlier_offer["acquiringAvailableEP"] = 10
+    two_series.update(relatedSales=True,acquiringDividendBudget=60)
+    two_series["timeline"]["years"][0]["acquiringBudget"] = 60
+    two_closings["reporting"]["saleClosings304"][0]["statement"] = dict(terms,
+        issued=[dict(owner=1,stockClass=0,shares=10,votesPerShare=1)],beforeCompanion=old_cap)
+    result = assess_schedule(two_closings)
+    two_report = result["reporting"]
+    assert two_report["corporationStatement"] == actual, two_report
+    assert [c["statements"]["corporationStatement"]["transferDates"] for c in two_report["saleClosings"]] == [
+        [20250615],[20250625]], two_report
+    assert [c["statements"]["corporationStatement"]["property"]["other"]["marketValue"]
+            for c in two_report["saleClosings"]] == [10,30], two_report
+    observed_input_pairs["datedBundledDeemedIssue304"] = [
+        sum(c["statements"] is not None for c in report["saleClosings"]),
+        sum(c["statements"] is not None for c in two_report["saleClosings"])]
     terms["beforeCompanion"] = exchange["holdings"]
     out = assess_schedule(exchange)
     assert out["reporting"]["deemedReview"]["code"]=="datedDeemedIssue304" and out["reporting"]["corporationStatement"]==actual
@@ -7779,7 +7922,8 @@ def check_court_plan(executable: Path) -> None:
         assert result["permanentlyExcludedExcess"]==left*d
     # The two secured debts have $12 and $48 left. After the trace to
     # each claim's own realty, A's residual $2 reaches the general class.
-    profile = dict(schedule,adjustedBasisAndMoneyAfterDischarge=200,liabilitiesAfterDischarge=0,
+    established = dict(kind="bindingFederalTaxDetermination",reference="Stipulated tax determination for this fixture")
+    profile = dict(schedule,ordinaryBasisAuthority=established,adjustedBasisAndMoneyAfterDischarge=200,liabilitiesAfterDischarge=0,
         property=[parcel(50,"securedReal",10,1),parcel(51,"securedReal",100,9),parcel(52,"otherBusinessOrInvestment",48)])
     end,d = late(tax,ledger,profile)
     cuts = {r["lot"]:Fraction(r["reduction"],d) for r in end["property"]}
@@ -7975,6 +8119,37 @@ def check_court_plan(executable: Path) -> None:
     assert result["property"] is None and result["propertyReview"]["code"]=="courtSecuredBasis"
     assert result["basisReduction"]==30*unit and result["determinedWhenPartial"]==[dict(lot=74,reduction=0,remaining=5*unit)]
     assert result["parcelBounds"]==[]
+    joint = result["jointBasis"]
+    assert (joint["totalBasisRemaining"],joint["businessBasisRemaining"],
+            joint["securedReductionAtLeast"],joint["generalBusinessReductionAtMost"]) == (75*unit,70*unit,12*unit,18*unit)
+    constraints = {b["lot"]:(Fraction(b["remaining"]["minimum"],unit),Fraction(b["remaining"]["maximum"],unit))
+                   for b in joint["necessaryParcelBounds"]}
+    assert constraints[73] == (32,50) and constraints[74] == (5,5)
+    # Both distinct, overlapping real-property pools can cover all
+    # admissible assigned cuts, so the unpledged business parcel stays intact.
+    funded = dict(mixed,property=[parcel(70,"securedReal",20,1),
+                  parcel(71,"securedReal",30,1),parcel(72,"securedReal",30,9),
+                  parcel(73,"otherBusinessOrInvestment",50),parcel(74,"inventoryOrReceivables",5)])
+    robust,units = late(tax,ledger,funded)
+    assert robust["propertyReview"]["code"] == "courtSecuredBasis"
+    assert robust["jointBasis"]["securedReductionAtLeast"] == 30*units
+    assert robust["jointBasis"]["generalBusinessReductionAtMost"] == 0
+    assert {r["lot"]:Fraction(r["remaining"],units) for r in robust["determinedWhenPartial"]} == {73:50,74:5}
+
+    # Check the necessary envelope in both candidate sequences on an
+    # independent quarter-dollar grid, without asserting a federal election.
+    for unresolved in (mixed,funded):
+        pending,den = late(tax,ledger,unresolved)
+        evidence = pending["jointBasis"]
+        bounds = {b["lot"]:(Fraction(b["remaining"]["minimum"],den),Fraction(b["remaining"]["maximum"],den))
+                  for b in evidence["necessaryParcelBounds"]}
+        for quarter in range(49):
+            a = Fraction(quarter,4)
+            for budgets in ([(1,a),(9,30-a)],[(9,30-a),(1,a)]):
+                state = oracle_opening(unresolved["property"],budgets,unresolved["additionalLiens"])
+                assert sum(state.values()) == Fraction(evidence["totalBasisRemaining"],den)
+                assert sum(value for lot,value in state.items() if lot != 74) == Fraction(evidence["businessBasisRemaining"],den)
+                assert all(bounds[lot][0] <= value <= bounds[lot][1] for lot,value in state.items())
     # With all of the cut charged to the second claim, only its collateral
     # takes priority. The remaining business parcels then share the spill.
     result,unit = late(tax,ledger,dict(mixed,ordinaryBasisByClaim=[[9,30]]))
@@ -7986,7 +8161,7 @@ def check_court_plan(executable: Path) -> None:
     for claims, expected in (
             ([1,9], {70:0,71:Fraction(1960,103),72:Fraction(875,103),73:Fraction(4375,103),74:5}),
             ([9,1], {70:0,71:Fraction(35,2),72:Fraction(35,4),73:Fraction(175,4),74:5})):
-        ordering = dict(claims=claims, determinationReference="Court plan's independently reviewed shared-collateral basis schedule")
+        ordering = dict(claims=claims, federalAuthority=established, determinationReference="Court plan's independently reviewed shared-collateral basis schedule")
         ordered = dict(documented, securedBasisOrder=ordering)
         for physical in (mixed["property"], mixed["property"][::-1]):
             assessed, den = late(tax, ledger, dict(ordered,property=physical))
@@ -7998,7 +8173,14 @@ def check_court_plan(executable: Path) -> None:
         pending, den = late(tax,ledger,without_cap)
         assert pending["property"] is None and pending["basisReduction"] == 30*den
         assert pending["propertyReview"]["code"] == "courtSecuredBasis", pending
-    supported_order = dict(documented, securedBasisOrder=dict(claims=[1,9],
+    unrecognized_order = dict(claims=[1,9],determinationReference="Taxpayer choice")
+    approved_order = dict(unrecognized_order,federalAuthority=established,
+                          determinationReference="Stipulated federal basis order")
+    for unsafe in (dict(documented,ordinaryBasisAuthority=None,securedBasisOrder=approved_order),
+                   dict(documented,securedBasisOrder=unrecognized_order)):
+        pending, den = late(tax,ledger,unsafe)
+        assert pending["property"] is None and pending["propertyReview"]["code"] == "courtSecuredBasis"
+    supported_order = dict(documented, securedBasisOrder=dict(claims=[1,9],federalAuthority=established,
         determinationReference="Reviewed tax order after applying the anti-abuse lien rule"))
     alternatives = {}
     for purpose in (True,False,None):
@@ -8320,7 +8502,46 @@ def check_investment_instruments(executable: Path) -> None:
                       payment="afterReport",expresslyAssumed=True,businessExpense=True)
     expense = dict(stockValue=99,deductibleDebt=1,expenseSchedule=dict(throughDate=template["date"],
         tradeOrBusiness=False,avoidanceDetermination=False,allocation="relativeValues",obligations=[obligation]))
-    assert split_contract(metals,[0],party=expense)["code"] == "partialInvestmentContract"
+    assert split_contract(metals,[0],party=expense)["code"] == "contractPriceTrace"
+    for ids in ([],[41]):
+        with_expenses = split_contract(metals,[0],party=dict(expense,investmentContractPrice=dict(coveredExpenseIds=ids)))
+        assert with_expenses["status"] == "mixed",with_expenses
+        q, = with_expenses["qualifiedPostings"]
+        t, = with_expenses["taxablePostings"]
+        assert q["exchangeGain"]["total"] == 0 and q["lots"][0]["corporateBasis"] == 1,with_expenses
+        if ids:
+            assert t["expensePostings"] is None,with_expenses
+        else:
+            scheduled, = t["expensePostings"]
+            assert scheduled["id"] == 41,scheduled
+    invalid_expense = dict(expense,investmentContractPrice=dict(coveredExpenseIds=[41,41]))
+    assert split_contract(metals,[0],party=invalid_expense)["code"] == "contractPrice"
+
+    stockless_price = dict(stockValue=19,cash=81,investmentContractPrice=dict(cash=81))
+    for diversifies in (False,True):
+        documented = dict(template["investment"],existingPoolDiversifies=diversifies)
+        result = split_contract(metals,[0],party=stockless_price,investment=documented)
+        if diversifies:
+            assert result["status"] == "taxable",result
+            assert [(r["assetResults"][0]["lot"],r["stockCost"]) for r in result["postings"]] == [(0,0),(1,19)],result
+        else:
+            assert result["status"] == "mixed",result
+            q, = result["qualifiedPostings"]
+            t, = result["taxablePostings"]
+            assert q["lots"][0]["lot"] == 1 and q["lots"][0]["recognized"] == 0,result
+            assert t["assetResults"] == [dict(lot=0,recognized=80,corporateBasis=81)],result
+    current_purchase = split_contract(metals,[0],party=dict(stockValue=81,cash=19,
+        investmentContractPrice=dict(cash=0)),investment=template["investment"])
+    assert current_purchase["status"] == "mixed",current_purchase
+    q, = current_purchase["qualifiedPostings"]
+    t, = current_purchase["taxablePostings"]
+    assert q["lots"][0]["lot"] == 0 and q["lots"][0]["recognized"] == 0,current_purchase
+    assert t["assetResults"] == [dict(lot=1,recognized=18,corporateBasis=19)],current_purchase
+    unsupported_binding = split_contract(metals,[0],integration="bindingSale",agreementDate=20250601)
+    assert unsupported_binding["code"] == "partialInvestmentContract",unsupported_binding
+    missing_stockless_portfolio = split_contract(metals,[0],party=stockless_price,investment=template["investment"])
+    assert missing_stockless_portfolio["code"] == "poolExposureChange",missing_stockless_portfolio
+
     # Both contracts deliver a single owner's indexed preferred class. Only
     # the shares promised in the continuous June 8 agreement escape §351(g).
     def preference(n, total=2, *, indexed=True, owner=0, price_override=None):
@@ -8475,7 +8696,7 @@ def check_investment_instruments(executable: Path) -> None:
             dict(owner=0,stockClass=0,shares=100,votesPerShare=1)])["code"] == code
     all_taxed = split_contract(metals,[0],party=dict(stockValue=19,cash=81,investmentContractPrice=dict(cash=81)))
     assert all_taxed["status"] == "taxable"
-    assert [b["recognized"] for b in all_taxed["postings"][0]["assetResults"]] == [80,18]
+    assert [b["recognized"] for r in all_taxed["postings"] for b in r["assetResults"]] == [80,18]
     stock_and_purchase = split_contract(metals,[0],party=dict(stockValue=81,cash=19,investmentContractPrice=dict(cash=0)))
     assert stock_and_purchase["qualifiedPostings"][0]["aggregateStockBasis"] == 1
     assert stock_and_purchase["taxablePostings"][0]["stockCost"] == 0

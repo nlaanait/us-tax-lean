@@ -48,11 +48,27 @@ structure CourtLienHistory where
   changes : List CourtSecurityChange
   deriving Repr, BEq
 
+/-- A federal tax determination supplied as an established case fact.
+A privately chosen order or an unadjudicated plan schedule is insufficient. -/
+inductive CourtBasisAuthorityKind where
+  | controllingFederalAuthority
+  | bindingFederalTaxDetermination
+  deriving Repr, BEq
+
+structure CourtBasisAuthority where
+  kind : CourtBasisAuthorityKind
+  reference : String
+  deriving Repr, BEq
+
+private def CourtBasisAuthority.established (a : CourtBasisAuthority) : Bool :=
+  !a.reference.trimAscii.toString.isEmpty
+
 /-- The effective claim sequence for applying the secured tiers, established
 by a determination covering the overlapping collateral and affected debts. -/
 structure CourtSecuredBasisOrder where
   claims : List Nat
   determinationReference : String
+  federalAuthority : Option CourtBasisAuthority := none
   deriving Repr, BEq
 
 /-- A complete register for bankruptcy/insolvency reductions under §1017(b)(2).
@@ -72,6 +88,7 @@ structure CourtBasisRegister where
   /-- Established portion of a binding aggregate basis limit attributable to
   each discharge. No taxpayer election as to the secured-property order is implied. -/
   ordinaryBasisByClaim : Option (List (Nat × Nat)) := none
+  ordinaryBasisAuthority : Option CourtBasisAuthority := none
   securedBasisOrder : Option CourtSecuredBasisOrder := none
   /-- Additional (parcel, discharged claim) liens on parcels whose primary
   secured claim is identified in the property register. The basis occurs once. -/
@@ -116,12 +133,23 @@ structure CourtParcelRange where
   remaining : CourtAttributeRange
   deriving Repr, BEq
 
+/-- Necessary joint constraints when the law or record has not selected an
+attribution or an order. These marginal bounds need not be attainable. -/
+structure CourtJointBasis where
+  totalBasisRemaining : Nat
+  businessBasisRemaining : Nat
+  securedReductionAtLeast : Nat
+  generalBusinessReductionAtMost : Nat
+  necessaryParcelBounds : List CourtParcelRange
+  deriving Repr, BEq
+
 structure CourtSecurityOutcome where
   securedLiens : List (Nat × Nat)
   property : Option (List CourtLotCut)
   determinedWhenPartial : List CourtLotCut
   propertyReview : Option FormationReview
   parcelBounds : List CourtParcelRange
+  jointBasis : Option CourtJointBasis
   deriving Repr, BEq
 
 structure CourtLaterAttributes where
@@ -138,6 +166,7 @@ structure CourtLaterAttributes where
   Endpoints are attained over the modeled debt budgets; individual parcel endpoints need not be simultaneous. -/
   parcelBounds : List CourtParcelRange := []
   securityOutcomes : List CourtSecurityOutcome := []
+  jointBasis : Option CourtJointBasis := none
   deriving Repr, BEq
 
 /-- A parcel actually conveyed to the G acquirer. The signed adjustment
@@ -375,6 +404,63 @@ private def groupCourtCollateral (r : CourtBasisRegister) (cut : Nat) (active : 
   return (r.property.map (fun b => {b with securedClaim := tags.lookup b.lot}),grouped,
     allocation.map (fun _ => amounts),overlap)
 
+private def businessBasisLot (b : CourtBasisLot) : Bool :=
+  b.category != .inventoryOrReceivables && b.category != .personalUse
+
+private def CourtBasisRegister.pledged (r : CourtBasisRegister) (b : CourtBasisLot) (claim : Nat) : Bool :=
+  b.securedClaim == some claim || (r.additionalLiens.getD []).contains (b.lot,claim)
+
+/-- The reduction inside a claim's collateral already made by earlier
+claims plus the forced cut against the remaining collateral reaches at
+least the smaller of this claim's budget and its opening collateral pool. -/
+theorem courtCollateralForcedCut (opening earlier budget : Nat) (valid : earlier ≤ opening) :
+    min opening budget ≤ earlier + min budget (opening-earlier) := by omega
+
+private def necessaryRemaining (opening businessAfter cut directCap spillCap : Nat) : CourtAttributeRange :=
+  ⟨opening-min cut (directCap+spillCap),min opening businessAfter⟩
+
+/-- Every parcel fits the joint remaining-basis sum and its own maximum
+direct and general class reductions. No assumption of endpoint attainment. -/
+theorem courtNecessaryRemaining_bounds
+    (opening businessAfter cut directCap spillCap direct spill other : Nat)
+    (directBound : direct ≤ directCap) (spillBound : spill ≤ spillCap)
+    (totalBound : direct+spill ≤ cut)
+    (reconciled : opening-direct-spill+other = businessAfter) :
+    let r := necessaryRemaining opening businessAfter cut directCap spillCap
+    r.minimum ≤ opening-direct-spill ∧ opening-direct-spill ≤ r.maximum := by
+  simp only [necessaryRemaining, Nat.le_min]
+  constructor
+  · rw [Nat.min_def]
+    split <;> omega
+  · omega
+
+private def CourtBasisRegister.jointConstraints (r : CourtBasisRegister) (active : List CourtDebtBalance)
+    (allocation : Option (List (Nat × Nat))) (cut balance total businessBasis : Nat) : CourtJointBasis := Id.run do
+  let pledged := fun b id => r.pledged b id
+  let budgets := active.map fun d =>
+    let assessed := (allocation.getD []).lookup d.claimId |>.getD 0
+    let budget := if allocation.isSome then (⟨assessed,assessed⟩ : CourtAttributeRange)
+      else courtClaimBudget cut balance d.remainingForOrdinaryBasis
+    (d.claimId,budget)
+  let candidates := budgets.map fun (id,b) =>
+    let lots := r.property.filter fun p => p.basis > 0 && pledged p id
+    let opening := (lots.map (·.basis)).sum
+    let competitors := budgets.filter fun (other,_) =>
+      lots.any fun p => pledged p other
+    let competingUpper := min cut (competitors.map (fun (_,a) => a.maximum)).sum
+    (min b.minimum opening,b.maximum == 0 || opening > 0 && competingUpper ≤ opening)
+  -- If all competing budgets fit against each claim's opening collateral,
+  -- earlier claims cannot force any of that claim's budget to spill.
+  let directFloor := if candidates.all Prod.snd then cut
+    else candidates.foldl (fun n c => max n c.1) 0
+  let spillCap := cut-directFloor
+  let bounds := r.property.map fun p =>
+    if !businessBasisLot p then (⟨p.lot,p.basis,⟨p.basis,p.basis⟩⟩ : CourtParcelRange)
+    else
+      let directCap := ((budgets.filter fun (id,_) => pledged p id).map fun (_,b) => b.maximum).sum
+      ⟨p.lot,p.basis,necessaryRemaining p.basis (businessBasis-cut) cut directCap spillCap⟩
+  return ⟨total-cut,businessBasis-cut,directFloor,spillCap,bounds⟩
+
 private def CourtBasisRegister.validate (r : CourtBasisRegister) (debts : List CourtDebtBalance) :
     Except FormationReview Unit := do
   let secured := fun (b : CourtBasisLot) => b.category == .securedReal || b.category == .securedPersonal
@@ -396,17 +482,20 @@ private def CourtBasisRegister.post (r : CourtBasisRegister) (balance elected : 
   let limit := courtOrdinaryBasisLimit r.adjustedBasisAndMoneyAfterDischarge elected r.liabilitiesAfterDischarge
   let total := (r.property.map (·.basis)).sum
   let cut := min balance (min limit total)
-  let business := fun (b : CourtBasisLot) =>
-    b.category != .inventoryOrReceivables && b.category != .personalUse
+  let business := businessBasisLot
   let businessBasis := ((r.property.filter business).map (·.basis)).sum
   let active := debts.filter (·.remainingForOrdinaryBasis > 0)
-  let allocation := r.ordinaryBasisByClaim
-  if allocation.any (fun ns => !(ns.map Prod.fst).Nodup || (ns.map Prod.snd).sum != cut ||
+  let suppliedAllocation := r.ordinaryBasisByClaim
+  if suppliedAllocation.any (fun ns => !(ns.map Prod.fst).Nodup || (ns.map Prod.snd).sum != cut ||
       ns.any (fun (id,n) => !debts.any (fun d => d.claimId == id && n ≤ d.remainingForOrdinaryBasis))) then
     throw (review .invalid "courtBasisByClaim" "§1017(b)(2), Reg. §1.1017-1(b)(2)"
       "reconcile the evidenced attribution of the basis limit to the surviving discharge balances")
-  let establishedOrder := r.securedBasisOrder.filter (fun _ =>
-    allocation.isSome || cut == balance || active.length ≤ 1)
+  let attributed := cut == balance || active.length ≤ 1 ||
+    r.ordinaryBasisAuthority.any (·.established)
+  let allocation := if attributed then suppliedAllocation else none
+  let establishedOrder := r.securedBasisOrder.filter (fun order =>
+    order.federalAuthority.any (·.established) &&
+      (allocation.isSome || cut == balance || active.length ≤ 1))
   if r.securedBasisOrder.any (fun order =>
       order.determinationReference.trimAscii.isEmpty || !order.claims.Nodup ||
       order.claims.length != active.length || order.claims.any (fun id => !active.any (·.claimId == id))) then
@@ -472,12 +561,19 @@ private def CourtBasisRegister.post (r : CourtBasisRegister) (balance elected : 
   let bounds ← if property.isSome || overlap then pure [] else courtParcelBounds parcels active cut balance businessBasis
   let settled := bounds.filterMap fun b => if b.remaining.minimum == b.remaining.maximum then
     some (⟨b.lot,b.openingBasis-b.remaining.minimum,b.remaining.minimum⟩ : CourtLotCut) else none
-  let settled := if overlap && property.isNone then parcels.filterMap fun b =>
-      if !business b || b.basis == 0 then some (⟨b.lot,0,b.basis⟩ : CourtLotCut) else none
+  let joint := if overlap && property.isNone then
+    some (r.jointConstraints (debts.filter (·.remainingForOrdinaryBasis > 0))
+      (if attributed then suppliedAllocation else none)
+      cut balance total businessBasis)
+    else none
+  let settled := if let some j := joint then j.necessaryParcelBounds.filterMap fun b =>
+    if b.remaining.minimum == b.remaining.maximum then
+      some (⟨b.lot,b.openingBasis-b.remaining.minimum,b.remaining.minimum⟩ : CourtLotCut)
+    else none
     else settled
   let complete := property.isNone && settled.length == r.property.length
   return ⟨limit,cut,if complete then some settled else property,if complete then [] else settled,
-    if complete then none else why,⟨lo,hi⟩,⟨creditLo,creditHi⟩,foreign,left,bounds,[]⟩
+    if complete then none else why,⟨lo,hi⟩,⟨creditLo,creditHi⟩,foreign,left,bounds,[],if complete then none else joint⟩
 
 /-- Enumerate exactly the effective states admitted by a single purpose finding.
 Changes outside the lookback always take legal effect. -/
@@ -582,7 +678,7 @@ private def CourtBasisRegister.postWithSecurity (r : CourtBasisRegister) (balanc
     postings := postings ++ [(w, ← effective.post balance elected debts)]
   let (w,base) :: rest := postings | throw invalid
   let outcomes := ((w,base)::rest).map fun (edges,a) =>
-    (⟨edges,a.property,a.determinedWhenPartial,a.propertyReview,a.parcelBounds⟩ : CourtSecurityOutcome)
+    (⟨edges,a.property,a.determinedWhenPartial,a.propertyReview,a.parcelBounds,a.jointBasis⟩ : CourtSecurityOutcome)
   if rest.all (fun t => t.2 == base) then return {base with securityOutcomes := outcomes}
   let mut bounds := []
   let mut settled := []
@@ -599,10 +695,10 @@ private def CourtBasisRegister.postWithSecurity (r : CourtBasisRegister) (balanc
   if settled.length == r.property.length then
     return {base with
       property := some settled, determinedWhenPartial := [], propertyReview := none,
-      parcelBounds := bounds, securityOutcomes := outcomes}
+      parcelBounds := bounds, securityOutcomes := outcomes, jointBasis := none}
   return {base with
     property := none, determinedWhenPartial := settled, parcelBounds := bounds,
-    securityOutcomes := outcomes, propertyReview := some (review .missing "courtLienPurpose" "Reg. §1.1017-1(d)"
+    jointBasis := none, securityOutcomes := outcomes, propertyReview := some (review .missing "courtLienPurpose" "Reg. §1.1017-1(d)"
       "establish which recent changes had a principal purpose of affecting basis reductions")}
 
 private def CourtAttribute.sequence (a : CourtAttribute) (year : Nat) : Nat × Nat :=

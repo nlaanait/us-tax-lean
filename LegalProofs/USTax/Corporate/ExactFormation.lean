@@ -95,7 +95,12 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           ordinaryGiftHistories := x.ordinaryGiftHistories.map fun hs => hs.map fun h =>
             {h with unitsPerDollar := k*h.unitsPerDollar, earlierPresentGifts := k*h.earlierPresentGifts}
           inKindRedemption := x.inKindRedemption.map fun r => {r with
-            redeemedBasis := k*r.redeemedBasis, propertyValueAtRedemption := k*r.propertyValueAtRedemption, equalizingCash := k*r.equalizingCash}
+            redeemedBasis := k*r.redeemedBasis, propertyValueAtRedemption := k*r.propertyValueAtRedemption,
+            equalizingCash := k*r.equalizingCash,
+            purchaseTerms := r.purchaseTerms.map fun
+              | .declinedPurchaseOption => .declinedPurchaseOption
+              | .dischargedPrimaryObligation price earnings =>
+                .dischargedPrimaryObligation (k*price) (earnings.map (k*·))}
           stockConduitRedemption := x.stockConduitRedemption.map fun r => {r with
             equalizingCash := k*r.equalizingCash,
             blocks := r.blocks.map fun b => {b with basis := b.basis.map (k*·)},
@@ -277,6 +282,87 @@ def allocationRetryBudget (x : Exchange) : Nat :=
 /-- Retry an indivisible posting in finer monetary units. -/
 def assessExact (x : Exchange) : Except FormationReview ExactFormation :=
   refineUnits x 1 (allocationRetryBudget x)
+
+/-- Every step is one actual positive refinement request from the ordinary
+evaluator, in exactly the units used by the public retry loop. -/
+inductive AllocationRetryPath (x : Exchange) : Nat → Nat → Prop
+  | empty (units : Nat) : AllocationRetryPath x units 0
+  | extend {units count : Nat} {why : FormationReview}
+      (asked : assessFormation (if units == 1 then x else scaleExchange units x) = .error why)
+      (finer : 1 < why.scaleFactor)
+      (remaining : AllocationRetryPath x (units * why.scaleFactor) count) :
+      AllocationRetryPath x units (count+1)
+
+private theorem refineUnits_failureSource (x : Exchange) (units fuel : Nat) (positive : 0 < units)
+    (why : FormationReview) (failed : refineUnits x units fuel = .error why) :
+    (∃ d, 0 < d ∧ why.scaleFactor ≤ 1 ∧
+      assessFormation (if d == 1 then x else scaleExchange d x) = .error why) ∨
+    (why.code = "allocationBound" ∧ AllocationRetryPath x units (fuel+1)) := by
+  induction fuel generalizing units with
+  | zero =>
+    rw [refineUnits] at failed
+    dsimp only at failed
+    cases result : assessFormation (if units == 1 then x else scaleExchange units x) with
+    | ok r => simp only [result] at failed; cases failed
+    | error next =>
+      simp only [result] at failed
+      by_cases small : next.scaleFactor ≤ 1
+      · simp only [small, ↓reduceIte] at failed
+        cases failed
+        exact Or.inl ⟨units,positive,small,result⟩
+      · simp only [small, ↓reduceIte] at failed
+        cases failed
+        exact Or.inr ⟨rfl,.extend result (by omega) (.empty _)⟩
+  | succ n ih =>
+    rw [refineUnits] at failed
+    dsimp only at failed
+    cases result : assessFormation (if units == 1 then x else scaleExchange units x) with
+    | ok r => simp only [result] at failed; cases failed
+    | error next =>
+      simp only [result] at failed
+      by_cases small : next.scaleFactor ≤ 1
+      · simp only [small, ↓reduceIte] at failed
+        cases failed
+        exact Or.inl ⟨units,positive,small,result⟩
+      · simp only [small, ↓reduceIte] at failed
+        have finer : 1 < next.scaleFactor := by omega
+        rcases ih _ (Nat.mul_pos positive (by omega)) failed with terminal | ⟨code,path⟩
+        · exact Or.inl terminal
+        · exact Or.inr ⟨code,.extend result finer path⟩
+
+private theorem refineUnits_exhaustion_of_path (x : Exchange) (units fuel : Nat)
+    (path : AllocationRetryPath x units (fuel+1)) :
+    ∃ why, refineUnits x units fuel = .error why ∧ why.code = "allocationBound" := by
+  induction fuel generalizing units with
+  | zero =>
+    cases path with
+    | extend asked finer _ =>
+      rw [refineUnits]
+      dsimp only
+      simp only [asked, Nat.not_le_of_gt finer, ↓reduceIte]
+      exact ⟨_,rfl,rfl⟩
+  | succ n ih =>
+    cases path with
+    | extend asked finer remaining =>
+      rw [refineUnits]
+      dsimp only
+      simp only [asked, Nat.not_le_of_gt finer, ↓reduceIte]
+      exact ih _ remaining
+
+/-- Without assuming an allocation cover, failure either comes from the
+ordinary evaluator in positive units or has a concrete exhausted retry path. -/
+theorem assessExact_failureSource (x : Exchange) (why : FormationReview)
+    (failed : assessExact x = .error why) :
+    (∃ d, 0 < d ∧ why.scaleFactor ≤ 1 ∧
+      assessFormation (if d == 1 then x else scaleExchange d x) = .error why) ∨
+    (why.code = "allocationBound" ∧ AllocationRetryPath x 1 (allocationRetryBudget x + 1)) :=
+  refineUnits_failureSource x 1 _ (by decide) why failed
+
+/-- Any reachable path longer than the production fuel forces the fallback. -/
+theorem assessExact_exhaustion_of_path (x : Exchange)
+    (path : AllocationRetryPath x 1 (allocationRetryBudget x + 1)) :
+    ∃ why, assessExact x = .error why ∧ why.code = "allocationBound" :=
+  refineUnits_exhaustion_of_path x 1 _ path
 
 /-- At the public assessment boundary every successful posting is the ordinary
 formation evaluator's result in the reported positive unit denominator. A

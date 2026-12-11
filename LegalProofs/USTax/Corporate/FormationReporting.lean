@@ -354,16 +354,17 @@ private def deemedStatements (x rest : Exchange) (parcels : List (Nat × Lot × 
   let table := before ++ d.issued
   let invalid := review .invalid "deemedReportShares" "§304(a)(1), Reg. §1.351-3(d)"
     "reconcile the deemed price, issued classes and voting rights to the complete holdings at the deemed transfer"
-  let owners := parcels.map Prod.fst
+  let owners := (parcels.map Prod.fst).eraseDups
   if !validReportHoldings x.holdings || !validReportHoldings before || !validReportHoldings d.issued || d.issued.isEmpty ||
       d.issued.any (fun h => !owners.contains h.owner ||
         before.any (fun k => k.stockClass == h.stockClass && k.votesPerShare != h.votesPerShare)) ||
       d.valueDenominator == 0 then throw invalid
-  for (owner,lot,_) in parcels do
+  for owner in owners do
+    let price := ((parcels.filter (·.1 == owner)).map (fun (_,lot,_) => lot.value)).sum
     let issued := d.issued.filter (·.owner == owner)
     let issueValue := (issued.map fun h => h.shares *
       (d.classes.find? (·.stockClass == h.stockClass)).elim 0 ReportClass.valuePerShare).sum
-    if issued.isEmpty || issueValue != lot.value * d.valueDenominator then throw invalid
+    if issued.isEmpty || issueValue != price * d.valueDenominator then throw invalid
   if d.beforeCompanion.isSome then
     -- A merger issues to the target but its distribution delivers the
     -- shares to the shareholders. The ordinary issuance reconciliation
@@ -392,15 +393,31 @@ private def deemedStatements (x rest : Exchange) (parcels : List (Nat × Lot × 
         else none
       {t with mixedListingRule := mixed}}
   let units := parcelUnits x denominator
-  let rows ← parcels.mapM fun (owner,lot,cats) => do
-    let amount : ReportAmount := ⟨lot.value*units,lot.basis*units⟩
-    let categories ← parcelCategories x owner lot.id amount cats.imported cats.duplicated cats.recognized
-    pure (⟨owner,categories,amount⟩ : OwnerReportProperty)
+  let rows ← owners.mapM fun owner => do
+    let mut totals : ReportTotals := {}
+    let mut aggregate : ReportAmount := {}
+    for (_,lot,cats) in parcels.filter (·.1 == owner) do
+      let amount : ReportAmount := ⟨lot.value*units,lot.basis*units⟩
+      let categories ← parcelCategories x owner lot.id amount cats.imported cats.duplicated cats.recognized
+      totals := totals.add categories
+      aggregate := aggregate.add amount
+    pure (⟨owner,totals,aggregate⟩ : OwnerReportProperty)
   let result ← statementSet atIssue records rows
   return {result with amountDenominator := units}
 
 private def unexpectedIssue := review .invalid "unexpectedDeemedReport" "§304(a)(1)"
     "a deemed-issuance reporting schedule requires a section 301 brother-sister redemption"
+
+private def deemedSellerParcels (x : Exchange) (owner : Nat) (posting : RelatedPosting) :
+    Except FormationReview (List (Nat × Lot × DeemedLotCategories)) := do
+  let some transferor := x.parties.find? (·.id == owner) | throw compoundReport
+  if let some blocks := posting.deemedTargetBlocks then
+    return ← blocks.mapM fun block => do
+      let some lot := transferor.lots.find? (·.id == block.lot) | throw compoundReport
+      return (owner,lot,⟨false,block.lossDuplication,false⟩)
+  let some categories := posting.deemedLotCategories | throw (posting.targetBasisReview.getD compoundReport)
+  let some lot := transferor.lots.find? (·.id == posting.lot) | throw compoundReport
+  return [(owner,lot,categories)]
 
 private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companion : Option FormationResult)
     (f : ReportingFacts) (denominator : Nat) : Except FormationReview Filing351 := do
@@ -408,6 +425,13 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
     if companion.isNone && r.purchasedTargetLotIds.isSome &&
         x.relatedAcquisition.any (·.additionalTargetLots.isSome) then
       if f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
+      if r.priority.route == .brotherSister && r.exchangeTreatment == some false && r.deemedTargetBlocks.isSome then
+        let deemed := do
+          let parcels ← deemedSellerParcels x r.owner r
+          deemedStatements x {x with parties := []} parcels f denominator
+        return match deemed with
+          | .ok report => {toStatementSet351 := emptyStatements, deemedContribution := some report}
+          | .error issue => {toStatementSet351 := emptyStatements, deemedReview := some issue}
       let deemedReview := if r.priority.route == .brotherSister then
         match r.exchangeTreatment with
         | none => some missingDeemedCharacter
@@ -546,25 +570,23 @@ private def seriesFiling (x physical : Exchange) (rows : List (Nat × StockSelle
   let report (participants : List (Nat × StockSellerResult)) (records : ReportingFacts)
       (oneIssue : Bool) : Except FormationReview (Option StatementSet351) := do
     let f := records
-    let deemed ← participants.filterMapM fun (owner,r) => do
+    let parcels ← participants.mapM fun (owner,r) => do
       match r with
       | .pending why => throw why
-      | .ordinarySale _ => pure none
+      | .ordinarySale _ => return []
       | .redemption p =>
-        if p.priority.route != .brotherSister || p.exchangeTreatment == some true then return none
-        if p.exchangeTreatment.isNone then
-          throw missingDeemedCharacter
-        if let some why := p.targetBasisReview then throw why
-        let some cats := p.deemedLotCategories | throw compoundReport
-        let some lot := (x.parties.find? (·.id == owner)).bind (fun t => t.lots.find? (·.id == p.lot)) | throw compoundReport
-        return some (owner,lot,cats)
+        if p.priority.route != .brotherSister || p.exchangeTreatment == some true then return []
+        if p.exchangeTreatment.isNone then throw missingDeemedCharacter
+        deemedSellerParcels x owner p
+    let deemed := parcels.flatten
+    let deemedOwners := (deemed.map Prod.fst).eraseDups
     if deemed.isEmpty then
       if f.deemed304.isSome then throw unexpectedIssue
       return none
-    if deemed.length > 1 && !oneIssue then
+    if deemedOwners.length > 1 && !oneIssue then
       throw (review .missing "saleClosingSequence" "§304(a)(1), Reg. §1.351-3(d)"
         "identify the sellers at each closing and the shares outstanding immediately after each deemed issue")
-    let snaps := deemed.filterMap fun (owner,_,_) => x.stockSaleSeries.bind (·.snapshot owner)
+    let snaps := deemedOwners.filterMap fun owner => x.stockSaleSeries.bind (·.snapshot owner)
     if let row :: others := snaps then
       let sameTable := fun (hs : List Holding) => hs.length == row.holdings.length && hs.all row.holdings.contains
       if others.any (fun r => r.date != row.date || !sameTable r.holdings) ||

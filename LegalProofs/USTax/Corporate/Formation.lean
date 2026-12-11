@@ -382,6 +382,9 @@ structure ContractPrice where
   /-- Value of classified §351(g) stock separately priced under the covered
   property delivery. The remaining value belongs to the current-law leg. -/
   coveredNonqualifiedPreferred : Option Nat := none
+  /-- The covered property delivery assumes precisely these scheduled
+  expenses. All remaining obligations follow the current-law delivery. -/
+  coveredExpenseIds : Option (List Nat) := none
   deriving Repr, Inhabited
 
 private def ContractPrice.preferredAllocation (c : ContractPrice) (total : Nat) : Option Nat :=
@@ -873,6 +876,20 @@ inductive RedemptionCharacter where
   | shareholderExchange | separateSteps | unresolved
   deriving Repr, BEq
 
+/-- Distinguish an unexercised purchase right from a primary duty that the
+issuer actually discharged. Available E&P is measured for that distribution. -/
+inductive InKindPurchaseTerms where
+  | declinedPurchaseOption
+  | dischargedPrimaryObligation (price : Nat) (availableEP : Option Nat)
+  deriving Repr, BEq
+
+structure InKindObligationPosting where
+  distributionAmount : Option Nat := none
+  dividend : Option Nat := none
+  nondividendAmount : Option Nat := none
+  obligationReview : Option FormationReview := none
+  deriving Repr, BEq
+
 /-- Domestic ordinary shares exchanged for one traced block of another company's
 stock. Holdings in Exchange are measured after formal issuance, before redemption.
 The holder surrenders the whole redeemed block. Values on the later date are
@@ -896,6 +913,7 @@ structure InKindRedemption where
   qualifies355 : Bool
   personalPurchaseObligation : Bool
   equalizingCash : Nat
+  purchaseTerms : Option InKindPurchaseTerms := none
   /-- Indicate whether an otherwise realized loss is currently allowable. -/
   contributorLossAllowed : Option Bool := none
   departingLossAllowed : Option Bool := none
@@ -941,7 +959,7 @@ structure RedemptionOutcome where
   deliveredLot : Nat
   surrenderedBlock : Nat
   contributorReceivesOldBlock : Bool
-  /-- Basis and acquisition date of the particular V block received. -/
+  /-- Basis and acquisition date of the particular V block when received. -/
   contributorStockBasis : Nat
   contributorStockAcquired : Nat
   contributorRealized : Int
@@ -953,6 +971,7 @@ structure RedemptionOutcome where
   corporateBasisBeforeDistribution : Option Nat
   corporateGain : Nat
   finalHoldings : List Holding
+  purchaseObligation : Option InKindObligationPosting := none
   deriving Repr, BEq
 
 /-- Domestic forward subsidiary merger at an earlier, independently priced
@@ -2749,6 +2768,10 @@ private def validateContractPrice (p : Transferor) : Except FormationReview Unit
       c.cash.any (· > p.cash) ||
       c.coveredNonqualifiedPreferred.any (fun n => n > p.nonqualifiedPreferred ||
         (n > 0 && c.independentPreferred == some true)) then throw contractPriceInvalid
+  if let some obligations := c.coveredExpenseIds then
+    if !obligations.Nodup || p.expenseSchedule.isNone ||
+        obligations.any (fun id => !p.expenseSchedule.any (fun s => s.obligations.any (·.id == id))) then
+      throw contractPriceInvalid
   if let some rights := c.coveredRights then
     let issued := p.issuerPurchaseRights.getD ⟨0,0⟩
     if rights.stockRights > issued.stockRights || rights.warrants > issued.warrants then throw contractPriceInvalid
@@ -2834,10 +2857,16 @@ theorem contractStockValues_reconcile (allStock coveredValue otherValue coveredN
   simp only [contractStockValues]
   omega
 
-private def splitContractParty (p : Transferor) :
+private def splitContractParty (p : Transferor) (date : Nat) :
     Except FormationReview ((Transferor × List ContractStockBlock) × (Transferor × List ContractStockBlock)) := do
   let price := p.investmentContractPrice.getD {}
-  if p.deductibleDebt > 0 || p.expenseSchedule.isSome then throw contractSplitIssue
+  let (coveredExpenses,otherExpenses) ← match p.expenseSchedule with
+    | none => if p.deductibleDebt == 0 then pure ([],[]) else throw contractPriceMissing
+    | some schedule => do
+      let some ids := price.coveredExpenseIds | throw contractPriceMissing
+      pure (schedule.obligations.partition fun o => ids.contains o.id)
+  let deductible := fun expenses =>
+    (expenses.map AssumedExpense.price).sum - expensePreviouslyDeductedPrice expenses
   let some coveredPreferred := price.preferredAllocation p.nonqualifiedPreferred | throw contractPriceMissing
   let ids := p.investmentContractLots.getD []
   let (covered,other) := p.lots.partition (fun l => ids.contains l.id)
@@ -2876,16 +2905,27 @@ private def splitContractParty (p : Transferor) :
       debts.any (fun (id,_) => !p.lots.any (·.id == id))) then throw contractPriceInvalid
   let (coveredDebt,restDebt) := debts.partition (fun d => ids.contains d.1)
   let debt := (coveredDebt.map Prod.snd).sum
-  let coveredNonstock := cash + boot + debt + coveredPreferred
+  let coveredNonstock := cash + boot + debt + coveredPreferred + deductible coveredExpenses
   if coveredNonstock > value || value-coveredNonstock > p.stockValue then throw contractPriceInvalid
   let (stock,otherStock) := contractStockValues p.stockValue value coveredNonstock
   let (cs,rs) ← contractClasses p stock price
+  let liability358h := fun expenses =>
+    let amount := deductible expenses
+    p.nonexcepted358hAmount.bind fun total =>
+      if amount == 0 || total == 0 then some 0
+      else if amount == p.deductibleDebt || total == p.deductibleDebt then some (min amount total)
+      else none
   let part := fun (lots : List Lot) (stockValue cash nonqualifiedPreferred : Nat) (classes : List IssuedClass)
       (debts : List (Nat × Nat)) (bootAssets : List DistributedAsset) (rights : IssuerPurchaseRights)
-      (note : Option PurchaseNote) (earnouts : List Earnout) =>
+      (note : Option PurchaseNote) (earnouts : List Earnout) (expenses : List AssumedExpense) =>
     {p with
       lots, stockValue, cash, nonqualifiedPreferred, issuedClasses := classes, debtAllocation := debts,
-      debt := (debts.map Prod.snd).sum,
+      allowableLossLots := p.allowableLossLots.filter (fun id => lots.any (·.id == id)),
+      section267CashLossLots := p.section267CashLossLots.map (·.filter fun id => lots.any (·.id == id)),
+      debt := (debts.map Prod.snd).sum, deductibleDebt := deductible expenses,
+      nonexcepted358hAmount := liability358h expenses, transferredBusinessException := none,
+      expenseSchedule := if expenses.isEmpty then none else p.expenseSchedule.map (fun s =>
+        {(s.keepLots (lots.map (·.id))) with obligations := expenses}),
       otherBoot := (bootAssets.map (·.value)).sum + rights.value + note.elim 0 PurchaseNote.principal +
         (earnouts.map (·.valuedRightAmount)).sum,
       earnouts := if earnouts.isEmpty then none else some earnouts,
@@ -2893,9 +2933,14 @@ private def splitContractParty (p : Transferor) :
       issuerPurchaseRights := if rights.value == 0 then none else some rights,
       distributedAssets := p.distributedAssets.map (fun _ => bootAssets),
       bootBasisToCorporation := p.distributedAssets.map (fun _ => (bootAssets.map (·.basis)).sum)}
-  return ((part covered stock cash coveredPreferred (wholeClasses cs) coveredDebt coveredBoot coveredRights coveredNote coveredEarnouts,cs),
-          (part other otherStock (p.cash-cash) (p.nonqualifiedPreferred-coveredPreferred)
-            (wholeClasses rs) restDebt restBoot otherRights restNote restEarnouts,rs))
+  let first := part covered stock cash coveredPreferred (wholeClasses cs) coveredDebt coveredBoot coveredRights
+    coveredNote coveredEarnouts coveredExpenses
+  let second := part other otherStock (p.cash-cash) (p.nonqualifiedPreferred-coveredPreferred)
+    (wholeClasses rs) restDebt restBoot otherRights restNote restEarnouts otherExpenses
+  for arm in [first,second] do
+    if let some schedule := arm.expenseSchedule then
+      validateExpenses schedule date arm.deductibleDebt arm.debt (arm.lots.map (·.id))
+  return ((first,cs),(second,rs))
 
 private def unmatchedDistributor := review .invalid "unmatchedDistributor" "§351(c)(2)" "distributor facts require a qualifying distribution"
 
@@ -3334,12 +3379,27 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
       return ← allTaxable "§1001: no qualifying stock was exchanged for property"
     return ← allTaxable "§1001: §351(a), §368(c) control failed"
   let positions := fun (ps : List Transferor) => ps.flatMap fun p => p.lots.map fun l => (⟨p.id,l.exposure,l.value⟩ : Position)
-  let retained := otherContributions ++ positions contributors
+  -- A documented split can include a separately priced purchase with
+  -- no qualifying stock. Retain its assets in the issuer's portfolio but
+  -- use only the stock-bearing property to test contributor diversification.
+  let mut splits := []
+  if directContractSplit && x.international.isNone && x.integration == .independent then
+    for p in contributors do
+      if p.investmentContract.any (·.protects) && p.investmentContractLots.any (fun ids => ids.length < p.lots.length) then
+        if let .ok pair := splitContractParty p x.date then
+          splits := (p.id,pair) :: splits
+  let inPurchase := fun (p : Transferor) (l : Lot) =>
+    (splits.lookup p.id).any fun (covered,current) =>
+      [covered.1,current.1].any fun arm =>
+        arm.stockValue + arm.nonqualifiedPreferred == 0 && arm.lots.any (·.id == l.id)
+  let parcels := fun keep => positions (contributors.map fun p =>
+    {p with lots := p.lots.filter fun l => keep (inPurchase p l)})
+  let retained := otherContributions ++ parcels not
   let retired := contributors.filterMap fun p => do
     let s ← p.datedSecurity
     if s.propertyStock == 0 then none else some (⟨p.id,.instrument .debt s.issuer s.instrument .investment,s.propertyStock⟩ : Position)
   let incoming := retained ++ retired
-  let pool := x.existingAssets ++ positions cashSellers
+  let pool := x.existingAssets ++ positions cashSellers ++ parcels id
   let baseline := retained ++ pool
   if x.postLookThrough.isSome && x.investment.subsidiaryStructure.isSome then
     throw (review .invalid "duplicateSubsidiaryView" "Reg. §1.351-1(c)(4)" "use either a complete adjusted asset view or direct subsidiary ownership data")
@@ -3360,7 +3420,10 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let mut historicalTaxable := false
   for historical in [false,true] do
     let subgroup := potential.filter (fun p => (p.lots.isEmpty && !historical) ||
-      p.lots.any (fun l => protectedLot p l == historical))
+      p.lots.any (fun l => protectedLot p l == historical && !inPurchase p l))
+    let purchases := potential.filter fun p =>
+      p.lots.any (fun l => protectedLot p l == historical && inPurchase p l)
+    excluded := excluded ++ purchases.map (·.id)
     if !subgroup.isEmpty then
       let investmentTest := companyTest historical
       if let .error issue := investmentTest then
@@ -3370,6 +3433,8 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
         excluded := excluded ++ subgroup.map (·.id)
         if historical then historicalTaxable := true
       else exempt := exempt ++ subgroup.map (·.id)
+  let propertyOnly := fun (p : Transferor) =>
+    {p with services := 0, restrictedServiceAwards := none, nonsecurityClaim := 0, accruedInterest := 0, issuerDebtFacts := none}
   let mut qualifying := []
   let mut failed := []
   let mut qualifiedBlocks := []
@@ -3377,26 +3442,31 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   for p in x.parties do
     if excluded.contains p.id && exempt.contains p.id then
       if !directContractSplit || x.international.isSome || x.integration != .independent then throw contractSplitIssue
-      let (covered,rest) ← splitContractParty p
-      let (q,t) := if historicalTaxable then (rest,covered) else (covered,rest)
-      if q.1.stockValue == 0 || t.1.stockValue == 0 then
-        -- A purchase can change the diversification analysis. A separately
-        -- established later diversification plan settles that condition for both arms.
-        if (q.1.stockValue+q.1.nonqualifiedPreferred == 0 || t.1.stockValue+t.1.nonqualifiedPreferred == 0) &&
-            !x.investment.laterDiversification then throw contractSplitIssue
-        if q.1.stockValue == 0 then
-          failed := failed ++ [p]
-          continue
+      let (covered,rest) ← match splits.lookup p.id with
+        | some pair => pure pair
+        | none => splitContractParty p x.date
+      let coveredPurchase := covered.1.stockValue + covered.1.nonqualifiedPreferred == 0
+      let currentPurchase := rest.1.stockValue + rest.1.nonqualifiedPreferred == 0
+      let (q,t) := if coveredPurchase || (!currentPurchase && historicalTaxable) then (rest,covered) else (covered,rest)
+      if q.1.stockValue == 0 then
+        failed := failed ++ [p]
+        continue
       -- Vested service and creditor shares settle once on the taxable side and
       -- never consume the consideration or basis of either property block.
-      qualifying := qualifying ++ [{q.1 with services := 0, restrictedServiceAwards := none, nonsecurityClaim := 0, accruedInterest := 0, issuerDebtFacts := none}]
+      qualifying := qualifying ++ [propertyOnly q.1]
       failed := failed ++ [t.1]
       qualifiedBlocks := (p.id,q.2) :: qualifiedBlocks
       taxableBlocks := (p.id,t.2) :: taxableBlocks
     else if qualifiesForControl p.id && !excluded.contains p.id then qualifying := qualifying ++ [p]
+    else if let some (covered,current) := splits.lookup p.id then
+      if covered.1.stockValue + covered.1.nonqualifiedPreferred == 0 then
+        failed := failed ++ [propertyOnly covered.1,current.1]
+      else if current.1.stockValue + current.1.nonqualifiedPreferred == 0 then
+        failed := failed ++ [covered.1,propertyOnly current.1]
+      else failed := failed ++ [p]
     else failed := failed ++ [p]
   if qualifying.isEmpty then
-    return ← allTaxable "§1001: §351(e)(1) investment-company exchange"
+    return .taxable "§1001: §351(e)(1) investment-company exchange" (← auditedTaxable failed)
   -- The general basis treatment of a nonzero-basis outbound IP lot is
   -- distinct from the later repatriation rule. Such a lot cannot influence
   -- a different owner's §362(e)(1) test unless it is itself importation property.
@@ -4943,6 +5013,12 @@ private def targetPurchaseAmounts (p : Transferor) (priceBasis : Bool) : List Ta
 private def standaloneTargetBlocks := review .invalid "standaloneTargetBlocks" "§304(a), §1001"
   "identify every dated positive-price block sold by the same seller from the issuing corporation exactly once"
 
+private def settleDeemedTargetBlocks (date owner price : Nat) (reduceStock : Bool) (lots : List Lot) :
+    Except FormationReview (List DeemedTargetBlock304) := do
+  let deemed ← settle date {id := owner, lots := lots, stockValue := price, reduceStock := reduceStock}
+  return (lots.zip deemed.lots).map fun (lot, posting) =>
+    ⟨lot.id,lot.value,lot.basis,posting.corporateBasis,deemed.lossDuplicationLots.contains lot.id⟩
+
 private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
     (extra : List Nat) (priorCashSale : Bool) : Except FormationReview FormationResult := do
   let [seller] := x.parties | throw combinedIssue
@@ -5005,11 +5081,22 @@ private def assessStandaloneTargetBlocks (x : Exchange) (a : RelatedAcquisition)
   | .relatedRedemption r =>
     let ids := some (seller.lots.map (·.id))
     if r.exchangeTreatment != some true then
-      return .relatedRedemption {r with
+      -- The corporation acquires each deemed contribution parcel before
+      -- the redemption. E&P and residual shareholder basis affect §301
+      -- recovery without changing these §362 amounts or filing categories.
+      let deemed ← if r.priority.route == .brotherSister && r.exchangeTreatment == some false then
+        some <$> settleDeemedTargetBlocks x.date seller.id seller.cash
+          (a.reduceDeemedStock.getD seller.reduceStock) seller.lots
+        else pure none
+      let assessed := {r with
         purchasedTargetLotIds := ids
-        targetBasisReview := some combinedIssue
-        acquiredLotBasis := none
+        acquiredLotBasis := deemed.map (fun rows => (rows.map (·.corporateBasis)).sum)
         deemedLotCategories := none
+        deemedTargetBlocks := deemed}
+      if let (some acquiring, some issuing) := (r.acquiringDividend, r.issuingDividend) then
+        if deemed.isSome && acquiring+issuing == seller.cash then return .relatedRedemption assessed
+      return .relatedRedemption {assessed with
+        targetBasisReview := some combinedIssue
         sellerBasisAddedToAcquirerStock := none
         directDeemedBasisBounds := none
         returnedBasis := none
@@ -6908,7 +6995,8 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
           named.length != blocks.length || !blocks.all (fun l => named.contains l.id &&
             l.value > 0 && l.exposure == anchor.exposure && calendarDate l.acquired &&
             l.acquired ≤ snap.elim x.date (·.date)) then throw invalid
-      if group.isNone || !a.debts.isEmpty || p.cash != (blocks.map (·.value)).sum ||
+      let datedIndependent := s.timeline.isSome && (s.purchasesBeforeCompanion == some true || afterIssue.isSome)
+      if (group.isNone && !datedIndependent) || !a.debts.isEmpty || p.cash != (blocks.map (·.value)).sum ||
           a.separateCashPrice.any (· != p.cash) || a.separateNotePrice.isSome ||
           a.ratableCashExchange == some true || a.redemptionSchedule.isSome ||
           a.issuerSaleSchedule.isSome || a.retainedParentBasis.isSome || a.corporateDividend.isSome then
@@ -6982,12 +7070,8 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
           -- §304(a)(1) deems a single contribution by the seller. Apply the
           -- §362(e)(2) aggregate test to that contribution and assign any cut
           -- among its actual loss blocks before computing filing categories.
-          let deemed ← settle one.date {
-            id := seller.id, lots := blocks, stockValue := p.cash
-            reduceStock := a.reduceDeemedStock.getD seller.reduceStock}
-          let postings := (blocks.zip deemed.lots).map fun (l,b) =>
-            (⟨l.id,l.value,l.basis,b.corporateBasis,deemed.lossDuplicationLots.contains l.id⟩ :
-              DeemedTargetBlock304)
+          let postings ← settleDeemedTargetBlocks one.date seller.id p.cash
+            (a.reduceDeemedStock.getD seller.reduceStock) blocks
           return (p.id, .redemption {r with
             purchasedTargetLotIds := some (blocks.map (·.id))
             acquiredLotBasis := some ((postings.map (·.corporateBasis)).sum)
@@ -7218,6 +7302,29 @@ theorem redemption_gain_attribution (r : InKindRedemption) (l : Lot) (hs : List 
 private def inKindRedemptionInteraction := review .gap "inKindRedemptionInteraction" "§351(a), §§301, 302, 304, 311, 355"
   "trace other consideration, exchanges, attributed interests or corporate benefits under the linked redemption"
 
+private def obligationAtRedemption (r : InKindRedemption) : Except FormationReview (Option InKindObligationPosting) := do
+  let inconsistent := review .invalid "inKindObligationFacts" "§§301, 316; Wall, 164 F.2d 462"
+    "reconcile the unexercised purchase option or discharged primary duty to the contributor's obligation and the full property payment"
+  match r.purchaseTerms with
+  | some .declinedPurchaseOption =>
+    if r.personalPurchaseObligation then throw inconsistent
+    return none
+  | some (.dischargedPrimaryObligation price availableEP) =>
+    if !r.personalPurchaseObligation || price == 0 || price != r.propertyValueAtRedemption then throw inconsistent
+    let some earnings := availableEP | return some {
+      distributionAmount := some price
+      obligationReview := some (review .missing "inKindObligationEarnings" "§§301(c)(1), 316"
+        "establish the earnings and profits available when the issuer paid the personal purchase duty")}
+    let dividend := min price earnings
+    let nondividend := price-dividend
+    let remaining := if nondividend == 0 then none else some (review .missing "inKindObligationBasis" "§301(c)(2)–(3)"
+      "identify the stock basis available against the constructive distribution exceeding earnings and profits")
+    return some ⟨some price,some dividend,some nondividend,remaining⟩
+  | none =>
+    if !r.personalPurchaseObligation then return none
+    return some {obligationReview := some (review .missing "inKindObligationDischarge" "§§301, 316; Wall, 164 F.2d 462"
+      "establish whether the issuer's later redemption discharged the continuing shareholder's personal duty")}
+
 private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Except FormationReview FormationResult := do
   let trace := review .invalid "inKindRedemptionTrace" "§351(a), §§302, 311"
     "reconcile the contributor, corporate issuers, single contributed stock lot, departed shareholder’s block, consideration and dates"
@@ -7248,11 +7355,14 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       !(x.holdings.map (fun h => (h.owner,h.stockClass))).Nodup ||
       x.holdings.any (fun h => h.shares == 0 || x.holdings.any (fun k => h.stockClass == k.stockClass &&
         h.votesPerShare != k.votesPerShare)) then throw trace
+  let duty ← obligationAtRedemption r
   let direct := r.shareholderOutcome l x.holdings
   -- A direct swap substitutes G's original shares for the nominal issue to J.
-  if r.character != .separateSteps && c.shares != r.redeemedShares then throw interaction
+  if r.character != .separateSteps &&
+      (c.shares != r.redeemedShares || duty.any (·.distributionAmount.isSome)) then throw interaction
   if r.character == .shareholderExchange then return .inKindRedemption r.character (some direct) none none
-  let separateIssue := if r.attributedSharesAfter > 0 || r.qualifies355 || r.personalPurchaseObligation then
+  let separateIssue := if r.attributedSharesAfter > 0 || r.qualifies355 ||
+      (r.character == .unresolved && r.personalPurchaseObligation && r.purchaseTerms.isNone) then
       .error interaction else assessIndividualFormation {x with inKindRedemption := none}
   if let .error why := separateIssue then
     if r.character == .unresolved && why.kind != .invalid then
@@ -7269,7 +7379,7 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
     | _ => throw interaction
   let independent := direct.afterSeparateIssue basis stockBasis acquired ((l.value : Int) - l.basis) gain
   return .inKindRedemption r.character (if r.character == .unresolved then some direct else none)
-    (some independent) (some issue)
+    (some {independent with purchaseObligation := duty}) (some issue)
 
 private def validateProprietaryGroup (x : Exchange) (a : RelatedAcquisition) (g : ProprietaryGroup304) :
     Except FormationReview Unit := do

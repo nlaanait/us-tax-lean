@@ -5,7 +5,7 @@ import LegalProofs.USTax.Corporate.FormationReporting
 namespace Legal.USTax.Corporate
 open Lean
 
-deriving instance FromJson, ToJson for CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtSecuredBasisOrder, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
+deriving instance FromJson, ToJson for CourtBasisAuthorityKind, CourtBasisAuthority, CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtSecuredBasisOrder, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
 deriving instance ToJson for CourtAttributeCut, CourtDebtBalance, CourtLotCut, CourtSuccessorBasis, CourtCreditCut, CourtAttributeRange, CourtParcelRange
 
 deriving instance FromJson, ToJson for SurrenderParcel, RetainedParcel, SurrenderFinding, SurrenderHolder, ShareSurrender
@@ -16,7 +16,7 @@ deriving instance FromJson, ToJson for CouponAccrual, BondPrincipal, BondMarketD
 deriving instance ToJson for BondTreatment, PurchasedArrearsRetirementPosting, BondPosting, MarketDiscountPosting, BondSurrenderBounds, PendingMarketDiscount
 deriving instance FromJson, ToJson for AwardEvent83, ServiceAward83
 deriving instance ToJson for AwardPosting83, PayerCashPosting, FounderPricePropertyPosting, AwardPropertySharePortion
-deriving instance FromJson, ToJson for RedemptionCharacter, InKindRedemption
+deriving instance FromJson, ToJson for RedemptionCharacter, InKindPurchaseTerms, InKindRedemption
 deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleOwnerFacts
 deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
 deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, ReportingFacts
@@ -89,12 +89,12 @@ instance : ToJson TaxableAssetLossReview where
 
 deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
 
-deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, RedemptionOutcome
+deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, InKindObligationPosting, RedemptionOutcome
 deriving instance ToJson for StocklessReferralOwner
 deriving instance ToJson for StocklessOperatingTransfer
 
 deriving instance ToJson for PendingOutboundBasis
-deriving instance ToJson for CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
+deriving instance ToJson for CourtJointBasis, CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
 deriving instance ToJson for SaleClosingFiling, Filing351
 
 /-- Reject extra fields even when a similarly named optional field has a default. -/
@@ -169,6 +169,13 @@ private def readExchange (input : Json) : Except String Exchange := do
 private def classesJson (classes : List (Nat × Nat × Nat)) : Json :=
   toJson (classes.map fun (id,shares,basis) =>
     Json.mkObj [("stockClass",toJson id),("shares",toJson shares),("basis",toJson basis)])
+
+private def redemptionOutcomeJson (outcome : Option RedemptionOutcome) : Json :=
+  match outcome with
+  | none => Json.null
+  | some result =>
+    let json := toJson result
+    if result.purchaseObligation.isNone then withoutKey "purchaseObligation" json else json
 
 private def filingJson (report : Filing351) : Json :=
   let json := withoutKey "exemptCorporateStatement" (toJson report)
@@ -345,7 +352,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       ("separateFormation",match separate with | some case => formationJson x case | none => Json.null)]
   | .inKindRedemption character direct separate issue =>
     Json.mkObj ([("status",toJson "inKindRedemption"),("character",toJson character),
-      ("shareholderExchange",toJson direct),("separateSteps",toJson separate)] ++
+      ("shareholderExchange",redemptionOutcomeJson direct),("separateSteps",redemptionOutcomeJson separate)] ++
       match issue with | some (.undeterminedLeg why) => [("separateReview",reviewJson why)] | _ => [])
   | .foreignBranchTransfer before rows =>
     Json.mkObj [("status","foreignBranchTransfer"),("formationBeforeBranchAdjustments",formationJson x before),
