@@ -159,7 +159,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.pendingCourtGControlGroup ..) => "pendingCourtGControlGroup"
   | .ok (.awardAndPropertyIssue ..) => "awardAndPropertyIssue"
   | .ok (.pendingIndependentAward ..) => "pendingIndependentAward"
-  | .ok (.pendingFounderGift ..) => "pendingFounderGift"
+  | .ok (.pendingFounderGift ..) | .ok (.pendingFounderGiftPools ..) => "pendingFounderGift"
   | .ok (.stockConduitRedemption ..) => "stockConduitRedemption"
   | .ok (.pendingPurchasedArrears ..) => "pendingPurchasedArrears"
   | .ok (.pendingPurchasedClaims ..) => "pendingPurchasedClaims"
@@ -1679,7 +1679,9 @@ def courtRetainedNote (paid : Nat) : Exchange :=
 def fullCourt (g : Bool) : Exchange := {
   date := 20250630, parties := [{founder 0 100 40 with issuedClasses := [⟨0,100,100⟩]}],
   holdings := [⟨2,0,100,1⟩], bankruptcyStockForDebt := true, bankruptcyStockUsed := some 100,
-  reorganizationPlan := g, courtG := if g then some ⟨true,true,true,true,none⟩ else none,
+  reorganizationPlan := g, courtG := if g then some {
+    corporatePartiesAndContinuity := true, courtApprovedPlan := true
+    substantiallyAllAssets := true, distributesAllProperties := true} else none,
   courtPayments := some [{courtPayment 100 40 with claim := some ⟨110,90,true,true,none,none⟩}]}
 #guard match form (fullCourt true) with
   | .ok (.courtPlan (some true) [c] _) => c.assets.map (·.recognized) == [some 0] &&

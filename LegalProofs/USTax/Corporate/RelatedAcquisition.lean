@@ -518,6 +518,9 @@ structure RelatedAcquisition where
   /-- For §302(a), the issuing-company stock actually sold. Value and basis refer
   to the contributed issuer lot, and redeemedValue identifies the part sold for cash. -/
   issuerSaleSchedule : Option RedemptionSchedule304 := none
+  /-- Documented selling costs charged to the stock actually sold for the
+  combination of cash and the purchaser note, within the target's total costs. -/
+  jointNoteRedemptionSellingCosts : Option Nat := none
   bankFormation : Option BankFormation304 := none
   redemption : Option RedemptionFacts304 := none
   proprietaryGroup : Option ProprietaryGroup304 := none
@@ -848,7 +851,16 @@ structure DeemedTargetBlock304 where
   lossDuplication : Bool
   deriving Repr, BEq
 
+/-- Independently traced price components of the same target parcel. -/
+structure JointTargetPrice304 where
+  cash : Nat
+  purchaserNote : Nat
+  issuerStock : Nat
+  deriving Repr, BEq
+
 structure RelatedPosting where
+  jointTargetPrice : Option JointTargetPrice304 := none
+  jointCompanionPrices : Option (List (Nat × JointTargetPrice304)) := none
   deemedTargetBlocks : Option (List DeemedTargetBlock304) := none
   targetPurchaseAmounts : Option (List TargetPurchaseAmount304) := none
   targetBasisReview : Option FormationReview := none

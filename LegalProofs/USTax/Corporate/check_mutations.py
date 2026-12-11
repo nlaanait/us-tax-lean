@@ -348,15 +348,15 @@ def tx : Exchange := {
     lots := [⟨7,.security 20 2,120,20,true,20200101⟩]}],
   holdings := [⟨0,0,5,1⟩,⟨1,0,1,1⟩], inKindRedemption := some facts}
 #guard match form tx with
-  | .ok (.inKindRedemption .unresolved (some a) (some b) _) =>
-    a.contributorRecognized == some 100 && a.corporateGain == 0 &&
-    b.contributorRecognized == some 0 && b.corporateGain == 100
+  | .ok (.inKindRedemption .unresolved (some a) (some b) ..) =>
+    a.contributorRecognized == some 100 && a.corporateGain == some 0 &&
+    b.contributorRecognized == some 0 && b.corporateGain == some 100
   | _ => false
 """
     yield ("Formation", "direct.afterSeparateIssue basis stockBasis acquired",
            "direct.afterSeparateIssue l.value stockBasis acquired", redemption_probe)
-    yield ("Formation", "if r.character == .unresolved then some direct else none",
-           "if r.character == .shareholderExchange then some direct else none", redemption_probe)
+    yield ("Formation", "let keepDirect := r.character == .unresolved && directReview.isNone",
+           "let keepDirect := r.character == .shareholderExchange && directReview.isNone", redemption_probe)
     yield ("IssuerSecurity", "s.principal == .outstanding && s.purchasedArrears > 0",
            "s.principal == .outstanding && s.purchasedArrears > s.openingBasis",
            """import LegalProofs.USTax.Corporate.IssuerSecurity

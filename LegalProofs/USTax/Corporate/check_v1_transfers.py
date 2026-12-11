@@ -2038,6 +2038,37 @@ def check_v1_transfers(executable: Path):
         assert result["status"] == "stockConduitRedemption", result
         assert [gain(result["separateFormation"], i) for i in range(3)] == [0, 0, 0]
         assert (result["shareholderExchange"] is None) == (character == "separateSteps")
+    prescribed_values = [dict(owner=0,acquiredStockValue=1200000,buyerCashPaid=200000),
+                         dict(owner=1,acquiredStockValue=1100000,buyerCashPaid=100000)]
+    distribution = dict(distributedStockValue=3000000,departingStockBasis=400000,exchangeTreatment302=True)
+    counterfactual = dict(independent,character="unresolved",directValues=prescribed_values,separateDistribution=distribution)
+    two = run(issues,cap,date=20250228,stockConduitRedemption=counterfactual)
+    assert [row["recognized"] for row in two["shareholderExchange"]["participantPostings"]] == [331334,331334], two
+    actual = two["separateDistribution"]
+    assert actual["corporateBasis"] == 2005998 and actual["corporateGain"] == 994002, actual
+    assert actual["departingRecognized"] == 2600000 and actual["departingPropertyBasis"] == 3000000, actual
+    unknown_inside = run([],cap,date=20250228,stockConduitRedemption=counterfactual)["separateDistribution"]
+    assert unknown_inside["corporateGain"] is None and unknown_inside["departingRecognized"] == 2600000, unknown_inside
+    assert unknown_inside["basisReview"]["code"] == "conduitRedemptionBasis", unknown_inside
+
+    # A stock-only contribution by a fourth owner can be assessed separately
+    # when its issuance follows the independently established shareholder swap.
+    companion = party(3,[lot(3,400,200)],stockValue=400,
+                      issuedClasses=[dict(stockClass=0,shares=200,value=400)])
+    direct_with_companion = dict(conduit,companionIssueAfterSwap=True)
+    separate_leg = run([companion],cap,date=20250228,stockConduitRedemption=direct_with_companion)
+    assert separate_leg["shareholderExchange"] == historical["shareholderExchange"], separate_leg
+    assert separate_leg["directCompanion"]["status"] == "taxable" and gain(separate_leg["directCompanion"],3) == 200, separate_leg
+    pending_companion = run([companion],cap,date=20250228,stockConduitRedemption=conduit)
+    assert pending_companion["directCompanion"]["code"] == "redemptionCompanionTiming", pending_companion
+    untraced_regime = run([companion],cap,date=20250228,foreignParty=True,
+                         stockConduitRedemption=dict(direct_with_companion,character="unresolved"))
+    assert untraced_regime["shareholderExchange"] == historical["shareholderExchange"], untraced_regime
+    assert untraced_regime["separateFormation"]["code"] == untraced_regime["directCompanion"]["code"] == (
+        "inKindRedemptionInteraction"), untraced_regime
+    duplicate_values = dict(conduit,directValues=prescribed_values*2)
+    assert run([],cap,date=20250228,stockConduitRedemption=duplicate_values)["code"] == "stockConduitTrace"
+    assert run(issues,cap,date=20250228,stockConduitRedemption=conduit)["code"] == "stockConduitTrace"
     missing = run([], cap, date=20250228, stockConduitRedemption=dict(conduit, character="unresolved"))
     assert missing["separateFormation"]["code"] == "independentRedemptionIssue"
 

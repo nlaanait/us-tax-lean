@@ -1168,37 +1168,54 @@ theorem blockControl304_credit_once (b : ControlBlock304) (bs : List ControlBloc
 /-- For every trace and basis of a qualifying principal security, the §354
 exchange recognizes zero and preserves the holder's basis in replacement stock. -/
 theorem courtG_security_basis (p : Transferor) (r : CourtPayment) (c : CourtClaim)
-    (claim : r.claim = some c) (security : c.security = true) (stockOnly : r.creditorBoot (p.distributedAssets.getD []) = 0) (noWarrants : r.warrantValue = 0) :
+    (claim : r.claim = some c) (security : c.security = true) (stockOnly : r.creditorBoot (p.distributedAssets.getD []) = 0) (noWarrants : r.warrantValue = 0)
+    (noReplacement : r.replacementSecurity = none) :
     (courtPost p r (some true)).creditorRecognized = some 0 ∧
     (courtPost p r (some true)).creditorStockBasis = some c.holderBasis := by
-  simp [courtPost, claim, security, stockOnly, bootGain, courtSecurityBases, noWarrants]
+  simp [courtPost, noReplacement, claim, security, stockOnly, bootGain, courtSecurityBases, noWarrants]
 
 theorem courtG_boot_recognition (p : Transferor) (r : CourtPayment) (c : CourtClaim)
-    (claim : r.claim = some c) (security : c.security = true) (noWarrants : r.warrantValue = 0) :
+    (claim : r.claim = some c) (security : c.security = true) (noWarrants : r.warrantValue = 0)
+    (noReplacement : r.replacementSecurity = none) :
     (courtPost p r (some true)).creditorRecognized = some (Int.ofNat (min (r.claimPayment-c.holderBasis) (r.creditorBoot (p.distributedAssets.getD [])))) ∧
     (courtPost p r (some true)).creditorStockBasis =
       some (c.holderBasis + min (r.claimPayment-c.holderBasis) (r.creditorBoot (p.distributedAssets.getD [])) - (r.creditorBoot (p.distributedAssets.getD []))) := by
-  simp [courtPost, claim, security, bootGain, courtSecurityBases, noWarrants]
+  simp [courtPost, noReplacement, claim, security, bootGain, courtSecurityBases, noWarrants]
 
 /-- §356 caps recognized gain at actual boot for every mix of shares, common
 warrants and other consideration, including a claim receiving no shares. -/
 theorem courtG_recognition (p : Transferor) (r : CourtPayment) (c : CourtClaim)
-    (claim : r.claim = some c) (security : c.security = true) :
+    (claim : r.claim = some c) (security : c.security = true)
+    (noReplacement : r.replacementSecurity = none) :
     (courtPost p r (some true)).creditorRecognized =
       some (Int.ofNat (min (r.claimPayment-c.holderBasis) (r.creditorBoot (p.distributedAssets.getD [])))) := by
-  simp [courtPost, claim, security, bootGain]
+  simp [courtPost, noReplacement, claim, security, bootGain]
 
 /-- A common warrant shares in the adjusted §358 basis in proportion to FMV.
 The two numerators remain exact even before unit refinement. -/
 theorem courtG_warrant_basis (p : Transferor) (r : CourtPayment) (c : CourtClaim)
-    (claim : r.claim = some c) (security : c.security = true) (positive : r.warrantValue ≠ 0) :
+    (claim : r.claim = some c) (security : c.security = true) (positive : r.warrantValue ≠ 0)
+    (noReplacement : r.replacementSecurity = none) :
     let issued := p.distributedAssets.getD []
     let b := c.holderBasis + bootGain r.claimPayment c.holderBasis (r.creditorBoot issued) - r.creditorBoot issued
     let post := courtPost p r (some true)
     post.creditorStockBasis = some (b*r.value issued) ∧
       post.creditorWarrantBasis = some (b*r.warrantValue) ∧
       post.creditorBasisDenominator = r.value issued+r.warrantValue := by
-  simp [courtPost,claim,security,courtSecurityBases,positive]
+  simp [courtPost, noReplacement,claim,security,courtSecurityBases,positive]
+
+/-- Only the value above old stated principal enters §356 boot for the
+validated at-par replacement security. The old adjusted issue price does
+not determine the security principal eligible for nonrecognition. -/
+theorem courtG_replacementSecurity_gain (p : Transferor) (r : CourtPayment)
+    (c : CourtClaim) (n : CourtReplacementSecurity)
+    (claim : r.claim = some c) (security : c.security = true)
+    (replacement : r.replacementSecurity = some n) :
+    let qualifying := min n.oldStatedPrincipal n.newStatedPrincipal
+    let delivered := r.creditorBoot (p.distributedAssets.getD []) - qualifying
+    (courtPost p r (some true)).creditorRecognized =
+      some (Int.ofNat (bootGain r.claimPayment c.holderBasis delivered)) := by
+  simp [courtPost,claim,security,replacement,Option.filter]
 
 /-- Every nonsecurity recourse claim uses ordinary recognition even while
 the asset reorganization is disputed. A nonnegative gain requires no loss finding. -/

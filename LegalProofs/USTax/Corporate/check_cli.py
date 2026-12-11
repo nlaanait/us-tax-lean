@@ -3095,6 +3095,12 @@ def check_authorities(executable: Path) -> None:
         # At 4/6 the formal issue itself is taxable. Control is measured at issue.
         weak = assess("separateSteps",shares=(4,1,1))["separateSteps"]
         assert (weak["contributorRecognized"],weak["corporateBasisBeforeDistribution"],weak["corporateGain"]) == (100,120,0)
+        losing = dict(p,lots=[dict(p["lots"][0],basis=150)])
+        partially_known = run([losing],[4,1,1],inKindRedemption=dict(facts,character="unresolved"))
+        assert partially_known["separateReview"]["code"] == "allowableLoss", partially_known
+        separate = partially_known["separateSteps"]
+        assert separate["departingRecognized"] == 70 and separate["corporateGain"] is None, separate
+        assert separate["contributorStockBasis"] is None and separate["contributorRecognized"] is None, separate
         for character in ("separateSteps","shareholderExchange"):
             third = assess(character,shares=(4,1,1))[character]
             assert [(h["owner"],h["shares"]) for h in third["finalHoldings"]] == [(0,4),(2,1)]
@@ -3132,15 +3138,78 @@ def check_authorities(executable: Path) -> None:
             row = assess("shareholderExchange",propertyValueAtRedemption=10,
                          contributorLossAllowed=allowed,departingLossAllowed=allowed)["shareholderExchange"]
             assert (row["contributorRecognized"],row["departingRecognized"]) == ((-10,-40) if allowed else (0,0))
-        for change in (dict(attributedSharesAfter=2),dict(qualifies355=True)):
-            assert assess("separateSteps",**change)["code"] == "inKindRedemptionInteraction"
-            partial = assess("unresolved",**change)
-            assert partial["shareholderExchange"] == both["shareholderExchange"]
-            assert partial["separateSteps"] is None and partial["separateReview"]["code"] == "inKindRedemptionInteraction"
+        pending_character = assess("unresolved",attributedSharesAfter=2)
+        assert pending_character["shareholderExchange"] == both["shareholderExchange"], pending_character
+        outcome = pending_character["separateSteps"]
+        assert outcome["departingRecognized"] is None and outcome["corporateGain"] == 100, outcome
+        assert outcome["redemptionReview"]["code"] == "redemptionExchangeFinding", outcome
+        assert assess("separateSteps",attributedSharesAfter=2,exchangeTreatment302=True)["separateSteps"] == both["separateSteps"]
+        ownership = dict(votesBefore=dict(owned=3,outstanding=6),votesAfter=dict(owned=2,outstanding=5),
+                         commonBefore=dict(owned=3,outstanding=6),commonAfter=dict(owned=2,outstanding=5),
+                         ownsAnyStockAfter=True,disqualifyingSeries=False,otherExchangeGround=False)
+        boundary = assess("separateSteps",attributedSharesAfter=2,departingOwnership302=ownership,
+                          departingAvailableEP=120)["separateSteps"]
+        assert boundary["departingDistribution"]["dividend"] == 120, boundary
+        diluted = dict(ownership,votesAfter=dict(owned=1,outstanding=5),commonAfter=dict(owned=1,outstanding=5))
+        assert assess("separateSteps",attributedSharesAfter=1,departingOwnership302=diluted)["separateSteps"] == both["separateSteps"]
+        flawed = assess("separateSteps",attributedSharesAfter=2,departingOwnership302=diluted)
+        assert flawed["code"] == "inKindRedemptionTrace", flawed
+        dividend = assess("separateSteps",attributedSharesAfter=2,exchangeTreatment302=False)["separateSteps"]
+        assert dividend["departingRealized"] is None and dividend["corporateGain"] == 100, dividend
+        assert dividend["departingDistribution"]["allocationReview"]["code"] == "redemptionDistributionEarnings", dividend
+        lacking_basis = assess("separateSteps",attributedSharesAfter=2,exchangeTreatment302=False,
+                               departingAvailableEP=60)["separateSteps"]
+        assert lacking_basis["departingDistribution"]["allocationReview"]["code"] == "redemptionDistributionBasis", lacking_basis
+        dividend = assess("separateSteps",attributedSharesAfter=2,exchangeTreatment302=False,
+                          departingAvailableEP=60,stockBasisAvailable301=40)["separateSteps"]
+        assert dividend["departingDistribution"] == dict(amount=120,dividend=60,nondividend=60,
+                            basisReduction=40,gainAboveBasis=20,allocationReview=None), dividend
+        netting_requires_trace = assess("separateSteps",attributedSharesAfter=2,exchangeTreatment302=False,
+                                        equalizingCash=15,cashPaidToDeparting=False)["separateSteps"]
+        assert netting_requires_trace["redemptionReview"]["code"] == "redemptionCashSource", netting_requires_trace
+        unknown_split = assess("separateSteps",qualifies355=True)["separateSteps"]
+        assert unknown_split["corporateGain"] is None and unknown_split["departingRecognized"] == 0, unknown_split
+        assert unknown_split["redemptionReview"]["code"] == "redemptionSection355HoldingDate", unknown_split
+        assert unknown_split["corporationReview"]["code"] == "redemptionSection355Corporate", unknown_split
+        for exempt in (False,True):
+            result = assess("unresolved",qualifies355=True,redeemedAcquired=20200101,
+                            corporationNonrecognition355=exempt)
+            assert result["shareholderExchange"] == both["shareholderExchange"], result
+            split = result["separateSteps"]
+            assert (split["corporateGain"],split["departingRecognized"],split["departingPropertyBasis"]) == (
+                0 if exempt else 100,0,50), split
+            assert split["departingPropertyAcquired"] == 20200101, split
+        observed_input_pairs["redemptionShareholderDistribution"] = [
+            both["separateSteps"]["departingRecognized"], dividend["departingDistribution"]["gainAboveBasis"]]
         for changes in (dict(sourceIssue=3),dict(contributedLot=4),dict(redeemedShares=2),
-                        dict(departing=0),dict(redemptionDate=20250230),dict(acquirer=20)):
+                        dict(contributor=9),dict(departing=9),dict(departing=0),
+                        dict(redemptionDate=20250230),dict(acquirer=20)):
             assert assess("shareholderExchange",**changes)["code"] == "inKindRedemptionTrace"
-        assert assess("shareholderExchange",equalizingCash=1)["code"] == "inKindRedemptionInteraction"
+        cash_unknown = assess("unresolved",equalizingCash=1)
+        assert cash_unknown["directReview"]["code"] == "redemptionCashSource", cash_unknown
+        assert cash_unknown["separateSteps"]["redemptionReview"]["code"] == "redemptionCashSource", cash_unknown
+        assert cash_unknown["separateSteps"]["corporateGain"] == 100, cash_unknown
+        for buyer_paid in (True,False):
+            cash = assess("unresolved",equalizingCash=15,cashPaidToDeparting=buyer_paid)
+            old_stock = 120+(15 if buyer_paid else -15)
+            assert cash["shareholderExchange"]["contributorRecognized"] == 100, cash
+            assert cash["shareholderExchange"]["contributorStockBasis"] == old_stock, cash
+            assert all(cash[arm]["departingRecognized"] == old_stock-50 for arm in ("shareholderExchange","separateSteps")), cash
+            assert cash["separateSteps"]["corporateGain"] == 100, cash
+        mismatched = assess("unresolved",shares=(5,2),redeemedShares=2)
+        assert mismatched["shareholderExchange"]["finalHoldings"][0]["shares"] == 6, mismatched
+        assert mismatched["separateSteps"]["finalHoldings"][0]["shares"] == 5, mismatched
+        boot = dict(qualifies355=True,equalizingCash=15,cashPaidToDeparting=True,
+                    redeemedAcquired=20200101,corporationNonrecognition355=True)
+        unresolved_boot = assess("unresolved",**boot)["separateSteps"]
+        assert unresolved_boot["departingRecognized"] == 15, unresolved_boot
+        assert unresolved_boot["bootReview"]["code"] == "redemptionSection356Dividend", unresolved_boot
+        split_boot = assess("unresolved",**boot,bootDividendEffect355=True,departingAvailableEP=5)["separateSteps"]
+        assert (split_boot["departingBootDividend"],split_boot["departingBootGain"],
+                split_boot["departingPropertyBasis"],split_boot["corporateGain"]) == (5,10,50,0), split_boot
+        missing_cash = assess("unresolved",qualifies355=True,equalizingCash=15)["separateSteps"]
+        assert missing_cash["redemptionReview"]["code"] == "redemptionCashSource", missing_cash
+
         report = dict(acquirer=dict(name="V",ownReturn=9),transferors=[
             dict(owner=0,taxpayer=dict(name="J",ownReturn=8))],
             classes=[dict(stockClass=0,valuePerShare=120,venue="neither")],
@@ -3160,7 +3229,7 @@ def check_authorities(executable: Path) -> None:
         assert open_duty["reporting"] == base_filing["reporting"], open_duty
         assert open_duty["separateSteps"]["purchaseObligation"]["obligationReview"]["code"] == "inKindObligationDischarge", open_duty
         unresolved_duty = assess("unresolved",personalPurchaseObligation=True)
-        assert unresolved_duty["separateReview"]["code"] == "inKindRedemptionInteraction", unresolved_duty
+        assert unresolved_duty["separateSteps"]["purchaseObligation"]["obligationReview"]["code"] == "inKindObligationDischarge", unresolved_duty
         assert unresolved_duty["shareholderExchange"] == both["shareholderExchange"], unresolved_duty
         distribution = lambda ep: {"dischargedPrimaryObligation":dict(price=120,availableEP=ep)}
         for ep in (None,0,75,120,140):
@@ -3189,10 +3258,26 @@ def check_authorities(executable: Path) -> None:
             dict(personalPurchaseObligation=True,purchaseTerms={
                 "dischargedPrimaryObligation":dict(price=119,availableEP=120)})):
             assert assess("separateSteps",**updates)["code"] == "inKindObligationFacts", updates
-        assert assess("shareholderExchange",personalPurchaseObligation=True,
-                      purchaseTerms=distribution(120))["code"] == "inKindRedemptionInteraction"
+        integrated_duty = assess("unresolved",personalPurchaseObligation=True,purchaseTerms=distribution(120))
+        assert integrated_duty["directReview"]["code"] == "integratedRedemptionDuty", integrated_duty
+        assert integrated_duty["separateSteps"]["purchaseObligation"]["dividend"] == 120, integrated_duty
         pending = run([p],[5,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
-        assert pending["code"] == "compoundReporting",pending
+        assert pending["actualReview"]["code"] == "compoundReporting",pending
+        assert pending["redemptionAlternatives"]["shareholderExchange"]["statements"]["corporationStatement"] is None, pending
+        assert pending["redemptionAlternatives"]["separateSteps"]["statements"]["corporationStatement"] == base_filing["reporting"]["corporationStatement"], pending
+        companion = dict(founder(2,100,50),issuedClasses=[dict(stockClass=0,shares=1,value=100)])
+        companion_report = dict(report,transferors=report["transferors"] + [
+            dict(owner=2,taxpayer=dict(name="Other founder",ownReturn=10))])
+        records = dict(facts,character="unresolved",companionIssueAfterSwap=True)
+        out = run([p,companion],[5,1,1],inKindRedemption=records,reporting=companion_report)
+        assert out["directCompanion"]["status"] == "taxable" and out["separateFormation"]["status"] == "qualified", out
+        filing = out["reporting"]["redemptionAlternatives"]
+        assert filing["shareholderExchange"]["statements"]["corporationStatement"] is None, filing
+        assert len(filing["separateSteps"]["statements"]["transferorStatements"]) == 2, filing
+        open_companion = run([p,companion],[5,1,1],inKindRedemption=dict(records,companionIssueAfterSwap=None))
+        assert open_companion["directCompanion"]["code"] == "redemptionCompanionTiming", open_companion
+        assert open_companion["separateFormation"]["status"] == "qualified", open_companion
+        assert run([p],[5,1],inKindRedemption=records,foreignParty=True)["code"] == "inKindRedemptionInteraction"
         stable = run([p],[4,1,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
         assert stable["transferorStatements"] == [] and stable["corporationStatement"] is None,stable
 
@@ -5770,7 +5855,158 @@ def check_related_and_liabilities(executable: Path) -> None:
             ordinary_joint = run(p,relatedAcquisition=dict(undivided,ratableCashExchange=True),holdings=cap(votes))
             assert ordinary_joint == run(p,relatedAcquisition=None,holdings=cap(votes)), ordinary_joint
             known_joint = dict(undivided,ratableCashExchange=True,sellersInIssuer=control(50,50))
-            assert run(p,relatedAcquisition=known_joint,holdings=cap(votes))["code"] == "splitInstallmentNote"
+            unsupported = run(dict(p, distributedAssets=[]), relatedAcquisition=known_joint, holdings=cap(votes))
+            assert unsupported["code"] == "splitInstallmentNote", unsupported
+            split = run(p,relatedAcquisition=known_joint,holdings=cap(votes))
+            assert split["status"] == "stockPurchaseWithFormation", split
+            assert split["formation"]["kind"] == "missing", split
+            assert split["formation"]["code"] == "jointNoteRedemptionCharacter", split
+            den = split["amountDenominator"]
+            known = split["stockPurchase"]["posting"]
+            assert {k: Fraction(v, den) for k,v in known["jointTargetPrice"].items()} == {
+                "cash": Fraction(20, 3), "purchaserNote": 30, "issuerStock": Fraction(40, 3)}, known
+            (companion_lot, companion_price), = known["jointCompanionPrices"]
+            assert companion_lot == 1 and {k: Fraction(v, den) for k,v in companion_price.items()} == {
+                "cash": Fraction(40, 3), "purchaserNote": 20, "issuerStock": Fraction(200, 3)}, known
+            treated = dict(known_joint, redemption=dict(facts["redemption"], otherExchangeGround=True),
+                           issuerSaleSchedule="uniformIssue")
+            unknown_expenses = run(p, relatedAcquisition=treated, holdings=cap(votes))
+            before = unknown_expenses["stockPurchase"]["posting"]
+            assert before["sellerBasisOfStockSold"] is not None and before["sellerRealizedGain"] is None
+            assert before["redemptionNote"] is None
+            assert unknown_expenses["formation"]["code"] == "jointNoteStockExpenses", unknown_expenses
+            unknown_shares = run(p, relatedAcquisition=dict(treated, issuerSaleSchedule=None), holdings=cap(votes))
+            assert unknown_shares["formation"]["code"] == "jointNoteSoldShares", unknown_shares
+            assert unknown_shares["stockPurchase"]["posting"]["jointTargetPrice"] == known["jointTargetPrice"]
+            retained_expense = run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=4),
+                                   holdings=cap(votes))
+            assert retained_expense["formation"]["kind"] == "gap"
+            assert retained_expense["formation"]["code"] == "splitInstallmentNote", retained_expense
+            assert retained_expense["stockPurchase"]["posting"]["sellerRealizedGain"] is not None
+            allocated = run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=5), holdings=cap(votes))
+            assert run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=6),
+                       holdings=cap(votes))["code"] == "jointNoteRedemptionExpenses"
+            den = allocated["amountDenominator"]
+            bought = allocated["stockPurchase"]["posting"]
+            assert Fraction(bought["sellerBasisOfStockSold"], den) == Fraction(22, 3), bought
+            assert Fraction(bought["sellerRealizedGain"], den) == Fraction(73, 3), bought
+            assert [Fraction(row["gain"], den) for row in bought["redemptionNote"]["years"]] == [
+                Fraction(146, 33), Fraction(219, 11)], bought
+            assert allocated["formation"]["status"] == "qualified", allocated["formation"]
+            operating, = allocated["formation"]["postings"]
+            lots = {row["lot"]: row for row in operating["lots"]}
+            assert Fraction(lots[0]["corporateBasis"], den) == Fraction(8, 3), lots
+            assert lots[0]["recognized"] == 0, lots
+            assert Fraction(lots[1]["recognized"], den) == Fraction(100, 3), lots
+            assert Fraction(lots[1]["corporateBasis"], den) == Fraction(220, 3), lots
+            companion_note, = operating["installment"]
+            assert Fraction(companion_note["closingGain"], den) == Fraction(100, 3), companion_note
+            assert Fraction(companion_note["contractPrice"], den) == Fraction(100, 3), companion_note
+            assert Fraction(operating["aggregateStockBasis"], den) == Fraction(128, 3), operating
+            below = run(p, relatedAcquisition=dict(treated, jointNoteRedemptionSellingCosts=5,
+                sellersInAcquirer=control(79,79)), holdings=cap(79))
+            assert below["formation"]["status"] == "taxable", below
+            taxed, = below["formation"]["postings"]
+            amounts = {row["lot"]: Fraction(row["recognized"], below["amountDenominator"])
+                       for row in taxed["assetResults"]}
+            assert amounts == {0: Fraction(32, 3), 1: 60}, taxed
+            no_cost = dict(p, issuedClasses=[dict(stockClass=0, shares=80, value=80)],
+                           purchaseNote=dict(note, lots=[dict(stock_note, sellingCosts=0), issue_note]))
+            dividend = run(no_cost, relatedAcquisition=dict(known_joint, individualSeller=True,
+                distributionStockBasis=None, redemption=dict(facts["redemption"], otherExchangeGround=False)),
+                holdings=cap(votes))
+            red = dividend["stockPurchase"]["posting"]
+            den = dividend["amountDenominator"]
+            assert [row["gain"] for row in red["redemptionNote"]["years"]] == [0, 0], red
+            assert Fraction(red["redemptionNote"]["issueNoteBasis"], den) == 30, red
+            assert Fraction(red["beforeRedemptionBasis"], den) == 50, red
+            qualified, = dividend["formation"]["postings"]
+            assert dividend["formation"]["status"] == "qualified", dividend
+            assert Fraction(qualified["aggregateStockBasis"], den) == 50, qualified
+            lots = {row["lot"]: row for row in qualified["lots"]}
+            assert Fraction(lots[0]["corporateBasis"], den) == 10, lots
+            assert Fraction(lots[1]["recognized"], den) == Fraction(100, 3), lots
+
+
+    # Thirty in cash is allocated by the closing-value schedule and the
+    # $20 target note supplies the rest of the $30 corporate dividend.
+    # Uniform deemed shares carry 30/110 of the $50 opening stock basis.
+    note_tax = dict(debt_stock, principal=20,
+                    receipts=[dict(paid,principal=20,interestIncome=3)])
+    equip_finance = dict(debt_stock, lot=1, principal=20, method="electedOut",
+                        receipts=[dict(paid,principal=20,interestIncome=2)])
+    corporate_holder = dict(seller, lots=[dict(stock,value=50,basis=10),
+                                           dict(equipment,id=1,value=100,basis=40)],
+                            cash=30, otherBoot=40, stockValue=80,
+                            issuedClasses=[dict(stockClass=0,shares=80,value=80)],
+                            purchaseNote=dict(note,lots=[note_tax,equip_finance]))
+    for deduction in (None, 10, 20):
+        record = dict(exDividendDate=template["date"],
+                      blocks=[dict(id=0,proceeds=30,basis=None,included=30,deduction=deduction)])
+        acq = dict(facts,ratableCashExchange=True,individualSeller=False,redemptionSchedule="uniformIssue",
+                   corporateDividend=record)
+        output = run(corporate_holder, relatedAcquisition=acq, holdings=cap(80))
+        assert output["status"] == "stockPurchaseWithFormation", output
+        sale_result = output["stockPurchase"]["posting"]
+        den = output["amountDenominator"]
+        assert Fraction(sale_result["beforeRedemptionBasis"],den) == 50, sale_result
+        assert Fraction(sale_result["redemptionNote"]["issueNoteBasis"],den) == 20, sale_result
+        row, = sale_result["corporateDividendBlocks"]
+        assert Fraction(row["openingBasisBounds"]["lower"],den) == Fraction(150,11), row
+        assert row["openingBasisBounds"]["lower"] == row["openingBasisBounds"]["upper"], row
+        formation = output["formation"]
+        if deduction is None:
+            assert formation["status"] == "qualifiedPendingRedemptionBasis", formation
+            assert formation["review"]["code"] == "corporateDividendReturn", formation
+            assert Fraction(formation["remainingBasisLower"],den) == Fraction(400,11), formation
+            assert Fraction(formation["remainingBasisUpper"],den) == 50, formation
+            shareholder, = formation["preRedemptionPostings"]
+        else:
+            assert formation["status"] == "qualified", formation
+            shareholder, = formation["postings"]
+            assert Fraction(shareholder["aggregateStockBasis"],den) == max(Fraction(400,11),50-deduction)
+            assert Fraction(row["extraordinaryGain"],den) == max(0,deduction-Fraction(150,11))
+        equipment_result = next(x for x in shareholder["lots"] if x["lot"] == 1)
+        assert Fraction(equipment_result["recognized"],den) == 40, equipment_result
+        assert Fraction(equipment_result["corporateBasis"],den) == 80, equipment_result
+
+    unclear = run(corporate_holder, relatedAcquisition=dict(acq,redemptionSchedule=None), holdings=cap(80))
+    pending = unclear["formation"]
+    assert pending["review"]["code"] == "corporateDividendReturn", unclear
+    assert Fraction(pending["remainingBasisLower"],unclear["amountDenominator"]) == 20, unclear
+    bad_block = dict(record["blocks"][0],basis=51)
+    bad_facts = dict(acq,redemptionSchedule=None,corporateDividend=dict(record,blocks=[bad_block]))
+    assert run(corporate_holder, relatedAcquisition=bad_facts, holdings=cap(80))["code"] == "jointNoteCorporateBasis"
+
+    # A joint ratable cash schedule puts exactly $20 of $60 on the
+    # $50 stock lot. Its traced $30 note supplies the rest. Compare this
+    # with settlement documents spelling out the same two prices.
+    for subsidiary, exchange_sale, reverse in product((False, True), repeat=3):
+        stock_note = dict(debt_stock, principal=30,
+                          receipts=[dict(paid, principal=30, interestIncome=3)])
+        issue_note = dict(debt_stock, lot=1, principal=20, method="electedOut",
+                          receipts=[dict(paid, principal=20, interestIncome=2)])
+        owner = dict(seller, lots=[dict(stock, value=50, basis=10),
+                                   dict(equipment, id=1, value=100, basis=40)],
+                     cash=60, otherBoot=50, stockValue=40,
+                     issuedClasses=[dict(stockClass=0, shares=20, value=40)],
+                     purchaseNote=dict(note, lots=[stock_note, issue_note]))
+        if reverse:
+            owner["lots"].reverse()
+            owner["purchaseNote"]["lots"].reverse()
+        acq = dict(facts, issuerInAcquirer=control(50 if subsidiary else 0, 0),
+                   redemption=dict(facts["redemption"], otherExchangeGround=exchange_sale))
+        traced = run(owner, relatedAcquisition=dict(acq, ratableCashExchange=True), holdings=cap(80))
+        explicit = run(owner, relatedAcquisition=dict(acq, separateNotePrice=50), holdings=cap(80))
+        assert traced == explicit and traced["status"] == "stockPurchaseWithFormation", traced
+        den = traced["amountDenominator"]
+        purchase = traced["stockPurchase"]["posting"]
+        assert purchase["priority"]["redemptionProperty"] == 50*den, purchase
+        assert [r["gain"] for r in purchase["redemptionNote"]["years"]] == (
+            [16*den, 24*den] if exchange_sale else [0, 0]), purchase
+        issue, = traced["formation"]["postings"]
+        installment, = issue["installment"]
+        assert installment["lot"] == 1 and installment["closingGain"] == 60*den, issue
 
     for votes in (79,80):
         wholly_financed_stock = dict(stock,value=50,basis=10)
@@ -7615,7 +7851,9 @@ def check_court_plan(executable: Path) -> None:
             k:v for k,v in compared.items() if k not in ("amountDenominator","reporting")}, on_residual
         assert on_residual["creditorPayments"][0]["assets"][0]["recognized"] == n-8, on_residual
         assert run(dict(together,courtRetainedConsideration=[])) == on_residual
-        assert run(dict(together,reorganizationPlan=True))["code"] == "splitInstallmentNote"
+        undecided = run(dict(together,reorganizationPlan=True))
+        assert undecided["status"] == "courtPlan" and undecided["typeG"] is None, undecided
+        assert undecided["remainingExchange"]["code"] == "courtRetainedNoteDelivery", undecided
 
         if not reverse:
             proportional = dict(together, courtRetainedConsideration=[],
@@ -7745,6 +7983,79 @@ def check_court_plan(executable: Path) -> None:
         assert c["debtorShareDispositionRecognized"] == (0 if not reorg or eligible else None)
         assert (c["assets"][0]["recognized"],c["assets"][0]["corporateBasis"],c["creditorRecognized"],
                 c["creditorStockBasis"],c["taxableDischarge"]) == (recognized,asset_basis,creditor_gain,stock_basis,0)
+    # The same $30 at-par purchaser note pays the same creditor while
+    # either financing its own parcel or sharing one price with stock.
+    for distinct, is_g, reverse in product((False, True), repeat=3):
+        debtor, = full["parties"]
+        if distinct:
+            parcels = [dict(debtor["lots"][0]), dict(debtor["lots"][0], id=1, value=30, basis=10)]
+        else:
+            parcels = [dict(debtor["lots"][0], value=130, basis=50)]
+        if reverse:
+            parcels.reverse()
+        pay = deepcopy(full["courtPayments"][0])
+        pay.update(assets=[dict(lot=l["id"], value=l["value"], basis=l["basis"]) for l in parcels],
+                   propertyLots=[22], noteAssetSources=[[22, 1 if distinct else 0]])
+        pay["claim"].update(adjustedIssuePrice=130, holderBasis=90)
+        debtor = dict(debtor, lots=parcels, otherBoot=30, distributedAssets=[dict(lot=22, value=30, basis=30)])
+        cond = dict(corporatePartiesAndContinuity=True, courtApprovedPlan=True,
+                    substantiallyAllAssets=True, distributesAllProperties=True)
+        txn = dict(full, parties=[debtor], courtPayments=[pay], reorganizationPlan=is_g,
+                   courtG=cond if is_g else None)
+        out = run(txn)
+        assert out["status"] == "courtPlan" and out["typeG"] is is_g, out
+        creditor, = out["creditorPayments"]
+        assert (creditor["creditorRecognized"], creditor["creditorStockBasis"]) == (
+            (30, 90) if is_g else (40, 100)), creditor
+        assert sum(a["recognized"] for a in creditor["assets"]) == (0 if is_g else 80), creditor
+        assert sum(a["corporateBasis"] for a in creditor["assets"]) == (50 if is_g else 130), creditor
+        invalid = dict(pay, noteAssetSources=[[22, 12345]])
+        assert run(dict(txn, courtPayments=[invalid]))["code"] == "courtNoteSource"
+
+    # The same $30 acquirer note can be a statutory replacement security.
+    # Old stated principal determines which face amount is boot, independently
+    # of the $130 adjusted issue price and the $90 adjusted basis.
+    for old_principal, is_g in product((20,30,40),(False,True)):
+        debtor, = full["parties"]
+        assets = [dict(debtor["lots"][0],value=130,basis=50)]
+        pay = deepcopy(full["courtPayments"][0])
+        pay.update(assets=[dict(lot=0,value=130,basis=50)],propertyLots=[22],
+                   noteAssetSources=[[22,0]], replacementSecurity=dict(lot=22,
+                     oldStatedPrincipal=old_principal,newStatedPrincipal=30,surrenderedFairValue=130))
+        pay["claim"].update(adjustedIssuePrice=130,holderBasis=90)
+        debtor = dict(debtor,lots=assets,otherBoot=30,distributedAssets=[dict(lot=22,value=30,basis=30)])
+        cond = dict(corporatePartiesAndContinuity=True,courtApprovedPlan=True,
+                    substantiallyAllAssets=True,distributesAllProperties=True)
+        transaction = dict(full,parties=[debtor],courtPayments=[pay],reorganizationPlan=is_g,
+                           courtG=cond if is_g else None)
+        answer = run(transaction)
+        assert answer["typeG"] is is_g, answer
+        credibility, = answer["creditorPayments"]
+        den = answer["amountDenominator"]
+        note = credibility["replacementSecurity"]
+        assert credibility["creditorProperty"] == [], credibility
+        q = min(old_principal,30)
+        assert Fraction(note["amountTreatedAsBoot"],den) == (30-q if is_g else 30), note
+        assert Fraction(credibility["creditorRecognized"],den) == (30-q if is_g else 40), credibility
+        assert Fraction(credibility["creditorStockBasis"],den) == (
+            Fraction(9000,100+q) if is_g else 100), credibility
+        assert Fraction(note["basis"],den) == (Fraction(90*q,100+q)+30-q if is_g else 30), note
+        if is_g:
+            pending = run(dict(transaction,courtG=dict(cond,courtApprovedPlan=False)))
+            pending_credit, = pending["creditorPayments"]
+            assert pending["typeG"] is None and pending_credit["creditorRecognized"] is None, pending
+            assert pending_credit["replacementSecurity"]["basis"] is None, pending_credit
+        bad = deepcopy(transaction)
+        bad["courtPayments"][0]["replacementSecurity"]["newStatedPrincipal"] = 29
+        assert run(bad)["code"] == "courtReplacementSecurity"
+        unequal = deepcopy(transaction)
+        unequal["courtPayments"][0]["replacementSecurity"]["surrenderedFairValue"] = 131
+        review = run(unequal)
+        if is_g:
+            assert review["kind"] == "gap" and review["code"] == "partialBankruptcy", review
+        else:
+            assert review["creditorPayments"][0]["creditorRecognized"] == credibility["creditorRecognized"]
+
     cash_plan = deepcopy(full)
     cash_plan.update(reorganizationPlan=True, courtG=dict(corporatePartiesAndContinuity=True,
                      courtApprovedPlan=True, substantiallyAllAssets=True, distributesAllProperties=True))
@@ -7948,6 +8259,36 @@ def check_court_plan(executable: Path) -> None:
                   dividendEffect=False)
     mixed_g.update(assetPlan=dict(target=0,acquirer=9,stockClass=0,shareholders=[equity]),
                    holdings=[holding(2,40),holding(4,60)])
+    # Replace the shareholder's $10 cash with the debtor's same-price
+    # at-par acquirer note, independently traced to the retained price.
+    funded = dict(lot=0, principal=10, qualifyingDebt=0, otherDebt=0,
+                  sellingCosts=0, recapture=0, method="eligible",
+                  receipts=[dict(date=20270630, principal=10, interestIncome=1)])
+    note_plan = deepcopy(mixed_g)
+    note_plan["parties"][0].update(cash=10, otherBoot=10,
+        purchaseNote=dict(due=20270630, useProposed351=False, lots=[funded]))
+    note_plan["assetPlan"]["shareholders"][0].update(cash=0, acquirerLots=[83])
+    undecided = run(note_plan)
+    assert undecided["status"] == "courtPlan" and undecided["typeG"] is None, undecided
+    assert undecided["remainingExchange"]["code"] == "courtRetainedNoteDelivery", undecided
+    known_payment, = undecided["creditorPayments"]
+    den = undecided["amountDenominator"]
+    assert Fraction(known_payment["stockValue"],den) == 40, known_payment
+    assert Fraction(known_payment["cashPaid"],den) == 10, known_payment
+    source, = known_payment["assets"]
+    assert (Fraction(source["value"],den),Fraction(source["basis"],den)) == (50,25), source
+    note_plan["courtG"]["retainedNoteDistributions"] = [[0, 83]]
+    known = run(note_plan)
+    assert known["status"] == "courtPlan" and known["typeG"] is True, known
+    direct = known["remainingExchange"]
+    assert direct["status"] == "assetReorganization", direct
+    known_holder, = direct["merger"]["shareholders"]
+    paid_in_cash, = run(mixed_g)["remainingExchange"]["merger"]["shareholders"]
+    assert (known_holder["recognized"], known_holder["blocks"][0]["replacementBasis"]) == (
+        paid_in_cash["recognized"], paid_in_cash["blocks"][0]["replacementBasis"]), known_holder
+    unexpected_delivery = dict(note_plan["courtG"], retainedNoteDistributions=[[0, 89]])
+    assert run(dict(note_plan, courtG=unexpected_delivery))["code"] == "courtRetainedNoteDistribution"
+
     for security, same_owner, outside in product((False,True),(False,True),(0,99,100)):
         z = deepcopy(mixed_g)
         z["courtPayments"][0]["claim"]["security"]=security
@@ -8932,10 +9273,105 @@ def check_investment_instruments(executable: Path) -> None:
     units = complete["amountDenominator"]
     assert [Fraction(e["payerBasis"],units) for e in complete["qualifiedPostings"][0]["outgoingFounderTransfers"]] == [
         Fraction(1,81),Fraction(1)],complete
-    # Two gifts with untraced source blocks still need a linked allocation.
-    two_transfers = dict(two,founderTransfers=[gift,gift])
-    unsupported_shares = cli_json([executable],input=json.dumps(two_transfers),text=True)
-    assert (unsupported_shares["kind"],unsupported_shares["code"]) == ("gap","partialInvestmentContract"),unsupported_shares
+    # Two donees cannot independently draw the same scarce current shares.
+    # Their historical-share draws lie in a common feasible stock register.
+    c = dict(b,id=2,lots=[dict(b["lots"][0],id=3,exposure=metals[0][0])])
+    grouped = dict(linked_contract,parties=[dict(a,stockValue=79),dict(b,stockValue=19),dict(c,stockValue=4)],
+                   holdings=[dict(owner=i,stockClass=0,shares=n,votesPerShare=1)
+                             for i,n in ((0,79),(1,19),(2,4))],
+                   founderTransfers=[dict(gift,shares=18),dict(gift,recipient=2,shares=3)])
+    grouped["reporting"] = dict(gift_reporting,transferors=[dict(owner=i,taxpayer=dict(
+        name=str(i),ownReturn=i)) for i in range(3)])
+    sequence = cli_json([executable],input=json.dumps(grouped),text=True)
+    assert sequence["status"] == "pendingFounderGiftPools",sequence
+    assert sequence["basisReview"]["code"] == "founderGiftPoolIdentification",sequence
+    pool, = sequence["giftPools"]
+    assert (pool["historicalShares"],pool["currentShares"]) == (81,19),pool
+    assert pool["historicalDraw"] == dict(lower=2,upper=21),pool
+    assert [(d["recipient"],d["shares"]) for d in pool["draws"]] == [(1,18),(2,3)],pool
+    assert sequence["originalFormation"]["status"] == "mixed",sequence
+    assert sequence["reporting"]["corporationStatement"]["property"]["other"]["marketValue"] == (
+        81*sequence["reporting"]["amountDenominator"]),sequence
+    adjusted = dict(grouped,founderTransfers=[dict(grouped["founderTransfers"][0],giftTaxBasisIncrease=1),
+                                              grouped["founderTransfers"][1]])
+    unavailable = cli_json([executable],input=json.dumps(adjusted),text=True)
+    assert unavailable["code"] == "partialInvestmentContract",unavailable
+    # Economic entitlements of 8.1 and 1.9 shares do not create
+    # fractional voting shares. A single documented share combines the remainders.
+    proportional_donee = dict(b,stockValue=20,lots=[dict(b["lots"][0],value=10,exposure=metals[0][0])])
+    fractional = dict(linked_contract,parties=[dict(a,stockValue=90),proportional_donee],
+        holdings=[dict(h,shares=n) for h,n in zip(controls,(9,2))],
+        reporting=dict(gift_reporting,classes=[dict(stockClass=0,valuePerShare=10,venue="neither")]))
+    missing_certificate = cli_json([executable],input=json.dumps(fractional),text=True)
+    assert missing_certificate["status"] == "pendingFounderGift",missing_certificate
+    assert missing_certificate["gift"]["gainBasis"] is None and (
+        missing_certificate["basisReview"]["code"] == "founderContractFractionalRegister"),missing_certificate
+    with_certificate = dict(fractional,parties=[dict(a,stockValue=90,issuedClasses=[
+        dict(stockClass=0,shares=9,value=90)],investmentContractPrice=dict(
+        shareCertificates=[dict(stockClass=0,consolidationReference="Register C-3 identifies the combined share")])),
+        dict(proportional_donee,issuedClasses=[dict(stockClass=0,shares=2,value=20)])])
+    mixed_pool = dict(with_certificate,parties=[
+        dict(with_certificate["parties"][0],stockValue=80,issuedClasses=[dict(stockClass=0,shares=8,value=80)]),
+        dict(proportional_donee,stockValue=30,issuedClasses=[dict(stockClass=0,shares=3,value=30)])],
+        holdings=[dict(h,shares=n) for h,n in zip(controls,(8,3))],founderTransfers=[gift,gift])
+    blended = cli_json([executable],input=json.dumps(mixed_pool),text=True)
+    assert blended["status"] == "pendingFounderGiftPools",blended
+    pool, = blended["giftPools"]
+    assert (pool["historicalShares"],pool["currentShares"],pool["consolidatedShares"]) == (8,1,1),pool
+    assert pool["earlierUnpricedShares"] == 0 and pool["historicalDraw"] == dict(lower=0,upper=2),pool
+    assert Fraction(pool["consolidatedBasis"],blended["amountDenominator"]) == 9+Fraction(1,81),pool
+    assert [d["earlierUnpricedDraw"] for d in pool["draws"]] == [0,0],pool
+    extra_opening = dict(mixed_pool,parties=[dict(mixed_pool["parties"][0],issuedClasses=[
+            dict(stockClass=0,shares=8,value=80)]),dict(mixed_pool["parties"][1],issuedClasses=[
+            dict(stockClass=0,shares=3,value=30)])],
+        holdings=[dict(h,shares=n) for h,n in zip(controls,(9,3))])
+    holdings_without_date = cli_json([executable],input=json.dumps(extra_opening),text=True)
+    pool, = holdings_without_date["giftPools"]
+    assert pool["earlierUnpricedShares"] == 0 and pool["otherUnpricedShares"] == 1,pool
+    assert [d["earlierUnpricedDraw"] for d in pool["draws"]] == [0,0],pool
+    assert pool["historicalDraw"] == dict(lower=0,upper=2),pool
+    dated = dict(extra_opening["parties"][0])
+    dated["investmentContractPrice"] = dict(dated["investmentContractPrice"],priorUnpricedStock=[
+        dict(stockClass=0,shares=1,closingReference="2024-01-10 grant register, before either property delivery")])
+    earlier_opening = dict(extra_opening,parties=[dated,extra_opening["parties"][1]])
+    with_earlier = cli_json([executable],input=json.dumps(earlier_opening),text=True)
+    pool, = with_earlier["giftPools"]
+    assert pool["earlierUnpricedShares"] == 1 and pool["otherUnpricedShares"] == 0,pool
+    assert pool["consolidatedShares"] == 1,pool
+    assert [d["earlierUnpricedDraw"] for d in pool["draws"]] == [1,0],pool
+    assert pool["historicalDraw"] == dict(lower=0,upper=1),pool
+    contemporary = dict(extra_opening,parties=[dict(extra_opening["parties"][0],services=10),
+                                              extra_opening["parties"][1]])
+    granted = cli_json([executable],input=json.dumps(contemporary),text=True)
+    pool, = granted["giftPools"]
+    assert pool["earlierUnpricedShares"] == 0 and pool["otherUnpricedShares"] == 1,pool
+    assert [d["earlierUnpricedDraw"] for d in pool["draws"]] == [0,0],pool
+    combined_history = dict(earlier_opening,holdings=[
+        dict(earlier_opening["holdings"][0],shares=10),earlier_opening["holdings"][1]])
+    unresolved_priority = cli_json([executable],input=json.dumps(combined_history),text=True)
+    pool, = unresolved_priority["giftPools"]
+    assert (pool["earlierUnpricedShares"],pool["otherUnpricedShares"]) == (1,1),pool
+    assert [d["earlierUnpricedDraw"] for d in pool["draws"]] == [None,None],pool
+    assert pool["historicalDraw"] == dict(lower=0,upper=1),pool
+    for source,expected in (("historical",Fraction(10,81)),("current",Fraction(10)),
+                            ("consolidated",9+Fraction(1,81))):
+        candidate = dict(with_certificate,founderTransfers=[dict(gift,sourceContract=source,
+            sourceIdentification=dict(certificate=dict(delivered=f"Delivered {source} certificate")))])
+        result = cli_json([executable],input=json.dumps(candidate),text=True)
+        assert result["status"] == "mixed",result
+        e, = result["qualifiedPostings"][0]["outgoingFounderTransfers"]
+        assert Fraction(e["payerBasis"],result["amountDenominator"]) == expected,e
+    # A separately negotiated cash payment included in the property price
+    # follows the contract's cash allocation and produces boot.
+    boot = dict(linked_contract,parties=[
+        dict(a,stockValue=98,cash=1,investmentContractPrice=dict(cash=1)),b],
+        holdings=[dict(h,shares=n) for h,n in zip(controls,(98,2))],
+        founderTransfers=[dict(gift,sourceContract="historical",
+            sourceIdentification=dict(certificate=dict(delivered="Delivered historical certificate")))])
+    settled_boot = cli_json([executable],input=json.dumps(boot),text=True)
+    assert settled_boot["status"] == "mixed",settled_boot
+    covered_posting, = settled_boot["qualifiedPostings"]
+    assert covered_posting["exchangeGain"]["total"] == settled_boot["amountDenominator"],settled_boot
     missing_stockless_portfolio = split_contract(metals,[0],party=stockless_price,investment=template["investment"])
     assert missing_stockless_portfolio["code"] == "poolExposureChange",missing_stockless_portfolio
 

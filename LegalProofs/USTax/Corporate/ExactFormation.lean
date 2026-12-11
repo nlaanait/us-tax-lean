@@ -73,6 +73,7 @@ private def scaleAcquisition (k : Nat) (a : RelatedAcquisition) : RelatedAcquisi
           potentialIssuingSource := a.potentialIssuingSource.map source
           separateCashPrice := a.separateCashPrice.map (k*·)
           separateNotePrice := a.separateNotePrice.map (k*·)
+          jointNoteRedemptionSellingCosts := a.jointNoteRedemptionSellingCosts.map (k*·)
           debts := a.debts.map fun b => {b with amount := k*b.amount}
           retainedParentBasis := a.retainedParentBasis.map (k*·)
           corporateDividend := a.corporateDividend.map fun f => {f with blocks := f.blocks.map fun b =>
@@ -104,12 +105,22 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           inKindRedemption := x.inKindRedemption.map fun r => {r with
             redeemedBasis := k*r.redeemedBasis, propertyValueAtRedemption := k*r.propertyValueAtRedemption,
             equalizingCash := k*r.equalizingCash,
+            departingAvailableEP := r.departingAvailableEP.map (k*·),
+            stockBasisAvailable301 := r.stockBasisAvailable301.map (k*·),
             purchaseTerms := r.purchaseTerms.map fun
               | .declinedPurchaseOption => .declinedPurchaseOption
               | .dischargedPrimaryObligation price earnings =>
                 .dischargedPrimaryObligation (k*price) (earnings.map (k*·))}
           stockConduitRedemption := x.stockConduitRedemption.map fun r => {r with
             equalizingCash := k*r.equalizingCash,
+            separateDistribution := r.separateDistribution.map fun facts => {facts with
+              distributedStockValue := k*facts.distributedStockValue,
+              departingStockBasis := k*facts.departingStockBasis,
+              availableEP := facts.availableEP.map (k*·),
+              stockBasisAvailable301 := facts.stockBasisAvailable301.map (k*·),
+              capitalContributionBasisIncrease := facts.capitalContributionBasisIncrease.map (k*·)},
+            directValues := r.directValues.map fun rows => rows.map fun row => {row with
+              acquiredStockValue := k*row.acquiredStockValue,buyerCashPaid := k*row.buyerCashPaid},
             blocks := r.blocks.map fun b => {b with basis := b.basis.map (k*·)},
             constructiveDividends := r.constructiveDividends.map fun ds =>
               ds.map fun d => {d with amount := k*d.amount}}
@@ -142,6 +153,9 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           bankruptcyStockUsed := x.bankruptcyStockUsed.map (k*·)
           courtTaxYears := x.courtTaxYears.map fun ys => ys.map (·.scale k)
           courtPayments := x.courtPayments.map fun ps => ps.map fun p => {p with
+            replacementSecurity := p.replacementSecurity.map fun n => {n with
+              oldStatedPrincipal := k*n.oldStatedPrincipal, newStatedPrincipal := k*n.newStatedPrincipal,
+              surrenderedFairValue := k*n.surrenderedFairValue}
             debtorCollateral := p.debtorCollateral.map fun rows => rows.map fun c => {c with value := k*c.value, basis := k*c.basis}
             commonWarrantAssets := p.commonWarrantAssets.map fun rows => rows.map fun s => {s with value := k*s.value, basis := k*s.basis}
             assets := p.assets.map fun s => {s with value := k*s.value, basis := k*s.basis}
@@ -249,7 +263,9 @@ def allocationRetryBudget (x : Exchange) : Nat :=
       (2 + (x.parties.flatMap (·.lots)).length)
   let rows := x.holdings.length
   let reconstruction := 2 * rows * (x.parties.length + x.cashUnderwritings.length)
-  let courtSites := 2 * (x.courtPayments.getD []).length + ((x.courtPayments.getD []).filter (·.commonWarrantAssets.isSome)).length
+  let payments := x.courtPayments.getD []
+  let courtSites := 2 * payments.length + (payments.filter (·.commonWarrantAssets.isSome)).length +
+    (payments.filter (·.replacementSecurity.isSome)).length
   let redemptionSites := x.relatedAcquisition.elim 0 fun a => match a.redemptionSchedule.orElse (fun _ => a.issuerSaleSchedule) with
     | some (.identified bs) => 2 * bs.length
     | some .uniformIssue => 2

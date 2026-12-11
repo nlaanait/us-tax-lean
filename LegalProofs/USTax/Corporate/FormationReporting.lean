@@ -25,6 +25,16 @@ structure StatementSet351 where
   exemptCorporateStatement : Option Statement351 := none
   deriving Repr, BEq
 
+structure RedemptionFilingView where
+  statements : Option StatementSet351 := none
+  issue : Option FormationReview := none
+  deriving Repr, BEq
+
+structure RedemptionFilingAlternatives where
+  shareholderExchange : RedemptionFilingView
+  separateSteps : RedemptionFilingView
+  deriving Repr, BEq
+
 structure SaleClosingFiling where
   sellers : List Nat
   statements : Option StatementSet351
@@ -45,6 +55,7 @@ structure Filing351 extends StatementSet351 where
   deemedReview : Option FormationReview := none
   actualReview : Option FormationReview := none
   saleClosings : Option (List SaleClosingFiling) := none
+  redemptionAlternatives : Option RedemptionFilingAlternatives := none
   awardProperty : Option StatementSet351 := none
   awardPropertyReview : Option FormationReview := none
   awardPriceProperty : Option StatementSet351 := none
@@ -246,7 +257,7 @@ private def founderIssuanceResult : FormationResult → FormationResult
   | .qualifiedPending qs _ => .qualified qs
   | .pendingFounderFormation qs ts _ => .mixed qs ts
   | .pendingDebtAllocation before .. | .pendingNoteSources before _ => founderIssuanceResult before
-  | .pendingIndependentAward _ _ _ _ _ before | .pendingFounderGift _ _ before |
+  | .pendingIndependentAward _ _ _ _ _ before | .pendingFounderGift _ _ before | .pendingFounderGiftPools _ _ before |
     .awardAndPropertyIssue _ _ _ before _ =>
     founderIssuanceResult before
   | result => result
@@ -717,6 +728,31 @@ private def directIssuanceStatements (physical : Exchange) (result : FormationRe
       return ← partialIssuanceStatements x qualified f [] issue denominator knownPreferred
   return {toStatementSet351 := ← actualStatements x result f [] denominator}
 
+private def redemptionStatementView (filing : Except FormationReview StatementSet351) : RedemptionFilingView :=
+  match filing with
+  | .ok result => {statements := some result}
+  | .error issue => {issue := some issue}
+
+private def filingForRedemption (character : RedemptionCharacter)
+    (direct separate : Except FormationReview StatementSet351) : Except FormationReview Filing351 := do
+  match character with
+  | .shareholderExchange => return {toStatementSet351 := ← direct}
+  | .separateSteps => return {toStatementSet351 := ← separate}
+  | .unresolved =>
+    if let (.ok a,.ok b) := (direct,separate) then
+      if a == b then return {toStatementSet351 := a}
+    return {
+      toStatementSet351 := emptyStatements
+      actualReview := some compoundReport
+      redemptionAlternatives := some ⟨redemptionStatementView direct,redemptionStatementView separate⟩}
+
+private def redemptionCompanionStatement (x : Exchange) (f : ReportingFacts)
+    (direct : Option FormationResult) (denominator : Nat) : Except FormationReview StatementSet351 := do
+  let some result := direct | return emptyStatements
+  if let .undeterminedLeg issue := result then throw issue
+  let facts := {f with transferors := f.transferors.filter (fun row => x.parties.any (·.id == row.owner))}
+  actualStatements x result facts [] (parcelUnits x denominator)
+
 private def filingForIssuance (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat := 1) :
     Except FormationReview Filing351 := do
@@ -738,6 +774,32 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
             return {toStatementSet351 := ← actualStatements atIssue assessed f [] denominator extra}
   let x ← preparePreferred physical
   let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
+  match result with
+  | .inKindRedemption character direct _ formal companion _ separateReview =>
+    validateReportedOwners x f
+    let directFacts := x.inKindRedemption
+    let swapped := direct.map (·.finalHoldings) |>.getD (directFacts.elim x.holdings fun r =>
+      let shares := (x.parties.find? (·.id == r.contributor)).bind (fun p => p.issuedClasses.head?)
+      inKindSwapHoldings x r (shares.elim 0 (·.shares)))
+    let later := {x with
+      holdings := swapped
+      date := directFacts.elim x.date (·.redemptionDate)
+      parties := x.parties.filter (fun p => directFacts.all (fun r => p.id != r.contributor))}
+    let directStatement := redemptionCompanionStatement later f companion denominator
+    let separateStatement := match formal with
+      | some result => redemptionCompanionStatement x f (some result) denominator
+      | none => if let some why := separateReview then .error why else .ok emptyStatements
+    return ← filingForRedemption character directStatement separateStatement
+  | .stockConduitRedemption r formal companion _ =>
+    validateReportedOwners x f
+    let later := {x with
+      holdings := conduitSwapHoldings x r
+      date := r.redemptionDate
+      parties := x.parties.filter (fun p => !r.blocks.any (·.owner == p.id))}
+    return ← filingForRedemption r.character
+      (redemptionCompanionStatement later f companion denominator)
+      (redemptionCompanionStatement x f formal denominator)
+  | _ => pure ()
   let result ← match result with
     | .foreignBranchTransfer before rows =>
       -- A branch-level basis adjustment can change the §362 loss
@@ -751,10 +813,6 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
           | _ => []
         return ← partialIssuanceStatements x known f affected compoundReport denominator
       pure before
-    | .inKindRedemption .shareholderExchange .. => pure (.taxable "§1001" [])
-    | .inKindRedemption .separateSteps _ _ (some issue) => pure issue
-    | .inKindRedemption .unresolved _ _ (some (.taxable _ _)) => pure (.taxable "§1001" [])
-    | .inKindRedemption .. => throw compoundReport
     | .courtAttributeReductions plan .. => pure plan
     | .principalUnderwriting issuance _ => pure issuance
     | other => pure other
@@ -987,7 +1045,7 @@ physical exchange supplies award indices and filing records throughout; it
 must not be replaced by a residual property or cash-sale exchange. -/
 private def awardFilings (x : Exchange) (f : ReportingFacts) :
     FormationResult → AwardFilings
-  | .pendingFounderGift _ _ original => awardFilings x f original
+  | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original => awardFilings x f original
   | .pendingIndependentAward index _ owner _ issue original =>
     -- §1.362-4(g)(1) classifies the parcel before the basis election. The
     -- evaluator reaches this review only after resolving §351 qualification.
@@ -1017,7 +1075,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
   | .forwardTriangular _ _ _ _ _ r | .pendingNoteSources r _ | .pendingDebtAllocation r _ _
   | .courtAttributeReductions r _ _ | .courtPlan _ _ r | .qualifiedGainPending _ r
   | .principalUnderwriting r _ => awardFilings x f r
-  | .propertyBarters _ _ r | .stockConduitRedemption _ r | .inKindRedemption _ _ _ r
+  | .propertyBarters _ _ r | .stockConduitRedemption _ r .. | .inKindRedemption _ _ _ r ..
   | .directReorganization _ r | .pendingMarketDiscount _ _ r =>
     match r with | none => {} | some other => awardFilings x f other
   | .stockPurchaseWithFormation purchase formation =>
@@ -1252,7 +1310,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       return {toStatementSet351 := emptyStatements, actualReview := some issue}
     let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
     return ← formationFilingCore remaining other facts denominator
-  | .pendingIndependentAward _ _ _ _ _ original | .pendingFounderGift _ _ original =>
+  | .pendingIndependentAward _ _ _ _ _ original | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original =>
     formationFilingCore x original f denominator
   | .awardAndPropertyIssue _ _ _ original _ =>
     formationFilingCore {x with awardPropertySubscription := none} original f denominator
