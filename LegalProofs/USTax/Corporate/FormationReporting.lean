@@ -77,8 +77,10 @@ private def emptyStatements : StatementSet351 := ⟨[],none,[],[],1,none⟩
 private def withoutCorporateStatement (statements : StatementSet351) : StatementSet351 :=
   {statements with corporationStatement := none, corporationExceptionReturns := [], exemptCorporateStatement := none}
 
-private def compoundReport := review .gap "compoundReporting" "Reg. §1.351-3(a)–(f)"
+private def compoundReportReason :=
   "establish each reportable §351 leg, date and recognized property category for the compound exchange"
+
+private def compoundReport := review .gap "compoundReporting" "Reg. §1.351-3(a)–(f)" compoundReportReason
 
 private structure OwnerReportProperty where
   owner : Nat
@@ -335,7 +337,13 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
     | .mixed qs ts => pure (qs,taxablePreferredParties (← preparePreferred x) ts)
     | .taxable .. | .taxableAcquisitiveLiquidation .. => if additional.isEmpty then return emptyStatements else pure ([],[])
     | .cashSalesPendingFormation _ issue => throw issue
-    | _ => throw compoundReport
+    | _ => throw {compoundReport with message :=
+        match result with
+        | .directReorganization posting none =>
+          if posting.reorganizationType == "A" then
+            "establish the merger target's actual stock register before distributing the acquirer shares for the §351 statement"
+          else compoundReportReason
+        | _ => compoundReportReason}
   -- Formation has already reconciled the integrated ownership register from
   -- specifically identified old shares and the new issue. Use that closing
   -- register for §1.351-3(d); shareholder-sale cash is never transferred property.
@@ -519,19 +527,44 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
     supplied.length == issueHoldings.length &&
       supplied.all (fun h => issueHoldings.any (fun k => key h == key k && h == k))
   let owners := posting.target :: qualified.map (·.owner)
+  let standaloneA := posting.reorganizationType == "A" && qualified.isEmpty &&
+    x.parties.all (·.id == posting.target) && !x.foreignParty && x.international.isNone
+  if standaloneA && sameRegister && !controls owners issueHoldings then
+    if let some why := attachmentIssue then throw why
+    return {toStatementSet351 := emptyStatements}
   let targetProperty : Option OwnerReportProperty := do
     let t ← x.parties.find? (·.id == posting.target)
+    -- For a sole Type A target, tested operating property and ordinary
+    -- cash fully distributed under §361(b) leave no recognized property
+    -- amount. Use the original transfer information, before liquidation.
+    let operating := fun exposure => match exposure with | Exposure.operating _ => true | _ => false
+    let ordinaryA := standaloneA && t.otherBoot == 0 &&
+      t.lots.all (fun l => operating l.exposure) && x.existingAssets.all (fun p => operating p.exposure) &&
+      !x.investment.ricOrReit && x.investment.plannedCompany.isNone &&
+      !x.investment.laterDiversification && x.investment.subsidiaryStructure.isNone && x.postLookThrough.isNone
+    -- Reg. §1.362-4(h), Ex. 3 classifies §351 loss-duplication
+    -- property even when the complete, nonrecognition distribution
+    -- of the acquirer shares prevents a basis reduction under (c)(1).
+    -- Each reported shareholder block here takes its predecessor
+    -- shareholder's basis, so none carries the target's acquirer basis.
+    let ordinaryALoss := ordinaryA && posting.targetDistributionGain == 0 &&
+      posting.shareholders.all (·.pendingBlocks.isEmpty) &&
+      t.lots.all (fun l => posting.acquiredAssets.any (fun a => a.lot == l.id && a.basis == l.basis))
     if x.foreignParty || x.international.isSome || !sameRegister ||
-        !(posting.reorganizationType == "C" || posting.reorganizationType == "D") ||
+        !(ordinaryA || posting.reorganizationType == "C" || posting.reorganizationType == "D") ||
         plan.targetDivisiveDistribution.any (·.jointlyQualifies) ||
         posting.targetExchangeGain != some 0 || !controls owners issueHoldings ||
         !issueHoldings.any (fun h => h.owner == posting.target && h.stockClass == plan.stockClass &&
-          h.votesPerShare > 0) || t.stockValue == 0 || t.cash + t.otherBoot != 0 ||
+          h.votesPerShare > 0) || t.stockValue == 0 ||
+        (!ordinaryA && t.cash + t.otherBoot != 0) ||
         (t.lots.map (·.value)).sum ≤ t.debt ||
-        t.lots.any (fun l => l.basis > l.value) then none else
-    let original := t.lots.foldl (fun (totals : ReportAmount) l =>
-      totals.add ⟨l.value*units,l.basis*units⟩) {}
-    some ⟨t.id,reportLot original false false false,original⟩
+        (!ordinaryALoss && t.lots.any (fun l => l.basis > l.value)) then none else
+    let netLoss := (t.lots.map (·.value)).sum < (t.lots.map (·.basis)).sum
+    let (categories,original) := t.lots.foldl (fun (totals,aggregate) l =>
+      let amount : ReportAmount := ⟨l.value*units,l.basis*units⟩
+      (totals.add (reportLot amount false (netLoss && l.value < l.basis) false),aggregate.add amount))
+      (({} : ReportTotals),({} : ReportAmount))
+    some ⟨t.id,categories,original⟩
   if let some target := targetProperty then
     let (supported,reportIssues) ← statementsAt atIssue [target]
     let known := withoutCorporateStatement supported
@@ -545,7 +578,9 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
   let established := physical.transferorStatements.filter issued.transferorStatements.contains
   let known := withoutCorporateStatement {physical with transferorStatements := established}
   let unresolved := {compoundReport with message :=
-    "establish whether the merger target also belongs on the transferee statement and reconcile any change in significant transferor status across the merger share distribution"}
+    if standaloneA then
+      "reconcile the target's merger-issue register and determine section 351 investment-company eligibility and original property categories, including any gain or loss-duplication treatment"
+    else "establish whether the merger target also belongs on the transferee statement and reconcile any change in significant transferor status across the merger share distribution"}
   return {toStatementSet351 := known, actualReview := some ((chooseIssue (physicalIssues ++ issuedIssues)).getD unresolved)}
 
 private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companion : Option FormationResult)
@@ -1023,6 +1058,10 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       partialIssuanceStatements x qualified f (pending.map (·.owner)) basisReview units
     | .directReorganization posting (some (.qualified qualified)) =>
       mergerCompanionFiling x posting qualified f units
+    | .directReorganization posting none =>
+      if posting.reorganizationType == "A" && x.assetPlan.any (·.targetPreDistributionHoldings.isSome) then
+        mergerCompanionFiling x posting [] f units
+      else directIssuanceStatements x result f units
     | _ => directIssuanceStatements x result f units
 
 private def separateAwardRecords (f : ReportingFacts) (records : Option IssueStatementFacts)

@@ -13999,13 +13999,12 @@ def check_direct_merger(executable: Path) -> None:
         target=77,acquirer=9,stockClass=0,statutoryMerger=True,commonRequirements=True,shareholders=[h]))
     assert missing_target["code"] == "mergerTarget",missing_target
 
-    # The direct A plan is economically posted and the target has 80% at
-    # its issue. The ordinary filing path still needs this overlapping
-    # target's §351 statement, even with no separate companion issue.
+    # The direct A plan has a known economic result. The contemporaneous
+    # issue register for the target's possible §351 statement is absent.
     direct_target = party(1,100,40,80,20)
     direct_holder = holder(2,80,20,[block(1,100,50)])
     direct_plan = dict(target=1,acquirer=9,stockClass=0,statutoryMerger=True,commonRequirements=True,
-        shareholders=[direct_holder],targetPreDistributionHoldings=table([(1,80),(8,20)]))
+        shareholders=[direct_holder])
     direct_reporting = dict(acquirer=dict(name="Acquirer",ownReturn=9),transferors=[
         dict(owner=1,taxpayer=dict(name="Target",ownReturn=1))],classes=[
         dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],completeAttachmentsOn=[],
@@ -14016,6 +14015,7 @@ def check_direct_merger(executable: Path) -> None:
     assert direct_filing["merger"]["targetExchangeGain"] == 0 and direct_filing["companion"] is None,direct_filing
     assert direct_filing["merger"]["shareholders"][0]["recognized"] == 20,direct_filing
     assert direct_filing["reporting"]["code"] == "compoundReporting",direct_filing
+    assert "actual stock register" in direct_filing["reporting"]["reason"],direct_filing
     # In a direct acquisitive D reorganization the target group controls by vote OR value.
     # The same C-qualified purchase is treated as D at exactly 50%. With cash, C tests
     # voting consideration against the gross property denominator including assumed debt.
@@ -14187,6 +14187,67 @@ def check_direct_merger(executable: Path) -> None:
     hs = [holder(2, 1, 15, [block(5, 100, 35)], own=[own])]
     assert acquisition([seller], hs, cap, 49, 49)["code"] == "reorganization"
     assert acquisition([seller], hs, cap, 50, 49)["merger"]["targetDistributionGain"] == 2
+    direct_a_records = dict(acquirer=dict(name="Merger acquirer",ownReturn=9),transferors=[
+        dict(owner=1,taxpayer=dict(name="Merger target",ownReturn=1))],classes=[
+        dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],completeAttachmentsOn=[],
+        grandfatheredAgreement=False)
+    for shares, documented, mode in product((79,80),(True,False),((),("--v1",))):
+        cash = 100-shares
+        direct_target = party(1,100,40,shares,cash)
+        direct_holder = holder(2,shares,cash,[block(1,100,50)])
+        target_issue = table([(1,shares),(8,100-shares)]) if documented else None
+        direct_a_plan = dict(target=1,acquirer=9,stockClass=0,statutoryMerger=True,commonRequirements=True,
+            shareholders=[direct_holder],targetPreDistributionHoldings=target_issue)
+        result = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=direct_a_plan,
+            reporting=direct_a_records,mode=mode)
+        assert result["merger"]["targetExchangeGain"] == 0 and result["companion"] is None, result
+        assert result["merger"]["shareholders"][0]["recognized"] == cash,result
+        filing = result["reporting"]
+        if not documented:
+            assert filing["code"] == "compoundReporting",filing
+            assert "actual stock register" in filing["reason"],filing
+            continue
+        assert filing.get("actualReview") is None,filing
+        if shares == 79:
+            assert filing["transferorStatements"] == [] and filing["corporationStatement"] is None,filing
+            continue
+        [statement] = filing["transferorStatements"]
+        assert statement["attachToReturns"] == [1] and statement["subject"]["name"] == "Merger target",statement
+        assert statement["property"]["other"] == dict(marketValue=100,adjustedBasis=40),statement
+        assert filing["corporationStatement"]["property"]["other"] == statement["property"]["other"],filing
+        assert [t["name"] for t in filing["corporationStatement"]["counterparties"]] == ["Merger target"],filing
+        old_equipment = [dict(owner=9,value=1,exposure={"operating":{"identity":55}})]
+        with_equipment = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=direct_a_plan,
+            reporting=direct_a_records,existingAssets=old_equipment,mode=mode)
+        assert with_equipment["reporting"] == filing,with_equipment
+        unclassified_pool = [dict(owner=9,value=500,exposure="unknownInvestment")]
+        pending_pool = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=direct_a_plan,
+            reporting=direct_a_records,existingAssets=unclassified_pool,mode=mode)
+        assert pending_pool["merger"] == result["merger"],pending_pool
+        assert pending_pool["reporting"]["actualReview"]["code"] == "compoundReporting",pending_pool
+        assert "investment-company eligibility" in pending_pool["reporting"]["actualReview"]["message"],pending_pool
+        missing_owner = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=direct_a_plan,
+            reporting=dict(direct_a_records,transferors=[]),mode=mode)["reporting"]
+        assert missing_owner["actualReview"]["code"] == "reportIdentity",missing_owner
+        source, = direct_target["lots"]
+        for lots, duplication, other in (
+                ([dict(source,basis=115)],(100,115),(0,0)),
+                ([dict(source,value=60,basis=90),dict(source,id=17,value=40,basis=25)],(60,90),(40,25)),
+                ([dict(source,value=60,basis=90),dict(source,id=17,value=40,basis=10)],(0,0),(100,100))):
+            loss_target = dict(direct_target,lots=lots)
+            loss = run([loss_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=direct_a_plan,
+                reporting=direct_a_records,mode=mode)
+            assert loss["merger"]["acquiredAssets"] == [dict(lot=l["id"],basis=l["basis"]) for l in lots], loss
+            report = loss["reporting"]
+            [owner_form] = report["transferorStatements"]
+            for form in (owner_form,report["corporationStatement"]):
+                assert form["property"]["lossDuplication"] == dict(zip(("marketValue","adjustedBasis"),duplication)),form
+                assert form["property"]["other"] == dict(zip(("marketValue","adjustedBasis"),other)),form
+        disputed_snapshot = dict(direct_a_plan,targetPreDistributionHoldings=table([(1,shares),(8,101-shares)]))
+        unresolved = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=disputed_snapshot,
+            reporting=direct_a_records,mode=mode)["reporting"]
+        assert unresolved["actualReview"]["code"] == "compoundReporting",unresolved
+        assert "merger-issue register" in unresolved["actualReview"]["message"],unresolved
     print("Four §356 examples, combined §351 merger, shareholder boot and 54 direct C/D priority combinations passed")
 
 
