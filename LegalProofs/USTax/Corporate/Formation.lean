@@ -1632,8 +1632,17 @@ private def validateLotDebt (t : Transferor) : Except FormationReview Unit := do
     if !ids.Nodup || ids.length != t.lots.length || !t.lots.all (fun l => ids.contains l.id) ||
       (t.debtAllocation.map Prod.snd).sum != t.debt then throw (review .invalid "liabilityAllocation" "§351(h)(1), §357" "liability allocations must reconcile by asset")
 
+private def worthlessLotIssue :=
+  review .gap "worthlessLot" "§351(a), §§358,362"
+    "coordinate zero-value exchanges and basis across outstanding price obligations or connected qualifying exchanges"
+
+private def zeroContractStockAllocation :=
+  review .missing "zeroContractStockAllocation" "§351(a), §§358, 362"
+    "identify the whole common shares issued for each separately priced historical or current contract, including each zero-FMV package"
+
 private def validateZeroShareTrace (p : Transferor) (table : List Holding)
-    (domesticStockExchange := false) (ordinaryPooledExchange := false) :
+    (domesticStockExchange := false) (ordinaryPooledExchange := false)
+    (separateContractPrice := false) :
     Except FormationReview Unit := do
   let exchanges := p.zeroStockExchanges
   let positiveLots := (p.lots.filter (fun l => l.value > 0)).map (·.id)
@@ -1689,14 +1698,13 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
         "establish whether the valued parcels share one undivided closing price or were separately priced")
     -- The documented rights are boot on the valued property. A rights-only
     -- price paired with worthless common still requires its own status test.
-    if !domesticStockExchange ||
+    if !separateContractPrice && (!domesticStockExchange ||
         (p.issuerPurchaseRights.any (·.value > 0) && p.stockValue == 0 && !pooled) ||
         (p.nonqualifiedPreferred > 0 && !(pooled || (singleNoncash && p.debt+p.deductibleDebt == 0))) ||
         (p.deductibleDebt > 0 && !(pooled && deductibleTerms)) ||
         (p.debt > 0 && !pooled) ||
-        (p.otherBoot > 0 && !(pooled || singleNoncash)) then
-      throw (review .gap "worthlessLot" "§351(a), §§358,362"
-        "establish the common price and coordinate any outstanding obligations or connected exchange")
+        (p.otherBoot > 0 && !(pooled || singleNoncash))) then
+      throw worthlessLotIssue
     if pooled then validateLotDebt p
     if p.debt > 0 then
       let total := (p.lots.map (·.value)).sum
@@ -1704,7 +1712,7 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
           (p.debtAllocation.lookup l.id).getD 0 * total > l.value * (total-p.cash-p.otherBoot-p.nonqualifiedPreferred)) then
         throw (review .invalid "pooledZeroValueDebt" "§351(b), §357"
           "reconcile allocated debt to each valued parcel after its ratable boot")
-    if p.cash > 0 && !pooled then
+    if p.cash > 0 && !pooled && !separateContractPrice then
       throw (review .missing "zeroIssueCashTerms" "§351(a)–(b), §1001"
         "identify the independently purchased positive-FMV parcels or establish the combined boot treatment")
 
@@ -3744,6 +3752,35 @@ private def splitContractParty (p : Transferor) (date : Nat) :
       validateExpenses schedule date arm.deductibleDebt arm.debt (arm.lots.map (·.id))
   return ((first,cs),(second,rs))
 
+/-- Two identified, separately priced land or operating/investment parcels
+with actual common stock in both tranches. Receipts and obligations needing
+their own characterization remain in the general compound scope. -/
+private def Transferor.zeroContractPriceScope (p : Transferor) : Bool :=
+  let covered := (p.investmentContractLots.getD [])
+  let (historical,current) := (p.lots.filter (·.value > 0)).partition (fun l => covered.contains l.id)
+  p.investmentContract.any (·.protects) && historical.length == 1 && current.length == 1 &&
+    p.completeZeroShareTrace && p.zeroStockExchanges.length > 0 && p.stockValue > 0 &&
+    p.debt + p.deductibleDebt + p.services + p.nonsecurityClaim + p.accruedInterest == 0 &&
+    p.expenseSchedule.isNone && p.issuerPurchaseRights.isNone && p.issuerDebtFacts.isNone &&
+    p.restrictedServiceAwards.isNone && p.preferredIssues.isEmpty &&
+    p.purchaseNote.isNone && p.earnouts.isNone &&
+    p.operatingPurchaseDebt.isNone && p.propertyBarters.isNone &&
+    p.pooledZeroValuePrice.isNone && !p.reduceStock
+
+private def splitZeroContract (p : Transferor) (date : Nat) :
+    Except FormationReview ((Transferor × List ContractStockBlock) × (Transferor × List ContractStockBlock)) := do
+  if p.investmentContractPrice.isNone then throw contractPriceMissing
+  let covered := p.investmentContractLots.getD []
+  if p.zeroStockExchanges.any (fun exchange =>
+      exchange.lots.any (fun lot => covered.contains lot != covered.contains exchange.anchor)) then
+    throw zeroContractStockAllocation
+  let ((first,coveredBlocks),(second,currentBlocks)) ← splitContractParty p date
+  if [first,second].any (fun arm => arm.stockValue == 0 || arm.issuedClasses.isEmpty) then
+    throw zeroContractStockAllocation
+  let keepTrace (arm : Transferor) :=
+    {arm with zeroValueFacts := p.zeroValueFacts.map (·.filter fun fact => arm.lots.any (·.id == fact.lot))}
+  return ((keepTrace first,coveredBlocks),(keepTrace second,currentBlocks))
+
 private def unmatchedDistributor := review .invalid "unmatchedDistributor" "§351(c)(2)" "distributor facts require a qualifying distribution"
 
 private def unknownDistributor := review .invalid "unknownDistributor" "§351(c)(2)" "the distributing corporation must be a transferor"
@@ -4127,8 +4164,13 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
     x.ordinary355ControlTable.isNone && x.distributor355.isNone &&
     x.foreignAssetTransfer.isNone && x.assetPlan.isNone && x.forwardTriangularMerger.isNone &&
     x.inKindRedemption.isNone && x.stockConduitRedemption.isNone
+  let mut zeroContractSplits := []
   for p in x.parties do
-    validateZeroShareTrace p issueTable isolatedDomesticStock ordinaryPooled
+    let separatePrice := directContractSplit && ordinaryPooled && x.integration == .independent && p.zeroContractPriceScope
+    validateZeroShareTrace p issueTable isolatedDomesticStock ordinaryPooled separatePrice
+    if separatePrice then
+      let pair ← splitZeroContract p x.date
+      zeroContractSplits := (p.id,pair) :: zeroContractSplits
     if let some s := p.expenseSchedule then validateExpenses s x.date p.deductibleDebt p.debt (p.lots.map (·.id))
     -- An independently priced cash sale can transfer one asset for a
     -- documented amount and a right with no ascertainable FMV.
@@ -4193,7 +4235,9 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
     let rows ← taxablePostings {x with parties := ps} ordinaryPooled reviewCourtLosses unsettledForeignOwner reviewPreferredLosses
     return List.zipWith (fun p r => {r with section351Trace := audit (failedRoute p) p}) ps rows
   let allTaxable := fun reason => do
-    return FormationResult.taxable reason (← auditedTaxable x.parties false)
+    let taxableParties := x.parties.flatMap fun p =>
+      (zeroContractSplits.lookup p.id).elim [p] (fun (first,second) => [first.1,second.1])
+    return FormationResult.taxable reason (← auditedTaxable taxableParties false)
   if !x.parties.any (fun p => qualifiesForControl p.id) then
     if x.parties.all (fun p => p.nonqualifiedPreferred > 0 && p.stockValue == 0) then
       return ← allTaxable "§351(g)(1)(A): only nonqualified preferred stock received"
@@ -4266,7 +4310,18 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let mut qualifiedBlocks := []
   let mut taxableBlocks := []
   for p in x.parties do
-    if excluded.contains p.id && exempt.contains p.id then
+    if let some (covered,current) := zeroContractSplits.lookup p.id then
+      if excluded.contains p.id && exempt.contains p.id then
+        let (q,t) := if historicalTaxable then (current,covered) else (covered,current)
+        qualifying := qualifying ++ [q.1]
+        failed := failed ++ [t.1]
+        qualifiedBlocks := (p.id,q.2) :: qualifiedBlocks
+        taxableBlocks := (p.id,t.2) :: taxableBlocks
+      else if excluded.contains p.id || !qualifiesForControl p.id then
+        failed := failed ++ [covered.1,current.1]
+      else
+        throw worthlessLotIssue
+    else if excluded.contains p.id && exempt.contains p.id then
       if !directSplit then
         if directContractSplit && x.integration == .qualifiedSuccessive then
           throw (review .missing "successiveContractControl" "§351(a), §368(c), Rev. Rul. 2003-51"

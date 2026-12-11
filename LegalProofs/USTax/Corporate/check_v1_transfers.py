@@ -941,10 +941,70 @@ def check_v1_transfers(executable: Path):
         distributedAssets=[dict(lot=80,value=25,basis=10),dict(lot=81,value=5,basis=5)])
     linked["lots"] = [dict(l,exposure={"preciousMetal":dict(identity=4,activeBusinessAfter=False)})
                       if l["id"] == 4 else l for l in linked["lots"]]
-    pending = run([a25,linked],settled_register,
+    linked["allowableLossLots"] = [3]
+    linked_facts = dict(
         investment=dict(example["investment"],existingPoolDiversifies=True),
         existingAssets=[dict(owner=9,value=400,exposure={"security":dict(issuer=90,issue=0)})])
-    assert (pending["kind"],pending["code"]) == ("gap","worthlessLot"),pending
+    for reverse in (False, True):
+        people = [linked,a25] if reverse else [a25,linked]
+        result = run(people,settled_register,audit=True,**linked_facts)
+        assert result["status"] == "mixed", result
+        units = result["amountDenominator"]
+        h, = [r for r in result["qualifiedPostings"] if r["owner"] == 1]
+        c, = [r for r in result["taxablePostings"] if r["owner"] == 1]
+        assert Fraction(h["exchangeGain"]["section351b"],units) == 30,h
+        assert Fraction(h["corporateBootGain"],units) == 15,h
+        assert Fraction(h["aggregateStockBasis"],units) == 90,h
+        assert {r["lot"]:Fraction(r["corporateBasis"],units) for r in h["lots"]} == {1:30,4:70},h
+        assert {r["lot"]:Fraction(r["recognized"],units) for r in c["assetResults"]} == {3:-20,9:9},c
+        assert {r["lot"]:Fraction(r["corporateBasis"],units) for r in c["assetResults"]} == {3:0,9:10},c
+        assert Fraction(c["stockCost"],units) == 5,c
+        other, = [r for r in result["taxablePostings"] if r["owner"] == 0]
+        assert Fraction(other["assetResults"][0]["recognized"],units) == 60,other
+        assert {r["stockClass"]:r["shares"] for r in h["originalPropertyClasses"]} == {0:14,1:1},h
+        assert {r["stockClass"]:r["shares"] for r in c["originalPropertyClasses"]} == {0:1,1:1},c
+    filing_facts = dict(acquirer=dict(name="Issuer",ownReturn=9),
+        transferors=[dict(owner=i,taxpayer=dict(name=name,ownReturn=i+5))
+                     for i,name in enumerate(("Founder A","Founder B"))],
+        classes=[],rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=True)
+    filed = run([a25,linked],settled_register,audit=True,reporting=filing_facts,**linked_facts)
+    statement, = filed["reporting"]["transferorStatements"]
+    assert statement["attachToReturns"] == [6],statement
+    assert statement["grandfatheredProperty"] == {"marketValue":100,"adjustedBasis":90},statement
+    corporate = filed["reporting"]["corporationStatement"]
+    assert corporate["attachToReturns"] == [9],corporate
+    assert corporate["grandfatheredProperty"] == statement["grandfatheredProperty"],corporate
+    assert statement["property"] is None and corporate["property"] is None,filed
+
+    below_control = [dict(holding,shares=holding["shares"] +
+                          (1 if holding["owner"] == 2 else -1 if holding["owner"] == 1 and
+                           holding["stockClass"] == 0 else 0)) for holding in settled_register]
+    taxable = run([a25,linked],below_control,audit=True,reporting=filing_facts,**linked_facts)
+    assert taxable["status"] == "taxable",taxable
+    assert not taxable["reporting"]["transferorStatements"],taxable
+    taxable_assets = {a["lot"]:a["recognized"] for r in taxable["postings"] for a in r["assetResults"]}
+    assert taxable_assets == {0:60,3:-20,4:60,9:9},taxable
+    missing = run([a25,dict(linked,investmentContractPrice=None)],settled_register,**linked_facts)
+    assert (missing["kind"],missing["code"]) == ("missing","contractPriceTrace"),missing
+    wrong_price = dict(linked["investmentContractPrice"],distributedLots=[82])
+    invalid = run([a25,dict(linked,investmentContractPrice=wrong_price)],settled_register,**linked_facts)
+    assert (invalid["kind"],invalid["code"]) == ("invalid","contractPrice"),invalid
+
+    joint = dict(linked,zeroValueFacts=[
+        dict(lot=1,title={"exchangedForStockAsPackage":dict(lots=[1,3],allotments=[[1,2]])}),
+        dict(lot=3,title="conveyed")])
+    unresolved = run([a25,joint],settled_register,**linked_facts)
+    assert (unresolved["kind"],unresolved["code"]) == ("missing","zeroContractStockAllocation"),unresolved
+    fractional_price = dict(linked["investmentContractPrice"],classShares=None,classValues=[[0,70]])
+    fractional = dict(linked,issuedClasses=[dict(linked["issuedClasses"][0],shares=14)],
+                      investmentContractPrice=fractional_price)
+    undelivered = run([a25,fractional],settled_register,**linked_facts)
+    assert (undelivered["kind"],undelivered["code"]) == ("missing","zeroContractStockAllocation"),undelivered
+    open_scope = run([a25,dict(linked,investmentContractPrice=None,pooledZeroValuePrice=pooled["pooledZeroValuePrice"])],
+                     settled_register,**linked_facts)
+    assert (open_scope["kind"],open_scope["code"]) == ("gap","worthlessLot"),open_scope
+    same_regime = run([a25,linked],settled_register)
+    assert (same_regime["kind"],same_regime["code"]) == ("gap","worthlessLot"),same_regime
 
     # A sale of the entire newly issued nonvoting block can leave the
     # contributor with only its old nonvoting holdings for §368(c).
