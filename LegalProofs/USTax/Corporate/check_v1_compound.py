@@ -1587,8 +1587,14 @@ def check_v1_compound(executable: Path) -> None:
 
                             before = [holding(0,control-issued-100//per_share),holding(8,100-control)]
                             early = filed(dict(records,deemed304=dict(deemed,beforeCompanion=before)))["reporting"]
-                            assert early["deemedContribution"] is None,early
-                            assert early["deemedReview"]["code"]=="compoundReporting",early
+                            assert early["deemedReview"] is None,early
+                            earlier_stock = early["deemedContribution"]["corporationStatement"]
+                            assert earlier_stock["property"]["other"] == dict(marketValue=100,adjustedBasis=40),earlier_stock
+                            assert [t["name"] for t in earlier_stock["counterparties"]] == ["Stock seller"]
+                            wrong = [dict(before[0],shares=before[0]["shares"]+1),*before[1:]]
+                            invalid = filed(dict(records,deemed304=dict(deemed,beforeCompanion=wrong)))["reporting"]
+                            assert invalid["deemedContribution"] is None, invalid
+                            assert invalid["deemedReview"]["code"] == "deemedReportShares", invalid
 
             if route == "A" and control == 80:
                 # $2,320/($2,320+$480+$100) is exactly 80%; the paid

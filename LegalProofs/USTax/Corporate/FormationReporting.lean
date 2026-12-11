@@ -419,22 +419,28 @@ private def deemedStatements (x rest : Exchange) (parcels : List (Nat × Lot × 
       (d.classes.find? (·.stockClass == h.stockClass)).elim 0 ReportClass.valuePerShare).sum
     if issued.isEmpty || issueValue != price * d.valueDenominator then throw invalid
   if d.beforeCompanion.isSome then
-    -- A merger issues to the target but its distribution delivers the
-    -- shares to the shareholders. The ordinary issuance reconciliation
-    -- below cannot identify a valid path through those two registers.
-    if laterMerger then throw compoundReport
-    -- Without a later actual issuance the physical opening and closing holdings
-    -- coincide. With a later issue, add those shares to the opening table.
-    if !rest.parties.all Transferor.hasTracedIssues then
+    -- For a direct asset reorganization the verified §354 distribution
+    -- identifies the actual later holders of the stock issued to the
+    -- target. Reconcile those delivered shares once through the physical
+    -- register. A further divisive distribution needs its own trace.
+    let plan := if laterMerger then rest.assetPlan else none
+    if laterMerger && plan.all (fun m => m.targetDivisiveDistribution.any (·.jointlyQualifies)) then throw compoundReport
+    let companions := rest.parties.filter (fun p => !plan.any (·.target == p.id))
+    if !companions.all Transferor.hasTracedIssues then
       throw (review .missing "actualIssueRecords" "Reg. §1.351-3(d)"
         "trace the actual shares issued after the deemed exchange to reconcile the two ownership snapshots")
+    let issues := companions.flatMap fun p =>
+      (p.issuedClasses ++ p.electedServiceIssues).map (fun c => (p.id,c.stockClass,c.shares))
+    let deliveries := plan.elim [] fun m =>
+      (m.shareholders.filter (·.sharesReceived > 0)).map (fun h => (h.owner,m.stockClass,h.sharesReceived))
+    let additions := issues ++ deliveries
     if before.any (fun h => !x.holdings.any (fun k => h.owner == k.owner && h.stockClass == k.stockClass &&
-        h.votesPerShare == k.votesPerShare)) || rest.parties.any (fun p =>
-        (p.issuedClasses ++ p.electedServiceIssues).any (fun c => !x.holdings.any (fun h => h.owner == p.id && h.stockClass == c.stockClass))) ||
+        h.votesPerShare == k.votesPerShare)) || additions.any (fun (owner, stockClass, _) =>
+          !x.holdings.any (fun h => h.owner == owner && h.stockClass == stockClass)) ||
         x.holdings.any (fun h =>
           let old := (before.find? (fun k => h.owner == k.owner && h.stockClass == k.stockClass)).elim 0 Holding.shares
-          let issued := (rest.parties.find? (·.id == h.owner)).elim 0 fun p =>
-            (((p.issuedClasses ++ p.electedServiceIssues).filter (·.stockClass == h.stockClass)).map (·.shares)).sum
+          let issued := ((additions.filter (fun (owner, stockClass, _) =>
+            owner == h.owner && stockClass == h.stockClass)).map (·.2.2)).sum
           old+issued != h.shares) then throw invalid
   let atIssue := {x with holdings := table}
   let records := {f with
