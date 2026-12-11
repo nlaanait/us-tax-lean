@@ -886,6 +886,50 @@ private def partialIssuanceStatements (physical : Exchange) (qualified : List Se
   let statements ← actualStatements x (.qualified known) records [] denominator additional
   return {toStatementSet351 := withoutCorporateStatement statements, actualReview := some issue}
 
+/-- A later branch adjustment can affect the loss categories. Existing
+positive parcel gain and the transferor's pre-exchange amounts still belong
+in category (a)(3)(iii), even if another category for the parcel is open. -/
+private def branchIssuanceStatements (physical : Exchange) (qualified : List Settlement)
+    (f : ReportingFacts) (affected pending : List Nat) (issue : FormationReview) (denominator : Nat) :
+    Except FormationReview Filing351 := do
+  let x ← actualIssueSnapshot physical
+  validateReportedOwners x f
+  let rows := qualified.filter hasReportableProperty
+  let assessed := ((rows.map (·.owner)) ++ pending).eraseDups.map fun owner =>
+    let supplied := f.transferors.find? (·.owner == owner)
+    (owner, if supplied.any (fun r => !validTaxpayer r.taxpayer) then .error reportIdentityIssue
+        else reportingTaxpayer x f owner)
+  let identified := rows.filter fun q => (assessed.lookup q.owner).any (·.isOk)
+  let complete := identified.filter fun q => !affected.contains q.owner
+  let records := {f with completeAttachmentsOn := []}
+  let statements ← actualStatements x (.qualified complete) records [] denominator
+  let partials ← (identified.filter fun q => affected.contains q.owner).flatMapM fun q => do
+    let some p := x.parties.find? (·.id == q.owner) | throw issue
+    let mut recognized : ReportAmount := {}
+    -- This branch wraps the original closing without any ExcludedProperty
+    -- cuts. A contract split's taxable lot has a distinct ID and does not
+    -- occur in this qualified posting.
+    for r in q.lots.filter (·.recognized > 0) do
+      let some l := p.lots.find? (·.id == r.lot) | throw issue
+      recognized := recognized.add ⟨l.value*denominator,l.basis*denominator⟩
+    if recognized == {} then return []
+    let known ← statementSet x records [⟨q.owner,{recognized},recognized⟩]
+    return known.transferorStatements.map (fun form => ⟨q.owner,form,issue⟩)
+  let errors := assessed.filterMap fun (_, taxpayer) => match taxpayer with
+    | .error why => some why
+    | .ok _ => none
+  let possibleReturns := assessed.flatMap fun (_, taxpayer) =>
+    taxpayer.toOption.join.toList.flatMap ReportTaxpayer.returns
+  let invalidAttachment := !f.completeAttachmentsOn.Nodup ||
+    !f.completeAttachmentsOn.all f.acquirer.returns.contains ||
+    (errors.isEmpty && !f.completeAttachmentsOn.all possibleReturns.contains)
+  let filingIssue := if invalidAttachment then reportAttachmentIssue else
+    ((errors.find? (·.kind == .invalid)).orElse (fun _ => errors.head?)).getD issue
+  return {
+    toStatementSet351 := withoutCorporateStatement statements
+    partialTransferorStatements := partials
+    actualReview := some filingIssue}
+
 private def directIssuanceStatements (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat) : Except FormationReview Filing351 := do
   let result := founderIssuanceResult result
@@ -1048,10 +1092,11 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       let affected := (rows.filter fun r => r.usSourceIncome91 != some 0 ||
         !(r.recapture904 == some 0 || (r.recapture904.isSome && r.recapture904 == r.overlap904))).map (·.owner)
       if !taxable && !f.grandfatheredAgreement && !affected.isEmpty then
-        let known := match founderIssuanceResult before with
-          | .qualified qs | .mixed qs _ | .pendingOutboundBasis _ qs _ => qs
-          | _ => []
-        return ← partialIssuanceStatements x known f affected compoundReport denominator
+        let (known, pending) := match founderIssuanceResult before with
+          | .qualified qs | .mixed qs _ => (qs,[])
+          | .pendingOutboundBasis ps qs _ => (qs,ps.map (·.owner))
+          | _ => ([],[])
+        return ← branchIssuanceStatements x known f affected pending compoundReport denominator
       pure before
     | .courtAttributeReductions plan .. => pure plan
     | .principalUnderwriting issuance _ => pure issuance

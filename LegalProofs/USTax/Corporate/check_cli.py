@@ -14202,17 +14202,18 @@ def check_branch_transfers(executable: Path) -> None:
                 branchDescription="Foreign manufacturing branch",lotDescriptions=[[1,"Equipment"]])
     issuer=owner(0,[(1,55,100)])
     other=owner(1,[(2,30,30)])
-    def run(records, *, parties=None, owned=80, foreign=True, reporting=None, cash=False):
+    def run(records, *, parties=None, owned=80, foreign=True, reporting=None, cash=False, us_owner=True, branch_votes=5):
         parties=[deepcopy(issuer),other] if parties is None else parties
         if cash:
             parties[0].update(cash=100,stockValue=0)
-        people=[dict(owner=p["id"],usPerson=p["id"]==0,outsideLossException=False,
-                    lots=[dict(lot=l["id"],subjectBefore=p["id"]==0,subjectAfter=not foreign,
-                              rule="tangible" if p["id"]==0 and foreign else "noOutboundTransfer")
+        people=[dict(owner=p["id"],usPerson=us_owner and p["id"]==0,outsideLossException=False,
+                    lots=[dict(lot=l["id"],subjectBefore=us_owner and p["id"]==0,subjectAfter=not foreign,
+                              rule="tangible" if us_owner and p["id"]==0 and foreign else "noOutboundTransfer")
                           for l in p["lots"]]) for p in parties]
         # Separate nonvoting stock allows attributed vote and value to differ.
         hs=[dict(owner=o,stockClass=c,shares=n,votesPerShare=v)
-            for o,c,n,v in [(0,0,5,1),(1,0,owned-5,1),(2,0,100-owned,1),(1,1,100,0)] if n]
+            for o,c,n,v in [(0,0,branch_votes,1),(1,0,owned-branch_votes,1),(2,0,100-owned,1),
+                          (0 if len(parties)==1 else 1,1,100,0)] if n]
         exchange=dict(template,parties=parties,holdings=hs,foreignParty=foreign,reporting=reporting,
                       international=dict(foreignAcquirer=foreign,additionalRegime=False,owners=people,branchTransfers=records))
         return cli_json([executable],input=json.dumps(exchange),text=True)
@@ -14315,10 +14316,46 @@ def check_branch_transfers(executable: Path) -> None:
     assert branch_filing["corporationStatement"] is None,branch_filing
     remaining, = branch_filing["transferorStatements"]
     assert remaining["subject"]["name"] == "1",branch_filing
+    partial, = branch_filing["partialTransferorStatements"]
+    assert partial["owner"] == 0 and partial["issue"]["code"] == "compoundReporting", partial
+    assert partial["statement"]["property"]["recognized"] == dict(marketValue=100,adjustedBasis=55),partial
+    assert partial["statement"]["property"]["lossDuplication"] == dict(marketValue=0,adjustedBasis=0),partial
+    invalid_attachment = run([record],reporting=dict(reports,completeAttachmentsOn=[10,10]))["reporting"]
+    assert invalid_attachment["actualReview"]["code"] == "reportAttachment",invalid_attachment
+    assert invalid_attachment["transferorStatements"] == [remaining],invalid_attachment
+    no_matching_return = run([record],reporting=dict(reports,completeAttachmentsOn=[10]))["reporting"]
+    assert no_matching_return["actualReview"]["code"] == "reportAttachment",no_matching_return
+    partial_on_return = dict(reports,transferors=[dict(owner=0,taxpayer=dict(name="0",ownReturn=10)),
+                                                reports["transferors"][1]],completeAttachmentsOn=[10])
+    outstanding = run([record],reporting=partial_on_return)["reporting"]
+    assert outstanding["actualReview"]["code"] == "compoundReporting",outstanding
+    assert outstanding["corporationExceptionReturns"] == [],outstanding
+    assert outstanding["partialTransferorStatements"][0]["statement"]["attachToReturns"] == [10],outstanding
+    malformed = dict(reports,transferors=[dict(owner=0,taxpayer=dict(name="",ownReturn=0)),
+                                        reports["transferors"][1]])
+    missing_identity = run([record],reporting=malformed)["reporting"]
+    assert missing_identity["actualReview"]["code"] == "reportIdentity",missing_identity
+    assert missing_identity["transferorStatements"] == [remaining],missing_identity
+    uncertain_class = run([record],reporting=dict(reports,classes=[]),branch_votes=4)["reporting"]
+    assert uncertain_class["actualReview"]["code"] == "reportClassEvidence",uncertain_class
+    assert uncertain_class["transferorStatements"] == [remaining],uncertain_class
+    single_record = dict(record,ownershipAfter=stake(80,80))
+    single_reports = dict(reports,transferors=reports["transferors"][:1])
+    single = run([single_record],parties=[issuer],reporting=single_reports,branch_votes=80)["reporting"]
+    assert single["transferorStatements"] == [] and single["corporationStatement"] is None,single
+    single_partial, = single.get("partialTransferorStatements",[])
+    assert single_partial["statement"]["property"]["recognized"] == dict(
+        marketValue=100,adjustedBasis=55),single
     old=run([record],reporting=dict(reports,grandfatheredAgreement=True))["reporting"]
     assert old["corporationStatement"]["grandfatheredProperty"]==dict(marketValue=130,adjustedBasis=85)
     current=run([dict(record,years=[])],reporting=reports)["reporting"]
     assert current["corporationStatement"]["property"]["recognized"]==dict(marketValue=100,adjustedBasis=55)
+    exempt = run([dict(record,domesticCorporation=False,recapture904=0,overlap904=None)],
+                 reporting=reports,us_owner=False)
+    assert not exempt["branchPostings"][0]["applies"],exempt
+    assert exempt["reporting"]["actualReview"] is None,exempt
+    assert exempt["reporting"]["corporationStatement"]["property"]["other"] == dict(
+        marketValue=130,adjustedBasis=85),exempt
     print("§91 branch recapture, statutory transition, ownership, exact uncertainty bounds and both IRS schedules passed")
 
 
