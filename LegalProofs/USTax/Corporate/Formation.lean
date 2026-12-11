@@ -7045,16 +7045,14 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
         let openingExcess : Option Nat := do
           pure ((← h.acquisitionBasis) - (← h.acquisitionValue))
         if openingExcess == some 0 then return saleRealized
-        let deemed : Option Bool := h.planAdopted.bind fun adopted =>
-          let cutoff := adopted - 20000
-          -- Use the statutory calendar boundary. If an anniversary falls
-          -- on an unavailable leap day, both adjacent dates yield the
-          -- same finding except for acquisition on the following March 1.
-          let marchFirst := cutoff / 10000 * 10000 + 301
-          if calendarDate cutoff || adopted / 10000 ≤ 2 then some (decide (h.acquisitionDate > cutoff))
-          else if h.acquisitionDate > marchFirst then some true
-          else if h.acquisitionDate < marchFirst then some false
-          else none
+        let deemed : Option Bool := h.planAdopted.map fun adopted =>
+          let year := adopted / 10000 - 2
+          let month := adopted / 100 % 100
+          -- Roll the prescribed calendar date back two years. The last
+          -- available day of February bounds a leap-day anniversary.
+          let day := min (adopted % 100) (Legal.daysIn year month)
+          let cutoff := year * 10000 + month * 100 + day
+          decide (h.acquisitionDate > cutoff)
         let lossPlan ← if deemed == some true || h.principalLossPurpose == some true then some true
           else if deemed == some false then h.principalLossPurpose else none
         let openingCut ← if lossPlan then openingExcess else some 0

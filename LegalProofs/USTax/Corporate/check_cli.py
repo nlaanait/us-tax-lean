@@ -14136,7 +14136,9 @@ def check_direct_merger(executable: Path) -> None:
             (dict(exactly_two_years,principalLossPurpose=None),None),
             (dict(exactly_two_years,planAdopted=None,principalLossPurpose=None,acquisitionValue=130),-30),
             (dict(exactly_two_years,planAdopted=None,principalLossPurpose=None,acquisitionValue=150),-30),
-            (dict(recent,acquisitionValue=90),0)):
+            (dict(recent,acquisitionValue=90),0),
+            (dict(recent,planAdopted=20240229,acquisitionDate=20220228),-30),
+            (dict(recent,planAdopted=20240229,acquisitionDate=20220301),-10)):
         terms = dict(decline,soldLotHistory=history)
         sold = acquisition([sold_at_loss],[reduced],cap,49,49,liquidation=terms,reporting=filing,mode=("--v1",))
         o = sold["liquidation"]
