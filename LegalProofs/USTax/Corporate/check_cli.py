@@ -14232,6 +14232,12 @@ def check_direct_merger(executable: Path) -> None:
         assert statement["property"]["other"] == dict(marketValue=100,adjustedBasis=40),statement
         assert filing["corporationStatement"]["property"]["other"] == statement["property"]["other"],filing
         assert [t["name"] for t in filing["corporationStatement"]["counterparties"]] == ["Merger target"],filing
+        # An express non-statutory finding with no claimed acquisitive form
+        # cannot use the qualified merger ledger or the failed C/D tax path.
+        other_form = dict(direct_a_plan,statutoryMerger=False)
+        unresolved_form = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],
+            assetPlan=other_form,mode=mode)
+        assert unresolved_form["code"] == "reorganization",unresolved_form
         old_equipment = [dict(owner=9,value=1,exposure={"operating":{"identity":55}})]
         with_equipment = run([direct_target],[direct_holder],[(2,shares),(8,100-shares)],assetPlan=direct_a_plan,
             reporting=direct_a_records,existingAssets=old_equipment,mode=mode)
