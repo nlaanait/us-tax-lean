@@ -703,8 +703,14 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
         "establish section 302 character, available earnings and profits or the basis trace for the deemed distribution to the shareholder")
     else if !completeRedemption &&
         (basis.any (fun (g,l) => g != l) || (retained.isEmpty && budget.any (· > 0))) then
+      -- Fink assigns surrendered basis to surviving shares. The deemed
+      -- capital contribution under §1.83-6(d) can have no surviving payer
+      -- shares, and a gift-source block can have two applicable bases.
       some (review .gap "founderServiceCarryover" "Reg. §1.83-6(d), §§1015, 1016"
-        "resolve the deemed contribution of dual-basis shares or a positive basis when the payer retains no issuer stock")
+        (if retained.isEmpty then
+          "determine recovery of the remaining contributed basis when the compensation transfer exhausts the payer's issuer stock"
+        else
+          "determine how the separate gift-source gain and loss bases adjust the paying shareholder's surviving stock"))
     else if budget.isNone || additions.any (·.2.isNone) then
       some (review .missing "founderServiceAllocation" "Reg. §1.83-6(d)"
         "identify the transferred basis and its documented allocation among the paying shareholder's retained stock")
