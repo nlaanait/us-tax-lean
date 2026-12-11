@@ -322,6 +322,9 @@ structure PurchasedClaimSettlement where
   residualCapitalAsset : Bool
   recordReference : String
   lossAllowed : Option Bool := none
+  /-- Identifies this disposed claim itself as a market-discount bond under
+  §1278, wholly extinguished in the exchange with the issuer. -/
+  retiredMarketDiscountBondReference : Option String := none
   deriving Repr, BEq
 
 /-- One fully retired issuer obligation. Principal is separated from stated
@@ -2208,14 +2211,18 @@ private def issuerDebtPosting (p : Transferor) (qualifies351 : Bool) : Except Fo
         then 0 else min accrued posted.realizedOnProperty.toNat)
       (fun retirement => retirement.marketDiscountOrdinary.getD 0)
     let recap := posted.treatment == .section354
-    let uncertainStockDeferral := posted.treatment == .section351 && current < accrued
-    let deferred := if recap then some accrued else if uncertainStockDeferral then none else some 0
+    -- A complete issuer surrender extinguishes the market-discount bond,
+    -- so §1276(c)(1)'s transferred-basis bond rule has no transferee.
+    -- The residual accrual follows the exchanged-basis §358 stock under
+    -- §1276(c)(2)(B) and does not increase the stock's opening basis.
+    let qualifies := posted.treatment == .section351
+    let deferred := if recap then accrued else if qualifies then accrued - current else 0
     let authority := if recap then
       some "§1276(d)(1)(B), (c)(2)(B): statutory §1245(b)(3) analogy, implementing regulation unverified"
-      else if uncertainStockDeferral then
-        some "§1276(c)(2)(B), §7701(a)(45): determine whether the unrecognized accrued discount carries to the exchanged-basis stock"
+      else if qualifies && deferred > 0 then
+        some "§1276(c)(2)(B), §7701(a)(45): ordinary income on later disposition of the exchanged-basis stock"
       else none
-    some (⟨accrued,current,deferred,authority⟩ : MarketDiscountPosting)
+    some (⟨accrued,current,some deferred,authority⟩ : MarketDiscountPosting)
   let bond := initialBond.map fun posted => match market with
     | some m => if posted.treatment == .section351 then
         {posted with recognizedOnProperty := some (Int.ofNat m.ordinaryInterestRecognized)
@@ -2858,7 +2865,11 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
               contingentSales := contingentSales ++ [sale]
               if e.buyerRightCost.any (· > 0) then
                 earnoutReviews := (l.id,{controlledAllocationIssue with
-                  message := "resolve §453(g)(1)(C) inclusion timing before assigning positive closing cost to the unvalued right"}) :: earnoutReviews
+                  -- Only the seller's corresponding inclusion permits
+                  -- buyer basis. A book estimate for the unvalued right
+                  -- does not identify an included amount.
+                  authority := "§453(g)(1)(B)–(C), §1012"
+                  message := "reconcile the asserted positive buyer closing cost with the amount included by the seller: allocate established consideration already included, or defer basis for wholly contingent payments until the corresponding inclusion"}) :: earnoutReviews
               else if sale.buyerCostAtClosing.isNone then
                 earnoutReviews := (l.id,review .missing "controlledContingentBuyerCost" "§1012, §453(g)(1)(B)(ii)"
                   "establish buyer closing cost excluding unreceived contingent principal") :: earnoutReviews
@@ -5614,7 +5625,15 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
     let remaining := match corpRows with
       | some rows => afterCorporateDividend basis basis rows
       | none => if ordinaryBasis then individualBounds else ⟨0,individualBounds.upper⟩
-    (⟨basis,remaining,if remaining.upper == 0 then none else some combinedIssue⟩ : ConstructiveBasis304)
+    -- Reg. §1.302-2(c), Example 2 concerns one spouse's actual shares
+    -- following a direct redemption. Coyle, 415 F.2d at 493, discussed
+    -- both children's acquirer shares and the father's retained issuer
+    -- shares without choosing between them. The 2019 withdrawal
+    -- (84 FR 11686) confirms the proper-adjustment test remains.
+    let issue := if remaining.upper == 0 then none else some {combinedIssue with
+      authority := "§304(a)(1), §301(c)(2), Reg. §1.302-2(c)"
+      message := "identify an authorized destination for the positive residual deemed-stock basis when the seller retains no actual acquirer stock: an identified attribution holder’s acquirer shares, the seller’s retained issuer shares, or another applicable treatment"}
+    (⟨basis,remaining,issue⟩ : ConstructiveBasis304)
   let directDeemedBasis := if noDirectShares || corpRows.isSome then none else do
     let basis ← shareholderBasis
     if basis == 0 then return (⟨0,0⟩ : MoneyBounds)
@@ -8969,6 +8988,8 @@ private def validatePurchasedClaimSettlements (p : Transferor) : Except Formatio
     let some finding := (p.acquiredFindings.getD []).find? (·.obligation == row.obligation) | throw invalid
     let some bond := p.couponSecurities.find? (·.instrument == finding.bond) | throw invalid
     if row.recordReference.trimAscii.isEmpty ||
+        row.retiredMarketDiscountBondReference.any (fun ref =>
+          ref.trimAscii.isEmpty || finding.character != .evidencedBySecurity) ||
         row.claimAdjustedBasis + row.remainingBondAdjustedBasis != bond.openingBasis ||
         row.excludedCancellation > row.adjustedIssuePrice-finding.claimStock.value ||
         (p.purchasedTaxableAllocations.getD []).any (·.obligation == row.obligation) then throw invalid
@@ -8979,9 +9000,11 @@ private def PurchasedClaimSettlement.post (r : PurchasedClaimSettlement)
   let realized := (stockFMV : Int)-r.claimAdjustedBasis
   let ordinary := min realized.toNat r.unincludedMarketDiscount
   let unrecognized := r.unincludedMarketDiscount - ordinary
-  -- Preserve the current posting while the §1276(c)(2) treatment on
-  -- the substituted stock remains open.
-  let deferred := if qualifies351 && unrecognized > 0 then none else some 0
+  -- The original bond can survive a separately acquired claim. Only a
+  -- separately identified market-discount bond fully extinguished here
+  -- carries the remaining accrual to the exchanged-basis stock.
+  let deferred := if qualifies351 && unrecognized > 0 then
+    r.retiredMarketDiscountBondReference.map (fun _ => unrecognized) else some 0
   let recognized ← if qualifies351 then some (Int.ofNat ordinary)
                    else if realized ≥ 0 then some realized
                    else r.lossAllowed.map fun allow => if allow then realized else 0
@@ -9226,7 +9249,15 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
           claim.purchasedArrearsRetirement.any (fun r => r.marketDiscountOrdinary.isSome &&
             r.otherRecognizedGain.all (fun n => n == 0 || r.residualCapitalAsset.isSome)))
       let determined := alternative.isNone && claims.all complete
-      some (FormationResult.pendingPurchasedClaims claims (if determined then none else some claimIssue)
+      -- After current ordinary recognition, §1276(c)(2)(B) concerns
+      -- exchanged-basis nonbond property where (c)(1) does not apply.
+      -- Subsection (d)(1)(C) excludes §351 from the separate §1245 analogy.
+      let issue := if claims.all (fun c => c.recordsNeeded == [.marketDiscountStockTreatment]) then
+        {claimIssue with
+          authority := "§1276(a)(1), (c)(1)–(2), (d)(1)(C), §358"
+          message := "establish whether the discount belongs to a disposed market-discount bond without a transferred-basis transferee, a partial principal payment, or a separate claim while the original bond remains outstanding; §1276(c)(2)(B) requires a disposed bond"}
+        else claimIssue
+      some (FormationResult.pendingPurchasedClaims claims (if determined then none else some issue)
         (some ⟨owners,table,false⟩) companion alternative none bounds)
     else none
   if companions.isEmpty then return (finish none none).getD (pending none none none none bounds)

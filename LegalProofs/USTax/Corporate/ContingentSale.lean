@@ -475,8 +475,13 @@ def controlledAllocationUnsupported (e : Earnout) (saleYear fixed : Nat) : Bool 
     | .incomeForecast _ => true
     | _ => false
 
-def controlledAllocationIssue := review .gap "controlledContingentRatable" "§453(g)(1)(B)(ii)"
-  "resolve the mandatory-recognition allocation for assumed debt, alternative terms or fixed consideration preceding the contingent payment period"
+/-- §453(g)(1)(B)(ii) requires ratable recovery. Reg. §15a.453-1(c)(3)
+gives installment-method examples with equal years and with a varying
+contract formula. A covered related sale instead uses mandatory current
+recognition for fixed amounts under §453(g)(1)(B)(i). Keep the competing
+allocation open where the two methods diverge. -/
+def controlledAllocationIssue := review .gap "controlledContingentRatable" "§453(g)(1)(B)(i)–(ii), Reg. §15a.453-1(c)"
+  "determine the mandatory ratable recovery schedule: whether contract weights, consideration before the contingent period, assumed debt, or a forecast alters the annual basis allocated under §453(g)(1)(B)(ii)"
 
 /-- Fixed sale consideration enters the disposition-year computation. Only
 collections on the unvalued right enter later principal payments. -/

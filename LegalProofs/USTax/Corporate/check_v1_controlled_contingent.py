@@ -74,6 +74,7 @@ def check_result(case, result):
             assert sale["assetResults"] == []
             review, = sale["contingentSaleReviews"]
             assert (review["review"]["kind"], review["review"]["code"]) == ("gap","controlledContingentRatable")
+            assert "corresponding inclusion" in review["review"]["reason"], review
         else:
             assert sale["assetResults"] == []
             pending, = sale["contingentSaleReviews"]
@@ -119,6 +120,7 @@ def check_ratable_contracts(executable):
         issue, = posted["contingentSaleReviews"]
         assert (issue["review"]["kind"],issue["review"]["code"]) == ("gap","controlledContingentRatable"), posted
     assert_gap(posted)
+    assert "contract weights" in posted["contingentSaleReviews"][0]["review"]["reason"], posted
     assert posted["contingentSales"] == []
     right["terms"]["fixedTerm"].update(firstYear=2026,weights=[1]*3)
     posted, _ = evaluate()

@@ -1684,7 +1684,20 @@ def check_v1_transfers(executable: Path):
             assert (tax["recognizedGain"],tax["newStockBasis"],tax["unrecognizedMarketDiscount"],
                     tax["deferredMarketDiscountToStock"]) == (15,40,15,None)
             assert unresolved["claimRecordRequests"][0]["recordsNeeded"] == ["marketDiscountStockTreatment"]
+            assert "original bond remains outstanding" in unresolved["review"]["reason"], unresolved
             assert gain(unresolved["companion"],0) == 0
+            proof = "Separate acquired obligation is a §1278 market-discount bond, extinguished in issuer stock retirement"
+            coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [
+                dict(settled,unincludedMarketDiscount=30,retiredMarketDiscountBondReference=proof)]
+            closed = run(people,table,audit=True)
+            assert closed["status"] == "purchasedClaims" and closed["claimRecordRequests"] == [], closed
+            fixed = closed["claims"][0]["claimSettlement"]
+            assert (fixed["recognizedGain"],fixed["newStockBasis"],fixed["remainingBondAdjustedBasis"],
+                    fixed["deferredMarketDiscountToStock"]) == (15,40,25,15), fixed
+        if claim_character == "independentNonsecurityDebt":
+            coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [
+                dict(settled,retiredMarketDiscountBondReference="Contradictory debt characterization")]
+            assert run(people,table)["code"] == "purchasedClaimSettlement"
         coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [dict(settled,remainingBondAdjustedBasis=26)]
         assert run(people,table)["code"] == "purchasedClaimSettlement"
         if founder_votes == 780 and not reverse and discount == 0:
@@ -1933,9 +1946,10 @@ def check_v1_transfers(executable: Path):
                 security["propertyStockBasis"],credit.get("aggregateStockBasis",security["propertyStockBasis"])) == (
                     principal_gain,expected_gain,expected_basis,expected_basis),credit
         assert debt["marketDiscount"]["ordinaryInterestRecognized"]==recognized_discount,debt
-        deferred = discount if recap else None if vote==79 and recognized_discount < discount else 0
+        deferred = discount if recap else discount - recognized_discount if vote == 79 else 0
         assert debt["marketDiscount"]["deferredToStock"]==deferred,debt
-        if deferred is None:
+        if deferred > 0 and not recap:
+            assert security["remainingBondBasis"] == 0, security
             assert "exchanged-basis stock" in debt["marketDiscount"]["stockDeferralAuthority"],debt
         assert security["purchasedArrears"]==40 and security["currentInterest"]==15,security
         if vote==79:
@@ -2167,6 +2181,7 @@ def check_v1_transfers(executable: Path):
     credit = next(r for r in coupon_result["postings"] if r["owner"]==1)["issuerDebt"]
     assert gain(coupon_result,0)==60 and credit["currentInterestIncome"]==15,credit
     assert credit["security"]["remainingBondBasis"]==40 and credit["marketDiscount"]["ordinaryInterestRecognized"]==0,credit
+    assert credit["marketDiscount"]["deferredToStock"] == 0, credit
     coupon_without_discount_amount = dict(coupon_only,marketDiscount={"marketDiscount":dict(discount_record,accrued=None)})
     continuing["issuerDebtFacts"] = dict(datedSecurity=coupon_without_discount_amount,interestPreviouslyIncluded=5)
     bounded = run([founder,continuing],[holding(0,79),holding(1,1),holding(3,20)])

@@ -4075,7 +4075,9 @@ def check_related_and_liabilities(executable: Path) -> None:
         residuals={max(0,9900-(19800-e)) for e in outcomes}
         assert trace["residualBasis"]==dict(lower=min(residuals),upper=max(residuals))
         assert (trace["allocationIssue"] is None)==(max(residuals)==0)
-        if trace["allocationIssue"] is not None: assert trace["allocationIssue"]["code"]=="combinedRelatedAcquisition"
+        if trace["allocationIssue"] is not None:
+            assert trace["allocationIssue"]["code"] == "combinedRelatedAcquisition"
+            assert "retained issuer shares" in trace["allocationIssue"]["message"], trace
         if earnings is not None:
             assert p["acquiringDividend"]==earnings and p["returnedBasis"]==min(19800-earnings,9900)
             assert p["gainAboveBasis"]==max(0,19800-earnings-9900)
