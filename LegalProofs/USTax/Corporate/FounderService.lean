@@ -247,6 +247,13 @@ structure AwardPriceExchange where
   propertyShares : Nat
   /-- Contract and settlement records establish a separate closing after the original issue. -/
   independentClosingAfterFounderIssuance : Bool
+  /-- Transfer date for the paid and service shares. Defaults to the original
+  exchange date for existing inputs. -/
+  closing : Option Nat := none
+  /-- Established fair market value of one awarded share on the closing date. -/
+  closingShareValue : Option Nat := none
+  /-- Evidence that the original class price also applies on this date. -/
+  sameShareValueAsOriginal : Option Bool := none
   domesticOperatingIssuer : Bool
   noBindingStockDisposition : Bool
   /-- Tax ownership immediately after the identified award closing. -/
@@ -455,6 +462,7 @@ def FounderServiceFacts.scale (f : FounderServiceFacts) (k : Nat) : FounderServi
       amountPaidToPayingFounder := k*a.amountPaidToPayingFounder
       priceProperties := a.priceProperties.map fun p => {p with marketValue := k*p.marketValue, employeeBasis := k*p.employeeBasis}
       priceExchange := a.priceExchange.map fun e => {e with
+        closingShareValue := e.closingShareValue.map (k*·)
         retainedInvestmentAssetsValue := e.retainedInvestmentAssetsValue.map (k * ·)
         portfolioBeforePayment := e.portfolioBeforePayment.map fun p => {p with
           operatingAssetsValue := k*p.operatingAssetsValue

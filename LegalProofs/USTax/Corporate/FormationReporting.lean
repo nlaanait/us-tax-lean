@@ -31,6 +31,13 @@ structure SaleClosingFiling where
   issue : Option FormationReview
   deriving Repr, BEq
 
+structure AwardPriceClosingFiling where
+  transferIndex : Nat
+  closingDate : Nat
+  statements : Option StatementSet351
+  issue : Option FormationReview
+  deriving Repr, BEq
+
 /-- The top-level statement set belongs to the actual contribution.
 A companion and its deemed contribution can be resolved independently. -/
 structure Filing351 extends StatementSet351 where
@@ -42,6 +49,7 @@ structure Filing351 extends StatementSet351 where
   awardPropertyReview : Option FormationReview := none
   awardPriceProperty : Option StatementSet351 := none
   awardPricePropertyReview : Option FormationReview := none
+  awardPriceClosings : Option (List AwardPriceClosingFiling) := none
   deriving Repr, BEq
 
 private def emptyStatements : StatementSet351 := ⟨[],none,[],[],1,none⟩
@@ -238,7 +246,8 @@ private def founderIssuanceResult : FormationResult → FormationResult
   | .qualifiedPending qs _ => .qualified qs
   | .pendingFounderFormation qs ts _ => .mixed qs ts
   | .pendingDebtAllocation before .. | .pendingNoteSources before _ => founderIssuanceResult before
-  | .pendingIndependentAward _ _ _ _ _ before | .awardAndPropertyIssue _ _ _ before _ =>
+  | .pendingIndependentAward _ _ _ _ _ before | .pendingFounderGift _ _ before |
+    .awardAndPropertyIssue _ _ _ before _ =>
     founderIssuanceResult before
   | result => result
 
@@ -358,7 +367,7 @@ private def separatePurchase (x : Exchange) (purchase : FormationResult) : Optio
     | .taxable _ [row] =>
       a.route == .ordinary && row.owner == p.id && row.installment.any (·.lot == l.id)
     | _ => false
-  if !(a.separateCashPrice.isSome || a.separateNotePrice.isSome || allCash || (p.lots.length == 1 && wholeNote)) then none else
+  if !(a.separateCashPrice.isSome || a.separateNotePrice.isSome || (inferredWholeStockNotePrice x a).isSome || allCash || (p.lots.length == 1 && wholeNote)) then none else
     let parties := x.parties.map fun t =>
       if t.id != p.id then t else
         let lots := t.lots.filter (·.id != l.id)
@@ -734,9 +743,13 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       -- A branch-level basis adjustment can change the §362 loss
       -- categories even when all the transferor's lots already show gain.
       let taxable := match before with | .taxable .. => true | _ => false
-      let unsettled := rows.any fun r => r.usSourceIncome91 != some 0 ||
-        !(r.recapture904 == some 0 || (r.recapture904.isSome && r.recapture904 == r.overlap904))
-      if !taxable && !f.grandfatheredAgreement && unsettled then throw compoundReport
+      let affected := (rows.filter fun r => r.usSourceIncome91 != some 0 ||
+        !(r.recapture904 == some 0 || (r.recapture904.isSome && r.recapture904 == r.overlap904))).map (·.owner)
+      if !taxable && !f.grandfatheredAgreement && !affected.isEmpty then
+        let known := match founderIssuanceResult before with
+          | .qualified qs | .mixed qs _ | .pendingOutboundBasis _ qs _ => qs
+          | _ => []
+        return ← partialIssuanceStatements x known f affected compoundReport denominator
       pure before
     | .inKindRedemption .shareholderExchange .. => pure (.taxable "§1001" [])
     | .inKindRedemption .separateSteps _ _ (some issue) => pure issue
@@ -795,17 +808,41 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       partialIssuanceStatements x qualified f (pending.map (·.owner)) basisReview units
     | _ => directIssuanceStatements x result f units
 
-private def separateAwardRecords (f : ReportingFacts) (records : Option IssueStatementFacts) :
+private def separateAwardRecords (f : ReportingFacts) (records : Option IssueStatementFacts)
+    (other : List IssueStatementFacts := []) :
     Except FormationReview IssueStatementFacts := do
   let some records := records |
     throw (review .missing "awardPropertyFiling" "Reg. §1.351-3(a),(b)"
       "supply the separate property closing's return, stock-class, ruling and attachment records")
   let differentId := fun (a b : ReportTaxpayer) =>
     a.taxId.any (fun id => b.taxId.any (· != id))
-  if differentId records.acquirer f.acquirer || records.transferors.any (fun o =>
-      f.transferors.any (fun t => t.owner == o.owner && differentId o.taxpayer t.taxpayer)) then
+  let differs := fun (a b : IssueStatementFacts) =>
+    differentId a.acquirer b.acquirer || a.transferors.any (fun o =>
+      b.transferors.any (fun t => t.owner == o.owner && differentId o.taxpayer t.taxpayer))
+  let opening := f.toIssueStatementFacts
+  if differs records opening || other.any (fun prior => !differs prior opening && differs records prior) then
     throw reportIdentityIssue
   return records
+
+private def independentPriceIndices (x : Exchange) : List Nat :=
+  x.founderTransfers.zipIdx.filterMap fun (t,i) =>
+    if (t.serviceFacts.bind (·.restrictedIssuerAward)).any
+      (fun a => a.priceExchange.any (·.independentClosingAfterFounderIssuance)) then some i else none
+
+private def awardPriceClosingDate (x : Exchange) (index : Nat) : Nat :=
+  (do
+    let transfer ← x.founderTransfers[index]?
+    let facts ← transfer.serviceFacts
+    let award ← facts.restrictedIssuerAward
+    let exchange ← award.priceExchange
+    exchange.closing).getD x.date
+
+private def priceClosingRecords (x : Exchange) (index : Nat) (f : ReportingFacts) :
+    Option IssueStatementFacts :=
+  if let some all := f.awardPriceClosings then
+    (all.find? (·.transferIndex == index)).map (·.records)
+  else if (independentPriceIndices x).length > 1 then none
+  else if x.awardPropertySubscription.isSome then f.awardPriceProperty else f.awardProperty
 
 /-- The employee's price parcel enters a second property statement. The same
 physical issuer receives both transfers, with different transferors, tax
@@ -815,12 +852,12 @@ private def qualifiedPriceStatement (x : Exchange) (index owner : Nat)
   let some transfer := x.founderTransfers[index]? | throw orphanAwardFiling
   let some award := transfer.serviceFacts.bind (·.restrictedIssuerAward) | throw orphanAwardFiling
   let some holdings := award.priceExchange.bind (·.postAwardTaxHoldings) | throw orphanAwardFiling
-  let records ← separateAwardRecords f (if x.awardPropertySubscription.isSome then
-    f.awardPriceProperty else f.awardProperty)
+  let other := (f.awardPriceClosings.getD []).map (·.records)
+  let records ← separateAwardRecords f (priceClosingRecords x index f) other
   if award.priceProperties.isEmpty then throw orphanAwardFiling
   let row := awardPriceReportProperty owner award 1
   let exchange : Exchange := {
-    date := x.date
+    date := awardPriceClosingDate x index
     holdings := holdings
     parties := [{id := owner, lots := [], stockValue := row.aggregate.marketValue}]}
   statementSet exchange {toIssueStatementFacts := records} [row]
@@ -846,50 +883,92 @@ private def AwardFiling.ofResult : Except FormationReview StatementSet351 → Aw
 private def filingReviewKey (issue : FormationReview) :=
   (issue.kind, issue.code, issue.authority, issue.scaleFactor)
 
+private def matchingEntries (equal : α → α → Bool) : List α → List α → List α
+  | [], _ => []
+  | entry :: rest, candidates =>
+    if candidates.any (equal entry) then
+      entry :: matchingEntries equal rest (candidates.eraseP (equal entry))
+    else matchingEntries equal rest candidates
+
+private def sameEntries (equal : α → α → Bool) (a b : List α) : Bool :=
+  a.length == b.length && (matchingEntries equal a b).length == a.length
+
+private def sameOptional (equal : α → α → Bool) : Option α → Option α → Bool
+  | some a, some b => equal a b
+  | none, none => true
+  | _, _ => false
+
+private def sameTaxpayer (a b : ReportTaxpayer) : Bool :=
+  a.name == b.name && a.taxId == b.taxId && a.ownReturn == b.ownReturn &&
+    sameOptional (sameEntries (· == ·)) a.cfcShareholderReturns b.cfcShareholderReturns
+
+private def sameStatementContents (a b : Statement351) : Bool :=
+  a.title == b.title && sameTaxpayer a.subject b.subject &&
+    sameEntries sameTaxpayer a.counterparties b.counterparties &&
+    sameEntries (· == ·) a.transferDates b.transferDates && a.property == b.property &&
+    a.grandfatheredProperty == b.grandfatheredProperty && sameEntries (· == ·) a.rulings b.rulings
+
+private def sameStatement (a b : Statement351) : Bool :=
+  sameStatementContents a b && sameEntries (· == ·) a.attachToReturns b.attachToReturns
+
+private def sameStatementSet (a b : StatementSet351) : Bool :=
+  a.amountDenominator == b.amountDenominator &&
+    sameEntries sameStatement a.transferorStatements b.transferorStatements &&
+    sameOptional sameStatement a.corporationStatement b.corporationStatement &&
+    sameOptional sameStatement a.exemptCorporateStatement b.exemptCorporateStatement &&
+    sameEntries (· == ·) a.corporationExceptionReturns b.corporationExceptionReturns &&
+    sameEntries (· == ·) a.permanentRecords b.permanentRecords
+
 /-- Preserve the statement if every view establishes it, even when the
 remaining reporting findings differ. -/
 private def agreeAwardFiling (a b : AwardFiling) : AwardFiling :=
-  let statement := if a.statement == b.statement then a.statement else none
-  let issue := if a.statement == b.statement && a.issue.map filingReviewKey == b.issue.map filingReviewKey then
+  let same := sameOptional sameStatementSet a.statement b.statement
+  let statement := if same then a.statement else none
+  let issue := if same && a.issue.map filingReviewKey == b.issue.map filingReviewKey then
     a.issue else some compoundReport
   ⟨statement, issue⟩
 
-/-- Distinct legs may establish a statement and a review independently.
-Do not conflate two different nonempty statement sets in the single field. -/
+private def matchAwardPrices (compare : AwardFiling → AwardFiling → AwardFiling)
+    (left right : List (Nat × AwardFiling)) : List (Nat × AwardFiling) :=
+  let indices := ((left.map Prod.fst ++ right.map Prod.fst).eraseDups).mergeSort (· ≤ ·)
+  indices.map fun i => (i, compare ((left.lookup i).getD {}) ((right.lookup i).getD {}))
+
 private def combineAwardFiling (a b : AwardFiling) : AwardFiling :=
-  match a.statement, b.statement with
-  | some l, some r =>
-    if l == r || r == emptyStatements then {a with issue := a.issue.or b.issue}
-    else if l == emptyStatements then {b with issue := a.issue.or b.issue}
-    else {issue := some compoundReport}
-  | _, _ => ⟨a.statement.or b.statement, a.issue.or b.issue⟩
+  if a.statement.isNone && a.issue.isNone then b
+  else if b.statement.isNone && b.issue.isNone then a
+  else agreeAwardFiling a b
 
 private def servicePriceFiling (x : Exchange) (f : ReportingFacts)
-    (qs : List Settlement) (ts : List TaxableSettlement) : AwardFiling :=
+    (qs : List Settlement) (ts : List TaxableSettlement) : List (Nat × AwardFiling) :=
   let rows := qs.flatMap Settlement.founderServices ++ ts.flatMap TaxableSettlement.founderServices
   let services := rows.filter fun row =>
     !(x.founderTransfers[row.transferIndex]?.bind (fun t =>
       t.serviceFacts.bind (·.restrictedIssuerAward) |>.bind (·.priceExchange))).any
       (!·.independentClosingAfterFounderIssuance) &&
     row.restrictedAward.any (fun a => a.priceSection351.isSome || a.priceHoldingPeriodReview.isSome)
-  services.foldl (fun filing row =>
-    combineAwardFiling filing (AwardFiling.ofResult (employeePriceStatement x row f))) {}
+  let prices := services.map fun row => (row.transferIndex, AwardFiling.ofResult (employeePriceStatement x row f))
+  prices.mergeSort (fun a b => a.1 ≤ b.1)
 
 private structure AwardFilings where
   subscription : AwardFiling := {}
-  price : AwardFiling := {}
+  price : List (Nat × AwardFiling) := []
 
 private def AwardFilings.agree (a b : AwardFilings) : AwardFilings :=
-  ⟨agreeAwardFiling a.subscription b.subscription, agreeAwardFiling a.price b.price⟩
+  ⟨agreeAwardFiling a.subscription b.subscription, matchAwardPrices agreeAwardFiling a.price b.price⟩
 
 private def AwardFilings.combine (a b : AwardFilings) : AwardFilings :=
-  ⟨combineAwardFiling a.subscription b.subscription, combineAwardFiling a.price b.price⟩
+  ⟨combineAwardFiling a.subscription b.subscription, matchAwardPrices combineAwardFiling a.price b.price⟩
 
-private def awardFilingResult (original : Except FormationReview Filing351)
-    (awards : AwardFilings) (separatePrice : Bool) : Except FormationReview Filing351 :=
-  let property := if separatePrice then awards.subscription else awards.price
-  let price := if separatePrice then awards.price else {}
-  if property.statement.isNone && property.issue.isNone && price.statement.isNone && price.issue.isNone then
+private def awardFilingResult (x : Exchange) (original : Except FormationReview Filing351)
+    (awards : AwardFilings) (separatePrice explicitClosings : Bool) : Except FormationReview Filing351 :=
+  let useClosings := explicitClosings || awards.price.length > 1
+  let single := if useClosings then {} else (awards.price.head?.map Prod.snd).getD {}
+  let property := if separatePrice then awards.subscription else single
+  let price := if separatePrice then single else {}
+  let closings := if useClosings then some (awards.price.map fun (i,row) =>
+    (⟨i,awardPriceClosingDate x i,row.statement,row.issue⟩ : AwardPriceClosingFiling)) else none
+  if property.statement.isNone && property.issue.isNone && price.statement.isNone && price.issue.isNone &&
+      closings.isNone then
     original
   else
     let base := match original with
@@ -899,7 +978,8 @@ private def awardFilingResult (original : Except FormationReview Filing351)
       awardProperty := property.statement
       awardPropertyReview := property.issue
       awardPriceProperty := price.statement
-      awardPricePropertyReview := price.issue}
+      awardPricePropertyReview := price.issue
+      awardPriceClosings := closings}
 
 /-- Visit every result constructor, including the companion of a distinct
 transaction and the alternatives of an unresolved transaction. The original
@@ -907,13 +987,14 @@ physical exchange supplies award indices and filing records throughout; it
 must not be replaced by a residual property or cash-sale exchange. -/
 private def awardFilings (x : Exchange) (f : ReportingFacts) :
     FormationResult → AwardFilings
+  | .pendingFounderGift _ _ original => awardFilings x f original
   | .pendingIndependentAward index _ owner _ issue original =>
     -- §1.362-4(g)(1) classifies the parcel before the basis election. The
     -- evaluator reaches this review only after resolving §351 qualification.
     let price := if issue.code == awardPriceBasisElection.code then
       AwardFiling.ofResult (qualifiedPriceStatement x index owner f)
     else {issue := some issue}
-    AwardFilings.combine {price := price} (awardFilings x f original)
+    AwardFilings.combine {price := [(index,price)]} (awardFilings x f original)
   | .awardAndPropertyIssue _ owner _ original property =>
     let separate := AwardFiling.ofResult (do
       if let .taxable .. := property then return emptyStatements
@@ -980,42 +1061,6 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
   | .otherTreatment _ => {}
 termination_by result => sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
-
-private def matchingEntries (equal : α → α → Bool) : List α → List α → List α
-  | [], _ => []
-  | entry :: rest, candidates =>
-    if candidates.any (equal entry) then
-      entry :: matchingEntries equal rest (candidates.eraseP (equal entry))
-    else matchingEntries equal rest candidates
-
-private def sameEntries (equal : α → α → Bool) (a b : List α) : Bool :=
-  a.length == b.length && (matchingEntries equal a b).length == a.length
-
-private def sameOptional (equal : α → α → Bool) : Option α → Option α → Bool
-  | some a, some b => equal a b
-  | none, none => true
-  | _, _ => false
-
-private def sameTaxpayer (a b : ReportTaxpayer) : Bool :=
-  a.name == b.name && a.taxId == b.taxId && a.ownReturn == b.ownReturn &&
-    sameOptional (sameEntries (· == ·)) a.cfcShareholderReturns b.cfcShareholderReturns
-
-private def sameStatementContents (a b : Statement351) : Bool :=
-  a.title == b.title && sameTaxpayer a.subject b.subject &&
-    sameEntries sameTaxpayer a.counterparties b.counterparties &&
-    sameEntries (· == ·) a.transferDates b.transferDates && a.property == b.property &&
-    a.grandfatheredProperty == b.grandfatheredProperty && sameEntries (· == ·) a.rulings b.rulings
-
-private def sameStatement (a b : Statement351) : Bool :=
-  sameStatementContents a b && sameEntries (· == ·) a.attachToReturns b.attachToReturns
-
-private def sameStatementSet (a b : StatementSet351) : Bool :=
-  a.amountDenominator == b.amountDenominator &&
-    sameEntries sameStatement a.transferorStatements b.transferorStatements &&
-    sameOptional sameStatement a.corporationStatement b.corporationStatement &&
-    sameOptional sameStatement a.exemptCorporateStatement b.exemptCorporateStatement &&
-    sameEntries (· == ·) a.corporationExceptionReturns b.corporationExceptionReturns &&
-    sameEntries (· == ·) a.permanentRecords b.permanentRecords
 
 private def sameFilingReview (left right : Option FormationReview) : Bool :=
   left.map filingReviewKey == right.map filingReviewKey
@@ -1207,7 +1252,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       return {toStatementSet351 := emptyStatements, actualReview := some issue}
     let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
     return ← formationFilingCore remaining other facts denominator
-  | .pendingIndependentAward _ _ _ _ _ original =>
+  | .pendingIndependentAward _ _ _ _ _ original | .pendingFounderGift _ _ original =>
     formationFilingCore x original f denominator
   | .awardAndPropertyIssue _ _ _ original _ =>
     formationFilingCore {x with awardPropertySubscription := none} original f denominator
@@ -1262,8 +1307,16 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
   if (f.awardProperty.isSome && x.awardPropertySubscription.isNone && !pricedAward) ||
       (f.awardPriceProperty.isSome && (x.awardPropertySubscription.isNone || !pricedAward)) then
     throw orphanAwardFiling
-  let base := formationFilingCore x result {f with awardProperty := none, awardPriceProperty := none} denominator
-  awardFilingResult base (awardFilings x f result)
-    x.awardPropertySubscription.isSome
+  if let some closings := f.awardPriceClosings then
+    let indices := closings.map (·.transferIndex)
+    if !indices.Nodup || !indices.all (independentPriceIndices x).contains || f.awardPriceProperty.isSome ||
+        (x.awardPropertySubscription.isNone && f.awardProperty.isSome) then throw orphanAwardFiling
+  let baseFacts := {f with
+    awardProperty := none
+    awardPriceProperty := none
+    awardPriceClosings := none}
+  let base := formationFilingCore x result baseFacts denominator
+  awardFilingResult x base (awardFilings x f result)
+    x.awardPropertySubscription.isSome f.awardPriceClosings.isSome
 
 end Legal.USTax.Corporate

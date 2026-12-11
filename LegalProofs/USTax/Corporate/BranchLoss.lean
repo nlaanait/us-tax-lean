@@ -179,7 +179,7 @@ private def residualAmount (a b : Option Nat) : Option Nat :=
 
 def BranchTransfer.post (b : BranchTransfer) (date : Nat) (foreign : Bool)
     (gains : List (Nat × Option Nat)) (assets : List BranchAssetDisclosure)
-    (ordinarySale : Bool) : Except FormationReview BranchPosting := do
+    (ordinarySale : Bool) (qualifiedLots : Option (List Nat) := none) : Except FormationReview BranchPosting := do
   let owner := b.ownershipAfter
   if !owner.valid then throw (review .invalid "branchOwnership" "§91(a), §951(b)"
     "supply attributed votes and value after the transfer as valid ownership fractions")
@@ -192,7 +192,8 @@ def BranchTransfer.post (b : BranchTransfer) (date : Nat) (foreign : Bool)
   if b.overlap904.any (fun n => b.recapture904.any (· < n) || lotGain.any (· < n)) then
     throw (review .invalid "branchGainOverlap" "§91(b)(2)(B), (c)" "overlapping §904 gain must be contained in both recognized amounts")
   let overlap := b.overlap904.orElse fun _ => if b.recapture904 == some 0 || lotGain == some 0 then some 0 else none
-  let ceiling := if ordinarySale || !foreign then 0 else (assets.map fun a => a.marketValue-a.formerBasis).sum
+  let recaptureAssets := assets.filter fun a => qualifiedLots.all (·.contains a.lot)
+  let ceiling := if ordinarySale || !foreign then 0 else (recaptureAssets.map fun a => a.marketValue-a.formerBasis).sum
   if b.legacyRecapture.any (· > ceiling) then
     throw (review .invalid "branchLegacyRecapture" "Former §367(a)(3)(C), Reg. §1.367(a)-6(c)(2)"
       "prior-law branch recapture requires a covered outbound exchange and cannot exceed realized appreciation on the identified property")

@@ -80,11 +80,19 @@ structure IssueStatementFacts where
   grandfatheredAgreement : Bool
   deriving Repr
 
+/-- Return records for the independent price of one identified founder award.
+The index is its zero-based position in the chronological founder transfers. -/
+structure AwardPriceClosingFacts where
+  transferIndex : Nat
+  records : IssueStatementFacts
+  deriving Repr
+
 structure ReportingFacts extends IssueStatementFacts where
   /-- The separate employee subscription, or the award price when there is no subscription. -/
   awardProperty : Option IssueStatementFacts := none
   /-- The award price records when both an award price and a subscription are present. -/
   awardPriceProperty : Option IssueStatementFacts := none
+  awardPriceClosings : Option (List AwardPriceClosingFacts) := none
   deemed304 : Option Deemed304StatementFacts := none
   /-- Finding that the actual shares and this deemed common block were issued in
   one §351 exchange immediately before redemption. All statement facts refer

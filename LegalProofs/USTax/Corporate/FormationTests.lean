@@ -159,6 +159,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.pendingCourtGControlGroup ..) => "pendingCourtGControlGroup"
   | .ok (.awardAndPropertyIssue ..) => "awardAndPropertyIssue"
   | .ok (.pendingIndependentAward ..) => "pendingIndependentAward"
+  | .ok (.pendingFounderGift ..) => "pendingFounderGift"
   | .ok (.stockConduitRedemption ..) => "stockConduitRedemption"
   | .ok (.pendingPurchasedArrears ..) => "pendingPurchasedArrears"
   | .ok (.pendingPurchasedClaims ..) => "pendingPurchasedClaims"

@@ -19,7 +19,7 @@ deriving instance ToJson for AwardPosting83, PayerCashPosting, FounderPricePrope
 deriving instance FromJson, ToJson for RedemptionCharacter, InKindPurchaseTerms, InKindRedemption
 deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleOwnerFacts
 deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
-deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, ReportingFacts
+deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, AwardPriceClosingFacts, ReportingFacts
 deriving instance ToJson for ReportAmount, ReportRecognitionChoice
 deriving instance ToJson for ReviewKind, FormationReview
 
@@ -49,7 +49,30 @@ instance : ToJson StatementSet351 where
     ("permanentRecords",toJson report.permanentRecords),
     ("amountDenominator",toJson report.amountDenominator)]
 deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
-deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio, AwardPriceExchange, RestrictedFounderAward
+deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio
+deriving instance FromJson for AwardPriceExchange
+
+instance : ToJson AwardPriceExchange where
+  toJson award :=
+    let original := [
+      ("propertyShares",toJson award.propertyShares),
+      ("independentClosingAfterFounderIssuance",toJson award.independentClosingAfterFounderIssuance),
+      ("domesticOperatingIssuer",toJson award.domesticOperatingIssuer),
+      ("noBindingStockDisposition",toJson award.noBindingStockDisposition),
+      ("postAwardTaxHoldings",toJson award.postAwardTaxHoldings),
+      ("portfolioBeforePayment",toJson award.portfolioBeforePayment),
+      ("retainedInvestmentAssetsValue",toJson award.retainedInvestmentAssetsValue),
+      ("reduceStock",toJson award.reduceStock),
+      ("diversifiesInterests",toJson award.diversifiesInterests),
+      ("linkedRelativelySmallProperty",toJson award.linkedRelativelySmallProperty),
+      ("linkedPrimaryPurposeQualifiesOthers",toJson award.linkedPrimaryPurposeQualifiesOthers)]
+    let dated := [
+      award.closing.map (fun date => ("closing",toJson date)),
+      award.closingShareValue.map (fun value => ("closingShareValue",toJson value)),
+      award.sameShareValueAsOriginal.map (fun same => ("sameShareValueAsOriginal",toJson same))]
+    Json.mkObj (original ++ dated.filterMap id)
+
+deriving instance FromJson, ToJson for RestrictedFounderAward
 deriving instance FromJson, ToJson for CompleteGRASale, DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
 deriving instance ToJson for BranchYearPosting, BranchScheduleI, BranchAssetDisclosure, Branch926, BranchPosting
 deriving instance ToJson for GRASalePosting, ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
@@ -62,8 +85,9 @@ deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
 deriving instance ToJson for RestrictedFounderPosting
 deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, StockConduitRedemption
+deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder
 deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
-  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase, Exchange
+  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
   | value => value
@@ -106,7 +130,7 @@ instance : ToJson TaxableAssetLossReview where
   toJson l := Json.mkObj [("lot",toJson l.lot),("realized",toJson l.realized),
     ("corporateBasis",toJson l.corporateBasis),("review",reviewJson l.lossReview)]
 
-deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
+deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, FounderGiftBasisTrace, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
 
 deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, InKindObligationPosting, RedemptionOutcome
 deriving instance ToJson for StocklessReferralOwner
@@ -114,7 +138,7 @@ deriving instance ToJson for StocklessOperatingTransfer
 
 deriving instance ToJson for PendingOutboundBasis
 deriving instance ToJson for CourtJointBasis, CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
-deriving instance ToJson for SaleClosingFiling, Filing351
+deriving instance ToJson for SaleClosingFiling, AwardPriceClosingFiling, Filing351
 
 /-- Reject extra fields even when a similarly named optional field has a default. -/
 private partial def checkInputKeys (supplied canonical : Json) (path : String) : Except String Unit := do
@@ -198,6 +222,7 @@ private def redemptionOutcomeJson (outcome : Option RedemptionOutcome) : Json :=
 
 private def filingJson (report : Filing351) : Json :=
   let json := withoutKey "exemptCorporateStatement" (toJson report)
+  let json := if report.awardPriceClosings.isNone then withoutKey "awardPriceClosings" json else json
   let json := if report.awardPriceProperty.isNone && report.awardPricePropertyReview.isNone then
     withoutKey "awardPricePropertyReview" (withoutKey "awardPriceProperty" json)
   else json
@@ -306,6 +331,9 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     Json.mkObj [("status","awardAndPropertyIssue"),("authority","§351(a),(d)(1), §83"),
       ("awardIndex",toJson index),("owner",toJson owner),("propertyTerms",toJson s),
       ("originalFormation",formationJson x original),("propertyExchange",formationJson x property)]
+  | .pendingFounderGift gift issue original =>
+    Json.mkObj [("status","pendingFounderGift"),("gift",toJson gift),("basisReview",reviewJson issue),
+      ("originalFormation",formationJson x original)]
   | .pendingIndependentAward index payer employee asset issue original =>
     Json.mkObj [("status","pendingIndependentAward"),("awardIndex",toJson index),("payer",toJson payer),
       ("owner",toJson employee),("asset",toJson asset),("awardReview",reviewJson issue),
