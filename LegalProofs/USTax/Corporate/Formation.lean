@@ -1386,6 +1386,9 @@ structure Exchange where
   /-- Existing assets are the residual post-closing assets, excluding the
   separately purchased parcel and any cash already disbursed for it. -/
   cashNoncorporateInterestPurchase : Option CashNoncorporateInterestPurchase := none
+  /-- Distinct cash acquisitions with one common formation asset inventory.
+  Existing assets exclude all transferred interests itemized here. -/
+  cashNoncorporateInterestPurchases : Option (List CashNoncorporateInterestPurchase) := none
   /-- Existing assets valued immediately after transfer (only ordinary §351(e)(1) asset types). -/
   existingAssets : List Position := []
   /-- Post-exchange holdings under the §1.351-1(c)(4) subsidiary look-through. -/
@@ -4049,13 +4052,17 @@ private def mergerBindingRegister (x : Exchange) (s : BindingOldShareSale)
     (m : DirectAssetPlan) : Option (List ShareDistribution) := do
   guard (x.reorganizationPlan && x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
     x.ordinary355ControlTable.isNone && x.distributor355.isNone && !x.bankruptcyStockForDebt &&
-    x.courtG.isNone && x.courtPayments.isNone && x.cashNoncorporateInterestPurchase.isNone &&
+    x.courtG.isNone && x.courtPayments.isNone && x.cashNoncorporateInterestPurchase.isNone && x.cashNoncorporateInterestPurchases.isNone &&
     x.cashDebtPurchase.isNone && m.target != s.seller && m.target != s.buyer &&
     m.acquirer != s.seller && m.acquirer != s.buyer &&
     m.shareholders.all (fun h => h.owner != s.seller) &&
     x.parties.all (fun p => !p.lots.isEmpty && p.stockValue > 0))
   return (m.shareholders.filter (·.sharesReceived > 0)).map fun h =>
     ⟨m.target,h.owner,m.stockClass,h.sharesReceived,none⟩
+
+private def stocklessExchangeDisposition :=
+  review .gap "stocklessDisposition" "§351(a),(g); §1001"
+    "trace any actual or constructive stock to these owners; otherwise identify the buyer, nonstock payment and applicable disposition"
 
 /-- Assess one documented exchange. The caller supplies the integrated cap table.
 The supplied consideration and share blocks describe the property exchange before any
@@ -4117,10 +4124,8 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
         stocklessOwners := stocklessOwners ++ [⟨p.id,p.lots.map (·.id)⟩]
   -- Validate every transferor before a local referral can end this assessment.
   if !stocklessOwners.isEmpty then
-    let finding := review .gap "stocklessDisposition" "§351(a),(g); §1001"
-      "trace any actual or constructive stock to these owners; otherwise identify the buyer, nonstock payment and applicable disposition"
     let identified := stocklessOwners.mergeSort (fun a b => a.owner ≤ b.owner)
-    return .stocklessReferral identified finding none none none
+    return .stocklessReferral identified stocklessExchangeDisposition none none none
   if x.parties.all (fun p => p.lots.isEmpty && p.issuerDebtFacts.isNone && p.stockValue + p.services + p.nonsecurityClaim + p.accruedInterest == 0) then
     return .otherTreatment "§351(a): no property or consideration exchanged"
   -- NQPS remains stock for the transferors' group control under §§351(a),368(c).
@@ -10352,31 +10357,123 @@ private def assessCashDebtPurchase (x : Exchange) : Except FormationReview (Opti
   return some (.cashDebtInstrumentPurchase seller.id lot.id obligor sale issue
     (alternative.map fun _ => cashDebtPortfolio) selected alternative)
 
-private def assessCashNoncorporatePurchase (x : Exchange) (e : CashNoncorporateInterestPurchase) :
-    Except FormationReview FormationResult := do
-  let invalid := review .invalid "cashNoncorporatePurchaseLedger" "§351(a), §368(c)"
+private def cashNoncorporatePurchaseLedger :=
+  review .invalid "cashNoncorporatePurchaseLedger" "§351(a), §368(c)"
     "reconcile a dated separate cash acquisition of the identified domestic noncorporate interest with no actual or constructive stock"
+
+private def cashNoncorporateDisposition :=
+  review .scope "cashNoncorporateDisposition" "§§1001, 741, 751, 752"
+    "determine the seller's entity classification, liability relief, ordinary allocations and resulting tax outside this §351 assessment"
+
+private def cashNoncorporatePortfolio :=
+  review .missing "cashNoncorporatePortfolio" "§351(e), Reg. §1.351-1(c)"
+    "establish whether each purchased interest remained an asset of the formation corporation at the property closing"
+
+private def traceCashNoncorporatePurchase (x : Exchange) (e : CashNoncorporateInterestPurchase) :
+    Except FormationReview (List Transferor × Position) := do
   let some (others,seller,lot) := cashFinancialSeller x (fun exposure => match exposure with
     | .interest entity _ (.otherEntity _) => entity == e.entity
-    | _ => false) | throw invalid
+    | _ => false) | throw cashNoncorporatePurchaseLedger
   if x.cashDebtPurchase.isSome || x.priorShareSurrender.isSome ||
       x.awardPropertySubscription.isSome || x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
       !seller.couponSecurities.isEmpty || seller.continuingCouponPayments.isSome ||
       e.seller != seller.id || e.lot != lot.id || e.seller == e.entity ||
       e.buyer == seller.id || e.buyer == e.entity || e.closing != x.date ||
       e.closingReference.trimAscii.isEmpty || !e.domesticNoncorporateInterest ||
-      !e.separateCashOnlyNoStock || !e.buyerForOwnAccount then throw invalid
+      !e.separateCashOnlyNoStock || !e.buyerForOwnAccount then throw cashNoncorporatePurchaseLedger
+  return (others,⟨e.buyer,lot.exposure,lot.value⟩)
+
+private def assessCashNoncorporatePurchase (x : Exchange) (e : CashNoncorporateInterestPurchase) :
+    Except FormationReview FormationResult := do
+  let (others,receipt) ← traceCashNoncorporatePurchase x e
   -- Validate the whole original consideration ledger before removing the seller.
   let _ ← formProportionate x
-  let remaining := {x with parties := others, cashNoncorporateInterestPurchase := none}
-  let (selected,alternative) ← cashAcquisitionCompanion remaining
-    ⟨e.buyer,lot.exposure,lot.value⟩ e.retainedByFormation
-  let pending := review .scope "cashNoncorporateDisposition" "§§1001, 741, 751, 752"
-    "determine the seller's entity classification, liability relief, ordinary allocations and resulting tax outside this §351 assessment"
-  let portfolio := alternative.map fun _ =>
-    review .missing "cashNoncorporatePortfolio" "§351(e), Reg. §1.351-1(c)"
-      "establish whether the purchased interest remained an asset of the formation corporation at the property closing"
-  return .cashNoncorporateInterestPurchase e pending portfolio selected alternative
+  let remaining := {x with
+    parties := others
+    cashNoncorporateInterestPurchase := none
+    cashNoncorporateInterestPurchases := none}
+  let (selected,alternative) ← cashAcquisitionCompanion remaining receipt e.retainedByFormation
+  return .cashNoncorporateInterestPurchase e cashNoncorporateDisposition
+    (alternative.map fun _ => cashNoncorporatePortfolio) selected alternative
+
+private def assessCashNoncorporatePurchases (x : Exchange) (terms : List CashNoncorporateInterestPurchase) :
+    Except FormationReview FormationResult := do
+  let sellers := terms.map (·.seller)
+  let retainedBuyers := (terms.filterMap fun e =>
+    if e.retainedByFormation == some true then some e.buyer else none).eraseDups
+  let evident (e : CashNoncorporateInterestPurchase) : Option Position := do
+    let seller ← x.parties.find? (fun (party : Transferor) => party.id == e.seller)
+    let lot ← seller.lots.find? (fun (property : Lot) => property.id == e.lot)
+    let .interest entity _ (.otherEntity _) := lot.exposure | none
+    let onlyLot := seller.lots.length == 1
+    if entity != e.entity || e.seller == entity ||
+        e.buyer == e.seller || e.buyer == entity || e.closing != x.date ||
+        !calendarDate lot.acquired || lot.acquired > e.closing ||
+        e.closingReference.trimAscii.isEmpty || !e.domesticNoncorporateInterest ||
+        !e.separateCashOnlyNoStock || !e.buyerForOwnAccount || lot.value == 0 || seller.cash < lot.value ||
+        (onlyLot && (seller.cash != lot.value || seller.stockValue > 0 || !seller.issuedClasses.isEmpty)) then none
+    else some (⟨e.buyer,lot.exposure,lot.value⟩ : Position)
+  let terms := terms.mergeSort (fun left right => left.seller ≤ right.seller)
+  let receipts := terms.mapM fun e => (evident e).map fun position => (e.retainedByFormation,position)
+  if terms.isEmpty || !sellers.Nodup || x.cashNoncorporateInterestPurchase.isSome ||
+      retainedBuyers.length > 1 || receipts.isNone then throw cashNoncorporatePurchaseLedger
+  let receipts := receipts.getD []
+  let supportedContext := terms.all (fun e =>
+    let localSale := {x with parties := x.parties.filter fun p => p.id == e.seller || !sellers.contains p.id}
+    (cashFinancialSeller localSale (fun exposure => match exposure with
+      | .interest entity _ (.otherEntity _) => entity == e.entity
+      | _ => false)).isSome) &&
+    x.priorShareSurrender.isNone && x.awardPropertySubscription.isNone &&
+    x.inKindRedemption.isNone && x.stockConduitRedemption.isNone && x.cashDebtPurchase.isNone &&
+    x.parties.all (fun p => !sellers.contains p.id || (p.couponSecurities.isEmpty && p.continuingCouponPayments.isNone))
+  let attach := fun first => terms.foldr
+    (fun e next => .cashNoncorporateInterestPurchase e cashNoncorporateDisposition none next none) first
+  if !supportedContext then
+    return attach (.undeterminedLeg {stocklessExchangeDisposition with message :=
+      "resolve how the documented cash purchases interact with the other regime before assessing the issuer's portfolio"})
+  if let [single] := terms then return ← assessCashNoncorporatePurchase x single
+  let _ ← formProportionate x
+  let others := x.parties.filter fun p => !sellers.contains p.id
+  let retained := receipts.filterMap fun (retained,receipt) => if retained == some true then some receipt else none
+  let remaining := {x with
+    parties := others
+    existingAssets := x.existingAssets ++ retained
+    cashNoncorporateInterestPurchases := none}
+  let possible := receipts.filterMap fun (retained,receipt) => if retained.isNone then some receipt else none
+  let participants := contributingOwners others
+  let contributions := others.flatMap fun p => if participants.contains p.id then
+    p.lots.map fun l => (⟨p.id,l.exposure,l.value⟩ : Position) else []
+  -- Cash asset sellers here convey exclusively operating property. Omitting
+  -- their assets can only raise the maximum investment percentage. RICs,
+  -- REITs, and later portfolio plans need the full evaluator.
+  let portfolioBound := !x.investment.ricOrReit && x.investment.plannedCompany.isNone &&
+    !x.investment.laterDiversification &&
+    (match investmentAssetTest (remaining.existingAssets ++ contributions ++
+      possible.map (fun p => {p with exposure := .unknownInvestment})) x.investment with
+    | .ok (some false) => true
+    | _ => false)
+  let assess := fun (added : List Position) =>
+    let existingAssets := remaining.existingAssets ++ added
+    let investment := if !possible.isEmpty && existingAssets.isEmpty then
+      {remaining.investment with existingPoolDiversifies := none} else remaining.investment
+    captureLeg (assessHistoricalSurrender {remaining with existingAssets,investment})
+  let pendingPortfolio := FormationResult.undeterminedLeg cashNoncorporatePortfolio
+  let companion ← if others.isEmpty then pure (.otherTreatment "§351(a): no separate stock exchange")
+    else if possible.isEmpty || !controls participants x.holdings || portfolioBound then assess []
+    else if possible.length ≤ 4 then do
+      -- A small portfolio can be decided by comparison of every feasible
+      -- retained subset through assessment, including the RIC and plan tests.
+      let subsets := possible.foldr (fun receipt rest => rest ++ rest.map (receipt :: ·)) [[]]
+      let portfolios := subsets.filter fun added =>
+        (((retained ++ added).map (·.owner)).eraseDups).length ≤ 1
+      let baseline ← assess []
+      let same ← portfolios.allM fun added => if added.isEmpty then pure true else do
+        let alternative ← assess added
+        pure (baseline == alternative)
+      pure (if same then baseline else pendingPortfolio)
+    else pure pendingPortfolio
+  -- The deepest companion uses the common retained portfolio.
+  return attach companion
 
 private def successiveScope := review .gap "successiveIssueInteraction" "§351(a), §368(c), Rev. Rul. 2003-51"
   "determine the steps as a whole with other regimes, nonstock consideration, or a later transfer outside section 351"
@@ -10430,7 +10527,7 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
       x.bankruptcyStockForDebt || !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
       x.awardPropertySubscription.isSome || x.priorShareSurrender.isSome || x.inKindRedemption.isSome ||
       x.stockConduitRedemption.isSome || x.cashDebtPurchase.isSome || x.cashNoncorporateInterestPurchase.isSome ||
-      x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome then throw successiveScope
+      x.cashNoncorporateInterestPurchases.isSome || x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome then throw successiveScope
   let clean := fun (p : Transferor) =>
     p.stockValue > 0 && p.nonqualifiedPreferred+p.cash+p.otherBoot+p.services+p.accruedInterest+
       p.nonsecurityClaim+p.debt+p.deductibleDebt == 0 && p.purchaseNote.isNone &&
@@ -10524,6 +10621,7 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
 
 private def assessFormationAtKnownValues (x : Exchange) : Except FormationReview FormationResult := do
   if let some s := x.successiveIssue then return ← assessSuccessiveIssue x s
+  if let some terms := x.cashNoncorporateInterestPurchases then return ← assessCashNoncorporatePurchases x terms
   if let some e := x.cashNoncorporateInterestPurchase then return ← assessCashNoncorporatePurchase x e
   if let some r ← assessCashDebtPurchase x then return r
   if let some s := x.awardPropertySubscription then return ← assessAwardSubscription x s

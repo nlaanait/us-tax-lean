@@ -11400,6 +11400,115 @@ def check_assumed_expenses(executable: Path) -> None:
                 assert several["ifSeparateCashSaleAssetsExcluded"] is None
                 assert several["ifSeparateCashSaleAssetsIncluded"] is None
 
+        # Identified buyers for the two-seller archive use the same issuer
+        # portfolio. A $400 retained interest alone reaches exactly 80%.
+        for price,retain,owned,reverse in product(
+                (400,401),product((True,False,None),repeat=2),(79,80),(False,True)):
+            register = [dict(owner=i,stockClass=0,shares=n,votesPerShare=1)
+                        for i,n in ((1,owned),(2,100-owned))]
+            definite = dict(entity=91,issue=10,kind={"otherEntity":{"substantiallyAllListed":True}})
+            sources = [dict(equity_sale,id=owner,cash=price,lots=[dict(opaque_equity,id=lot,value=price,
+                       exposure={"interest":definite})]) for owner,lot in ((0,opaque_equity["id"]),(3,3))]
+            records = [dict(record,seller=sale["id"],lot=sale["lots"][0]["id"],retainedByFormation=keep)
+                       for sale,keep in zip(sources,retain)]
+            people = [*sources,founder]
+            initial_pool = diversification if True in retain else template["investment"]
+            both_filing = dict(filing,transferors=filing["transferors"]+[
+                dict(owner=3,taxpayer=dict(name="Second interest seller",ownReturn=6))])
+            proposal = dict(template,parties=people[::-1] if reverse else people,
+                            holdings=register[::-1] if reverse else register,investment=initial_pool,
+                            reporting=both_filing,
+                            cashNoncorporateInterestPurchases=records[::-1] if reverse else records)
+            out = cli_json([executable,"--v1"],input=json.dumps(proposal),text=True)
+            assert out["status"] == "cashNoncorporateInterestPurchase",out
+            first = out["seller"]
+            second = out["formation"]["seller"]
+            assert (first["owner"],second["owner"]) == (0,3),out
+            assert all(p["review"]["code"] == "cashNoncorporateDisposition" for p in (first,second)),out
+            formation = out["formation"]["formation"]
+            if owned==80 and None in retain and price*retain.count(True)<=400<price*sum(v is not False for v in retain):
+                assert formation["code"] == "cashNoncorporatePortfolio",out
+                assert out["reporting"]["actualReview"]["code"] == "cashNoncorporatePortfolio",out
+            else:
+                qualifies = owned == 80 and price*retain.count(True) <= 400
+                founder_amount(formation,out,0 if qualifies else 60)
+                statements = out["reporting"]["transferorStatements"]
+                assert [s["subject"]["name"] for s in statements] == (["Founder"] if qualifies else []),out
+        pure_purchases = dict(proposal,parties=sources,reporting=dict(both_filing,
+            transferors=[f for f in both_filing["transferors"] if f["owner"]!=1]))
+        empty = cli_json([executable,"--v1"],input=json.dumps(pure_purchases),text=True)
+        assert empty["formation"]["formation"] == dict(
+            status="otherTreatment",authority="§351(a): no separate stock exchange"),empty
+        assert empty["reporting"]["corporationStatement"] is None,empty
+        dominant = dict(founder,stockValue=1000,lots=[dict(founder_lot,value=1000)],
+                        issuedClasses=[dict(stockClass=0,shares=20,value=1000)])
+        invariant_filing = dict(both_filing,classes=[dict(stockClass=0,valuePerShare=50,venue="neither")])
+        no_retention = [dict(r,retainedByFormation=None) for r in records]
+        invariant = cli_json([executable,"--v1"],input=json.dumps(dict(proposal,
+            parties=[*sources,dominant],holdings=register,reporting=invariant_filing,
+            cashNoncorporateInterestPurchases=no_retention)),text=True)
+        original = invariant["formation"]["formation"]
+        assert original["status"] == "qualified",invariant
+        assert original["postings"][0]["lots"][0]["corporateBasis"] == 40*invariant["amountDenominator"],invariant
+        assert [s["subject"]["name"] for s in invariant["reporting"]["transferorStatements"]] == ["Founder"],invariant
+        assert invariant["reporting"]["actualReview"] is None,invariant
+        operating_sale = dict(prototype,id=4,lots=[dict(founder_lot,id=14,value=1500)],cash=1500,stockValue=0)
+        cash_companion_filing = dict(both_filing,transferors=both_filing["transferors"]+[
+            dict(owner=4,taxpayer=dict(name="Equipment seller",ownReturn=7))])
+        cash_companion = cli_json([executable,"--v1"],input=json.dumps(dict(proposal,
+            parties=[*sources,founder,operating_sale],holdings=register,reporting=cash_companion_filing,
+            cashNoncorporateInterestPurchases=no_retention)),text=True)
+        result = cash_companion["formation"]["formation"]
+        assert result["status"] in ("mixed","qualifiedWithCashSales"),cash_companion
+        assert [s["subject"]["name"] for s in cash_companion["reporting"]["transferorStatements"]] == ["Founder"],cash_companion
+        for investment in (dict(template["investment"],ricOrReit=True),
+                           dict(template["investment"],plannedCompany=dict(ricOrReit=False,
+                               assets=[dict(exposure={"security":dict(issuer=90,issue=0)},value=100)]))):
+            def assessed_portfolio(portfolio):
+                inp = dict(proposal,parties=[*sources,dominant],holdings=register,reporting=invariant_filing,
+                           investment=investment,cashNoncorporateInterestPurchases=portfolio)
+                return cli_json([executable,"--v1"],input=json.dumps(inp),text=True)
+            actual = assessed_portfolio(no_retention)
+            distinct = [assessed_portfolio([dict(r,retainedByFormation=k) for r,k in zip(records,kept)])
+                        for kept in product((False,True),repeat=2)]
+            resolved = [r["formation"]["formation"] for r in distinct]
+            companion = actual["formation"]["formation"]
+            if all(found == resolved[0] for found in resolved):
+                assert companion == resolved[0],actual
+                assert actual["reporting"] == distinct[0]["reporting"],actual
+            else:
+                assert companion["code"] == "cashNoncorporatePortfolio",actual
+        mixed_seller = dict(sources[1],stockValue=100,lots=[*sources[1]["lots"],dict(founder_lot,id=12)],
+                            issuedClasses=[dict(stockClass=0,shares=20,value=100)])
+        mixed = cli_json([executable,"--v1"],input=json.dumps(dict(pure_purchases,
+            parties=[sources[0],mixed_seller],holdings=[dict(owner=i,stockClass=0,shares=n,votesPerShare=1)
+                for i,n in ((3,20),(2,80))])),text=True)
+        assert mixed["formation"]["seller"]["lot"] == 3,mixed
+        assert mixed["formation"]["formation"]["code"] == "stocklessDisposition",mixed
+        assert mixed["reporting"]["actualReview"]["code"] == "stocklessDisposition",mixed
+        assert mixed["reporting"]["corporationStatement"] is None,mixed
+        for bad in ([records[0],records[0]], [records[0],dict(records[1],lot=55)],
+                    [records[0],dict(records[1],closing=20250701)],
+                    [dict(records[0],retainedByFormation=True),
+                     dict(records[1],retainedByFormation=True,buyer=99)]):
+            invalid = cli_json([executable,"--v1"],input=json.dumps(dict(proposal,
+                cashNoncorporateInterestPurchases=bad)),text=True)
+            assert (invalid["kind"],invalid["code"]) == ("invalid","cashNoncorporatePurchaseLedger"),invalid
+        impossible_date = deepcopy(proposal)
+        invalid_asset = next(p for p in impossible_date["parties"] if p["id"] == 3)
+        invalid_asset["lots"][0]["acquired"] = 20250701
+        invalid = cli_json([executable,"--v1"],input=json.dumps(impossible_date),text=True)
+        assert (invalid["kind"],invalid["code"]) == ("invalid","cashNoncorporatePurchaseLedger"),invalid
+        successor = dict(firstIssuer=92,secondIssuer=93,secondDate=20250701,
+                         sequenceReference="Contemporaneous binding transfer to successor",
+                         stockDeliveries=[],parties=[],holdings=[],investment=template["investment"])
+        unsupported = cli_json([executable, "--v1"],input=json.dumps(dict(proposal,
+            integration="qualifiedSuccessive",agreementDate=template["date"],successiveIssue=successor)),text=True)
+        assert (unsupported["kind"],unsupported["code"]) == ("gap","successiveIssueInteraction"),unsupported
+        unclassified_plan = cli_json([executable,"--v1"],input=json.dumps(dict(proposal,
+            reorganizationPlan=True)),text=True)
+        assert unclassified_plan["formation"]["formation"]["code"] == "stocklessDisposition",unclassified_plan
+
         for owned, price, reverse in product((79,80),(100,400),(False,True)):
             out = purchase(owned,price,reverse=reverse,reporting=filing)
             assert out["status"] == "cashNoncorporateInterestPurchase", out

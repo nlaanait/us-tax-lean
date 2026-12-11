@@ -1481,9 +1481,15 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
   | .cashNoncorporateInterestPurchase {seller, ..} _ scenario companion alternative =>
     validateReportedOwners x f
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
-    let (remaining, facts) := excludingReportedOwners x f [seller]
-    let remaining := {remaining with cashDebtPurchase := none, cashNoncorporateInterestPurchase := none}
-    if remaining.parties.isEmpty then return {toStatementSet351 := emptyStatements}
+    let soldOnly := x.parties.any (fun p => p.id == seller && p.lots.length == 1 && p.stockValue == 0)
+    let (remaining, facts) := excludingReportedOwners x f (if soldOnly then [seller] else [])
+    let remaining := {remaining with
+      cashDebtPurchase := none
+      cashNoncorporateInterestPurchase := none
+      cashNoncorporateInterestPurchases := none}
+    if remaining.parties.isEmpty then
+      let why := match companion with | .undeterminedLeg issue => some issue | _ => none
+      return {toStatementSet351 := emptyStatements, actualReview := why}
     let primary := formationFilingCore remaining companion facts denominator snapshotToAssessmentScale
     if let some other := alternative then
       let why := scenario.getD compoundReport
