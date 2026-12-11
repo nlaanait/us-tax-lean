@@ -36,6 +36,7 @@ MONEY = {
     "closingCash", "postClosingPrincipal", "sellerBasisWithCosts", "saleYearPrincipalGainLower", "saleYearPrincipalGainUpper",
     "principal", "cumulativePrincipal", "principalGainLower", "principalGainUpper",
     "cumulativePrincipalGainLower", "cumulativePrincipalGainUpper", "stockFMV", "claimAdjustedBasis", "remainingBondAdjustedBasis", "realizedGain",
+    "openingBasis", "basisRecovered", "remainingUnincludedDiscount", "totalRecognized", "otherRecognizedGain", "stockBasis",
 }
 MONEY_RATIOS = {"withoutPartialInvestmentValue", "interimPartialInvestmentValue"}
 # The typed projection is the fallback when a filing changes monetary units.
@@ -57,6 +58,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "corporateBootRealizedReview", "exchangeGain", "settlementReview", "transferor", "corporation", "issuerDebt", "security", "marketDiscount", "stockDeferralAuthority", "surrender",
     "returnedBlock", "exchangedBlocks", "constructiveDividends", "review",
     "relatedContingentCollectionYears", "recordsNeeded", "taxableDisposition", "characterReview", "asOf",
+    "purchasedArrearsRetirement", "partialPrincipalFor1276", "residualCapitalAsset",
     "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
 }
 

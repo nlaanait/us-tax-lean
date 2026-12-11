@@ -501,6 +501,7 @@ def check_father_and_son(executable: Path) -> None:
             assert on_same_return["corporationStatement"] == before
             separate = on_same_return["awardProperty"]
             assert separate["corporationStatement"] is None and separate["corporationExceptionReturns"] == [12]
+            assert "exemptCorporateStatement" not in on_same_return and "exemptCorporateStatement" not in separate
             assert separate["transferorStatements"][0]["attachToReturns"] == [12]
             for records, code in [
                 (first, "awardPropertyFiling"),
@@ -6055,6 +6056,33 @@ def check_zero_owner_control(executable: Path) -> None:
     first, second = zero_owner(1), zero_owner(2)
     def run():
         return cli_json([executable], input=json.dumps(exchange), text=True)
+    records = dict(acquirer=dict(name="Issuer",ownReturn=9),
+        transferors=[dict(owner=i,taxpayer=dict(name=str(i),ownReturn=i)) for i in (0,1,2)],
+        classes=[dict(stockClass=c,valuePerShare=1,venue="neither") for c in (0,1)],
+        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    for votes, expect_known in ((79, False), (80, True)):
+        holdings = [dict(owner=i,stockClass=c,shares=n,votesPerShare=v)
+                    for c,v in ((0,1),(1,0)) for i,n in enumerate((votes,1,2,97-votes))]
+        result = cli_json([executable], input=json.dumps(dict(exchange,
+            parties=[first,owner,second],holdings=holdings,reporting=records)), text=True)
+        assert result["status"] == "pendingZeroOwners", result
+        filed = result["reporting"]
+        if expect_known:
+            statement, = filed["transferorStatements"]
+            assert statement["subject"]["name"] == "0", filed
+            assert statement["property"]["other"] == dict(marketValue=100,adjustedBasis=40), filed
+            assert filed["actualReview"]["code"] == "zeroExchangeEvidence", filed
+            assert filed["corporationStatement"] is None and not filed["corporationExceptionReturns"], filed
+            known = records["transferors"][0]
+            for extra in (known,dict(known,owner=99)):
+                invalid = cli_json([executable],input=json.dumps(dict(exchange,
+                    parties=[first,owner,second],holdings=holdings,
+                    reporting=dict(records,transferors=[known,extra]))),text=True)
+                issue = invalid.pop("reporting")
+                assert (issue["kind"],issue["code"]) == ("invalid","reportIdentity"), issue
+                assert invalid == {k:v for k,v in result.items() if k != "reporting"}, invalid
+        else:
+            assert filed["code"] == "zeroExchangeEvidence", filed
     # Only newly issued shares distributed by the corporate transferor are
     # restored to its cap table under §351(c)(1).
     for issued, delivered, expected in [(1, 1, "taxable"), (2, 2, "qualified"), (1, 2, None)]:
@@ -6183,6 +6211,31 @@ def check_zero_owner_control(executable: Path) -> None:
     assert [(c["ordinaryControl"],c["distributorControl"]) for c in out["controlCases"]]==[(False,False),(True,True)]
     possibilities(10,invalid_ordinary=True)
     observed_input_pairs["zeroOwner355Views"]=[possibilities(n) for n in (0,10)]
+    # The distributor always qualifies, while the ordinary contributor
+    # qualifies in only some views. Its missing return record leaves the
+    # distributor's own statement available, including under witness replay.
+    d = dict(owner,id=0,lots=[dict(lot,id=0,value=40,basis=10)],stockValue=40)
+    a = dict(owner,id=3,lots=[dict(lot,id=3,value=38,basis=18)],stockValue=38)
+    special, ordinary = register([42,2,1,38,17]), register([42,2,11,38,17])
+    corporate = dict(name="Issuer",ownReturn=7,cfcShareholderReturns=[8,10])
+    distributor = dict(owner=0,taxpayer=dict(name="Distributor",ownReturn=7,cfcShareholderReturns=[8,9]))
+    for reverse in (False, True):
+        parties = [d,dict(first,nominalForQualification=False),second,a]
+        report_facts = dict(records, acquirer=corporate, transferors=[distributor],
+            classes=records["classes"][:1],completeAttachmentsOn=[8,7] if reverse else [7,8])
+        case = dict(exchange,parties=parties[::-1] if reverse else parties,holdings=ordinary,
+            ordinary355ControlTable=ordinary,qualified355ControlTable=special,distributor355=0,
+            reporting=report_facts)
+        result = cli_json([executable],input=json.dumps(case),text=True)
+        assert result["status"] == "pendingZeroControlViews", result
+        assert {c["ordinaryControl"] for c in result["controlCases"]} == {True,False}, result
+        assert all(c["distributorControl"] for c in result["controlCases"]), result
+        filed = result["reporting"]
+        statement, = filed["transferorStatements"]
+        assert statement["subject"]["name"] == "Distributor", statement
+        assert statement["attachToReturns"] == [7,8,9], statement
+        assert filed["actualReview"]["code"] == "zeroExchangeEvidence", filed
+        assert filed["corporationStatement"] is None and not filed["corporationExceptionReturns"], filed
 
     old_table = exchange["holdings"]
     first["nominalForQualification"] = False
@@ -6849,6 +6902,19 @@ def check_court_plan(executable: Path) -> None:
         assert run(dict(txn,courtRetainedConsideration=[])) == out
         overlapping = dict(note,lots=[dict(funded,lot=0),dict(clear,lot=3)])
         assert run(dict(txn,parties=[dict(debtor,purchaseNote=overlapping)]))["code"] == "splitInstallmentNote"
+
+        # The documented note can fund the residual interest in the same
+        # identified source parcel. The creditor's traced slice stays outside.
+        whole = dict(machine,id=0,value=100+n,basis=48)
+        residual_note = dict(note,lots=[dict(funded,lot=0)])
+        together = dict(txn,parties=[dict(debtor,lots=[whole],purchaseNote=residual_note)])
+        on_residual = run(together)
+        compared = run(dict(base,parties=[dict(residual,lots=[dict(machine,id=0)],purchaseNote=residual_note)],
+                            holdings=h,bankruptcyStockForDebt=False))
+        assert on_residual["status"] == "courtPlan" and on_residual["remainingExchange"] == {
+            k:v for k,v in compared.items() if k not in ("amountDenominator","reporting")}, on_residual
+        assert on_residual["creditorPayments"][0]["assets"][0]["recognized"] == n-8, on_residual
+        assert run(dict(together,courtRetainedConsideration=[]))["code"] == "splitInstallmentNote"
 
         if method == "eligible":
             e = dict(lot=3, rightValue=20, qualifyingDebt=0, sellingCosts=0, recapture=0,
@@ -9375,6 +9441,17 @@ def check_purchase_notes(executable: Path) -> None:
         assert p["assetResults"][0]["recognized"] == n["closingGain"]
         cases += 1
 
+    # The note on a built-in loss asset generates no installment income.
+    for elect in (False,True):
+        no_gain_note = lot_terms(10,0,receipts=[receipt(2027,10)])
+        no_gain = run(100,120,no_gain_note,stock=90,owned=80,reduceStock=elect)
+        posting, = no_gain["postings"]
+        schedule, = posting["installment"]
+        assert posting["exchangeGain"]["total"] == 0 and schedule["issueNoteBasis"] == 10, no_gain
+        assert [y["gain"] for y in schedule["years"]] == [0,0], schedule
+        assert posting["aggregateStockBasis"] == (90 if elect else 110), posting
+        assert posting["lots"][0]["corporateBasis"] == (120 if elect else 100), posting
+
     # Proposed §1.453-1(f), Examples 1 and 2, tested using the proposal's facts.
     for value,basis,stock,debt,delay,stock_basis,profit in [(700000,300000,400000,200000,3,100000,100000),
                                                            (300000,250000,200000,0,2,200000,50000)]:
@@ -9702,6 +9779,28 @@ def check_earnouts(executable: Path) -> None:
     assert [y["basisRecovered"] for y in rows] == [25,25,0,2]
     assert [y["terminalLossBeforeLimits"] for y in rows] == [0,0,0,48]
 
+    # No initially possible gain means the evaluator does not give an
+    # installment loss schedule for the sale at or below adjusted basis.
+    for basis in (70,80):
+        capped = run(dict(maximum=dict(grossPrice=70)), years(0,40), basis=basis,
+                     cash=20, right=30, ended=True)
+        assert capped["code"] == "contingentInstallment", capped
+
+    # A later cap reduction can leave unrecovered basis under the original
+    # eligible contract. Only the actual final payment releases the balance.
+    for ended in (False,True):
+        receipts = years(0,40)
+        receipts[-1]["revisedAmount"] = 60
+        reduced = run(dict(maximum=dict(grossPrice=120)), receipts, basis=80,
+                      cash=20, right=30, ended=ended)
+        flow, = reduced["postings"][0]["contingentSales"]
+        units = reduced["amountDenominator"]
+        rows = flow["years"]
+        assert [Fraction(r["basisRecovered"],units) for r in rows] == [Fraction(40,3),40], reduced
+        assert [Fraction(r["gain"],units) for r in rows] == [Fraction(20,3),0], reduced
+        assert Fraction(rows[-1]["terminalLossBeforeLimits"],units) == (Fraction(80,3) if ended else 0), reduced
+        assert Fraction(rows[-1]["remainingBasis"],units) == (0 if ended else Fraction(80,3)), reduced
+
     # Reallocate the first year's entire shortfall over the remaining 14 years.
     indefinite = {"indefinite":{"saleEstablished":True}}
     r = run(indefinite, years(0,100), basis=150)
@@ -9805,7 +9904,12 @@ def check_international(executable: Path) -> None:
                                                adjustedBasis=foreign_basis if foreign_basis>25 else 0)
             assert props["recognized"] == dict(marketValue=100,adjustedBasis=40)
         else:
-            assert filed["code"] == "compoundReporting"
+            assert filed["actualReview"]["code"] == "compoundReporting", filed
+            assert filed["corporationStatement"] is None, filed
+            inbound_owner, = filed["transferorStatements"]
+            assert inbound_owner["subject"]["name"] == "1", inbound_owner
+            category = "importation" if foreign_basis > 25 else "other"
+            assert inbound_owner["property"][category] == dict(marketValue=25,adjustedBasis=foreign_basis)
             historic = run(parties,owners,holdings=[(0,80),(1,25)],
                            reporting=dict(filing,grandfatheredAgreement=True))["reporting"]
             assert historic["corporationStatement"]["grandfatheredProperty"] == dict(marketValue=125,adjustedBasis=40+foreign_basis)

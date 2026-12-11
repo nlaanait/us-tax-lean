@@ -1493,6 +1493,7 @@ inductive PurchasedCouponRecordNeed where
   | nonNominality
   | earlierInterestInclusions
   | claimBasisAndPaymentTreatment
+  | retirementMarketDiscountEvidence
   | claimLossAllowance
   deriving Repr, BEq
 
@@ -1525,6 +1526,7 @@ structure PendingPurchasedClaim where
   finding : Option AcquiredClaimFinding := none
   recordsNeeded : List PurchasedCouponRecordNeed := []
   taxableDisposition : Option TaxablePurchasedClaimPosting := none
+  purchasedArrearsRetirement : Option PurchasedArrearsRetirementPosting := none
   deriving Repr, BEq
 
 /-- Established bounds on a stock-only surrender, excluding separately paid interest. -/
@@ -1682,7 +1684,8 @@ private def DatedIssuerSecurity.marketDiscountInteraction (s : DatedIssuerSecuri
   match s.principal, s.marketDiscount with
   | _, some (.excluded _) | _, none => false
   | .outstanding, some _ => false
-  | .surrendered .., some (.marketDiscount ..) => s.purchasedArrears > s.openingBasis
+  | .surrendered .., some (.marketDiscount ..) =>
+    s.purchasedArrears > s.openingBasis && !s.integratedArrearsSurrender
 
 private def DatedIssuerSecurity.needsMarketDiscountReview (s : DatedIssuerSecurity) : Bool :=
   match s.principal, s.marketDiscount with
@@ -1703,6 +1706,16 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
       (s.principalStock + p.accruedInterest == 0) then
     throw (review .invalid "securityCouponTrace" "§351(d)(2)–(3), Reg. §1.61-7(c)"
       "reconcile the purchased bond, dated interest earned or acquired in arrears, separately paid shares and principal")
+  if let some evidence := s.arrearsEvidence then
+    let matchesPrincipal := match evidence.treatment, s.principal with
+      | .integratedSurrender, .surrendered .. | .taxableContinuingRetirement _, .outstanding => true
+      | _, _ => false
+    if evidence.instrument != s.instrument || evidence.asOf != x.date || s.purchasedArrears == 0 ||
+        evidence.settlementReference.trimAscii.isEmpty || evidence.federalTreatmentReference.trimAscii.isEmpty ||
+        !matchesPrincipal || (f.acquiredClaimFindings.getD []).any (·.bond == s.instrument) ||
+        (f.purchasedClaimTaxableAllocations.getD []).any (·.bond == s.instrument) then
+      throw (review .invalid "bondArrearsEvidence" "§§1271, 1276, Reg. §1.61-7(c)"
+        "match the documented flat-bond settlement and federal treatment to the instrument, affected principal and closing")
   if s.marketDiscount.any (fun discount => match discount with
       | .excluded ref => ref.trimAscii.isEmpty
       | .marketDiscount ref asOf accrued included =>
@@ -1782,13 +1795,13 @@ private def issuerDebtPosting (p : Transferor) (qualifies351 : Bool) : Except Fo
     let .marketDiscount .. ← s.marketDiscount | none
     let accrued ← s.unincludedMarketDiscount
     let posted ← initialBond
-    -- Reg. §1.61-7(c): paid purchased arrears recover opening basis.
-    -- When those arrears do not exceed that basis, the principal-only
-    -- realized gain is the aggregate property gain in the closing record.
-    -- A coupon-only payment on a continuing bond has no §1276(a)(3)
-    -- partial principal payment to accelerate.
-    let current := if posted.treatment == .section354 || posted.treatment == .principalOutstanding
-      then 0 else min accrued posted.realizedOnProperty.toNat
+    -- A documented whole-bond surrender applies §1276(a)(1) to the
+    -- aggregate property gain. A separate taxable retirement of purchased
+    -- accruals uses its own disposition or partial-principal calculation.
+    let current := posted.purchasedArrearsRetirement.elim
+      (if posted.treatment == .section354 || posted.treatment == .principalOutstanding
+        then 0 else min accrued posted.realizedOnProperty.toNat)
+      (fun retirement => retirement.marketDiscountOrdinary.getD 0)
     let recap := posted.treatment == .section354
     let uncertainStockDeferral := posted.treatment == .section351 && current < accrued
     let deferred := if recap then some accrued else if uncertainStockDeferral then none else some 0
@@ -2033,16 +2046,24 @@ private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option
       let lotBoot ← allocatedBoot t asset value redeemedLot
       let l := {l with recapture := r.ordinaryRecapture.getD 0}
       let allRecaptured := l.recapture > 0 && l.recapture == r.recognized
-      if !l.hasDeferredPrincipal date || l.method != .eligible || l.barred453g || allRecaptured then
+      if r.recognized == 0 || !l.hasDeferredPrincipal date || l.method != .eligible || l.barred453g || allRecaptured then
         let label := if l.barred453g then "qualifiedRelatedDepreciable453g" else if l.method == .electedOut then "qualifiedElectedOut" else if allRecaptured then "qualifiedRecaptureCurrent" else "qualifiedCurrent"
         let post ← installmentTimeline l date lotBoot 0 0 (lotBoot-l.principal) r.recognized label
         installments := installments ++ [post]
         current := current ++ [r]
         continue
-      if !n.useProposed351 || t.deductibleDebt > 0 || t.avoidance || t.debt > basis || redeemedLot.isSome ||
-          r.recognized > lotBoot || l.qualifyingDebt+l.otherDebt > asset.basis || asset.basis > asset.value then
+      -- The proposed installment method applies to §351(b) boot. In this
+      -- single domestic parcel case the §357(c) excess is wholly current
+      -- and the full boot gain fits inside the reconciled property FMV.
+      let excess := t.debt - basis
+      let coveredExcess := excess > 0 && t.lots.length == 1 && cross.isEmpty &&
+        l.recapture == 0 && l.qualifyingDebt == t.debt && l.otherDebt == 0
+      let recognizedBoot := r.recognized - (if coveredExcess then excess else 0)
+      if !n.useProposed351 || t.deductibleDebt > 0 || t.avoidance || redeemedLot.isSome ||
+          recognizedBoot > lotBoot || asset.basis > asset.value ||
+          (!coveredExcess && (excess > 0 || l.qualifyingDebt+l.otherDebt > asset.basis)) then
         throw qualifiedNoteIssue
-      let post ← proposedInstallment l date lotBoot r.recognized asset.basis
+      let post ← proposedInstallment l date lotBoot recognizedBoot asset.basis (if coveredExcess then excess else 0)
       current := current ++ [{r with
         recognized := post.closingGain.toNat, corporateBasis := asset.basis+post.closingGain.toNat}]
       bootBasis := bootBasis-l.principal+post.issueNoteBasis
@@ -2235,11 +2256,13 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
       if e.barred453g then
         let note := p.purchaseNote.bind fun n => n.lots.find? (·.lot == l.id)
         let face := note.elim 0 FinancedLot.principal
+        let nonqualifyingDebt := note.elim 0 FinancedLot.otherDebt
         let closingCash := e.fixedCashAtClosing
         -- The at-par note is fixed consideration under clause (i). Its later
         -- principal repayments are excluded from the contingent ledger.
+        -- Assumed nonqualifying debt counts as fixed payment at closing.
         let e := {e with
-          fixedCashAtClosing := e.fixedCashAtClosing.map (· + face),
+          fixedCashAtClosing := e.fixedCashAtClosing.map (fun cash => cash + face + nonqualifyingDebt),
           sellingCosts := e.sellingCosts + note.elim 0 FinancedLot.sellingCosts,
           recapture := e.recapture + note.elim 0 FinancedLot.recapture}
         validateEarnout e (x.date/10000) l.value l.basis (requireCollectionRecords := false)
@@ -2259,13 +2282,13 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
                   relatedContingentCollectionYears l.id (x.date/10000) p.cash l.basis e.sellingCosts e.years
           let fixed := closingCash.orElse fun _ =>
             if controlledCashRightTerms p e l then some p.cash else none
-          if controlledAllocationUnsupported e (x.date/10000) (fixed.getD 0 + face) || note.any (fun f => f.otherDebt != 0) then
+          if controlledAllocationUnsupported e (x.date/10000) (fixed.getD 0 + face + nonqualifyingDebt) then
             earnoutReviews := (l.id,controlledAllocationIssue) :: earnoutReviews
           else if let some fixedPrice := fixed then
             if e.years.isEmpty then
               earnoutReviews := (l.id,missingCollections) :: earnoutReviews
             else
-              let sale ← postControlledFinancedFlows e (x.date/10000) l.basis fixedPrice face
+              let sale ← postControlledFinancedFlows e (x.date/10000) l.basis (fixedPrice + nonqualifyingDebt) face
               let sale := {sale with years := controlledInterestYears e sale (note.elim [] FinancedLot.receipts)}
               contingentSales := contingentSales ++ [sale]
               if e.buyerRightCost.any (· > 0) then
@@ -2889,7 +2912,7 @@ private def missingIssuedHolding := review .invalid "missingHolding" "§351(a)"
 
 /-- Property contributors receiving issuer shares, including nonqualified preferred. -/
 private def contributingOwners (ps : List Transferor) : List Nat :=
-  (ps.filter (fun p => ((!p.lots.isEmpty && p.stockValue + p.nonqualifiedPreferred > 0) ||
+  (ps.filter (fun p => ((!p.lots.isEmpty && (p.stockValue > 0 || p.nonqualifiedPreferred > 0)) ||
     p.establishedZeroExchange || p.datedSecurity.any (·.propertyStock > 0)) &&
     !p.nominalForQualification)).map (·.id)
 
@@ -5551,9 +5574,15 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
         (extra > 0 && lots.isEmpty) then
       throw (review .invalid "courtDebtTrace" "§351(e)(2), §357" "consideration assigned to retained assets needs an actual retained source")
     let debt := p.debtAllocation.filter (fun (id,_) => lots.any (fun l => l.id == id))
+    let retainedNote := p.purchaseNote.bind (·.keepLots (lots.map (·.id)))
+    if let some note := retainedNote then
+      if stockCuts.any (fun cut => note.lots.any (fun f =>
+          f.lot == cut.lot && f != FinancedLot.unfinanced f.lot)) then
+        validatePurchaseNote note x.date (remainingBoot-remainingRights.elim 0 (·.value))
+          (p.debt+p.deductibleDebt) (lots.map fun l => (l.id,l.value,l.basis))
     if !lots.isEmpty || p.services + p.nonsecurityClaim + p.accruedInterest > 0 || p.issuerDebtFacts.isSome then
       retained := retained ++ [{p with
-        lots, purchaseNote := p.purchaseNote.bind (·.keepLots (lots.map (·.id))),
+        lots, purchaseNote := retainedNote,
         expenseSchedule := p.expenseSchedule.map (·.keepLots (lots.map (·.id))),
         otherBoot := remainingBoot, issuerPurchaseRights := remainingRights, distributedAssets := remainingAssets,
         bootBasisToCorporation := p.bootBasisToCorporation.map (· - (delivered.map (·.basis)).sum)
@@ -6372,7 +6401,17 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
           note.lots.any (fun l => l.lot == id && (counted > l.qualifyingDebt+l.otherDebt ||
             l.qualifyingDebt+l.otherDebt-counted > p.deductibleDebt))) then
         throw (review .invalid "noteDebtTrace" "§357, §453" "the per-lot purchase price and formation schedules allocate different assumed debts")
-      if note.lots.any (fun f => creditorSource f.lot && f != FinancedLot.unfinanced f.lot) ||
+      let tracedResidualNote := fun id =>
+        let payments := (input.courtPayments.getD []).filter (fun r => r.debtor == p.id &&
+          (r.proRataLot == some id || r.assets.any (·.lot == id)))
+        let cuts := (payments.flatMap (·.assets)).filter (·.lot == id)
+        !input.reorganizationPlan && input.courtRetainedConsideration.any (·.contains p.id) &&
+          p.debt+p.deductibleDebt == 0 && p.expenseSchedule.isNone && rightsValue p == 0 &&
+          payments.all (fun r => r.proRataLot.isNone && r.cashPaid == 0 && r.warrantValue == 0 &&
+            (r.propertyLots.getD []).isEmpty) &&
+          p.lots.any (fun l => l.id == id && (cuts.map (·.value)).sum < l.value)
+      if note.lots.any (fun f => creditorSource f.lot && f != FinancedLot.unfinanced f.lot &&
+          !tracedResidualNote f.lot) ||
           input.relatedAcquisition.any (fun a => a.owner == p.id && a.separateNotePrice.isNone && (pureRedemptionNote input p a).isNone && (a.separateCashPrice.isNone ||
             !note.lots.any (fun f => f.lot == a.lot && f.principal+f.sellingCosts+f.recapture+f.qualifyingDebt+f.otherDebt == 0))) ||
           p.zeroValueFacts.any (fun fs => fs.any (fun f => match f.title with
@@ -7387,14 +7426,18 @@ private def AcquiredClaimFinding.canUse (f : AcquiredClaimFinding) (p : Transfer
 
 private def purchasedCouponRecords (p : Transferor) (s : DatedIssuerSecurity)
     (currentInterest : Option Nat) (registerReconciled : Bool) : List PurchasedCouponRecordNeed :=
-  let supplied := (p.acquiredFindings.getD []).find? (fun f => f.bond == s.instrument)
-  (if s.purchasedArrears > 0 && supplied.isNone then
-    [.obligationAndSettlement,.federalClaimCharacter] else []) ++
-  (if s.purchasedArrears > 0 && !registerReconciled then [.couponShareRegister] else []) ++
-  (if s.purchasedArrears > 0 && p.couponNeedsNonNominality &&
-      !supplied.any (·.character == .independentNonsecurityDebt) then [.nonNominality] else []) ++
-  (if currentInterest.isNone then [.earlierInterestInclusions] else []) ++
-  (if s.purchasedArrears > 0 then [.claimBasisAndPaymentTreatment] else [])
+  if s.continuingTaxableRetirement.isSome then
+    (if s.unincludedMarketDiscount.isNone then [.retirementMarketDiscountEvidence] else []) ++
+      (if currentInterest.isNone then [.earlierInterestInclusions] else [])
+  else
+    let supplied := (p.acquiredFindings.getD []).find? (fun f => f.bond == s.instrument)
+    (if s.purchasedArrears > 0 && supplied.isNone then
+      [.obligationAndSettlement,.federalClaimCharacter] else []) ++
+    (if s.purchasedArrears > 0 && !registerReconciled then [.couponShareRegister] else []) ++
+    (if s.purchasedArrears > 0 && p.couponNeedsNonNominality &&
+        !supplied.any (·.character == .independentNonsecurityDebt) then [.nonNominality] else []) ++
+    (if currentInterest.isNone then [.earlierInterestInclusions] else []) ++
+    (if s.purchasedArrears > 0 then [.claimBasisAndPaymentTreatment] else [])
 
 /-- Only separately reconciled ordinary property issues may be projected.
 All physical shares still enter the ownership table, including coupon shares. -/
@@ -7412,9 +7455,7 @@ private theorem independentCouponHolderCounts (p : Transferor) (h : separatelyIs
   simp only [operatingLots, Bool.and_eq_true] at lots
   have hv := h.1.1.1.1.2
   have hn := h.2
-  have positive : 0 < p.stockValue + p.nonqualifiedPreferred := by
-    have value := of_decide_eq_true hv
-    omega
+  have positive : 0 < p.stockValue := of_decide_eq_true hv
   simp only [contributingOwners, List.filter_cons, List.filter_nil]
   simp [withoutPurchasedCoupon, lots.1, positive, hn]
 
@@ -7462,21 +7503,26 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
         | some p => (needs.filter (· != .claimBasisAndPaymentTreatment)) ++
           (if p.recognizedGain.isNone then [.claimLossAllowance] else [])
       return (⟨holder.id,row.security.instrument,row.security.purchasedArrears,interest,current,
-        finding,needs,disposition⟩ : PendingPurchasedClaim)
+        finding,needs,disposition,row.security.purchasedArrearsRetirement⟩ : PendingPurchasedClaim)
   let holderIssues := holders.filter separatelyIssuedCouponHolderProperty
   let known := ((claims.filter (fun c => c.finding.any (·.character == .evidencedBySecurity))).map (·.owner)).eraseDups
-  let possible := ((claims.filter (fun c => c.purchasedArrears > 0 && c.finding.isNone &&
+  let isTaxableRetirement := fun (claim : PendingPurchasedClaim) =>
+    holders.any (fun p => p.id == claim.owner && p.couponSecurities.any (fun s =>
+      s.instrument == claim.instrument && s.continuingTaxableRetirement.isSome))
+  let possible := ((claims.filter (fun c => c.purchasedArrears > 0 && c.finding.isNone && !isTaxableRetirement c &&
     !known.contains c.owner && !holderIssues.any (·.id == c.owner))).map (·.owner)).eraseDups
   let companions := x.parties.filterMap fun p =>
     if holderIssues.any (·.id == p.id) then some (withoutPurchasedCoupon p)
     else if holders.any (·.id == p.id) then none else some p
+  let claimIssue := if (claims.filter (·.purchasedArrears > 0)).all isTaxableRetirement
+    then marketDiscountEvidence else purchasedArrearsIssue
   let pending := fun (baseControl : Option Section351Control) (minimum maximum : Option FormationResult)
       (companionReview : Option FormationReview) (bounds : Option PurchasedCouponControlBounds) => match claims with
     | [c] => if c.finding.isSome then
-        FormationResult.pendingPurchasedClaims claims purchasedArrearsIssue baseControl minimum maximum companionReview bounds
+        FormationResult.pendingPurchasedClaims claims claimIssue baseControl minimum maximum companionReview bounds
       else FormationResult.pendingPurchasedArrears c.owner c.instrument c.purchasedArrears
-        c.excludedInterestStock c.currentInterest purchasedArrearsIssue minimum maximum c.recordsNeeded companionReview bounds
-    | _ => FormationResult.pendingPurchasedClaims claims purchasedArrearsIssue baseControl minimum maximum companionReview bounds
+        c.excludedInterestStock c.currentInterest claimIssue minimum maximum c.recordsNeeded companionReview bounds
+    | _ => FormationResult.pendingPurchasedClaims claims claimIssue baseControl minimum maximum companionReview bounds
   let missingPropertyIssue := review .missing "purchasedCouponPropertyShares" "§351(a), (d)(3), §368(c)"
     "separately reconcile the operating property stock, coupon stock and previously held shares and establish non-nominality if required"
   if holders.any (fun h => operatingLots h && h.stockValue > 0 && !holderIssues.any (·.id == h.id)) then
@@ -7504,7 +7550,9 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
       companions.any (fun p => p.propertyBarters.isSome || p.operatingPurchaseDebt.isSome ||
         p.purchaseNote.isSome || p.zeroValueFacts.isSome || p.distributedAssets.isSome ||
         p.section267CashLossLots.isSome || cashAssetSeller x p ||
-        p.datedSecurity.isSome || !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
+        p.datedSecurity.any (fun s => s.continuingTaxableRetirement.isNone ||
+          s.unresolvedPurchasedClaim || !p.lots.isEmpty) ||
+        !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
         p.investmentContract.isSome || p.earnouts.isSome || p.expenseSchedule.isSome ||
         (p.restrictedServiceAwards.getD []).length > 0 ||
         p.lots.any (fun l => match l.exposure with | .operating _ => false | _ => true)) then

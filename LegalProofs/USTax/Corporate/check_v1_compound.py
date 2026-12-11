@@ -285,7 +285,15 @@ def check_v1_compound(executable: Path) -> None:
         missing_return["transferors"][0]["taxpayer"]["ownReturn"] = None
         for filing_record in (filing, missing_return):
             with_filing = run(dict(transaction, reporting=filing_record))
-            assert with_filing.pop("reporting")["code"] == "foreignContributorFiling"
+            partial = with_filing.pop("reporting")
+            if shares == 80 and filing_record is filing:
+                assert partial["actualReview"]["code"] == "foreignContributorFiling", partial
+                assert partial["transferorStatements"] == report["transferorStatements"], partial
+                assert partial["corporationStatement"] is None, partial
+                assert not partial["corporationExceptionReturns"], partial
+            else:
+                code = "reportIdentity" if shares == 80 else "foreignContributorFiling"
+                assert partial["code"] == code, partial
             assert with_filing == run(transaction)
 
     # The disputed domestic contributor supplies the decisive vote without

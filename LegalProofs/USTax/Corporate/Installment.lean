@@ -162,9 +162,11 @@ def qualifiedRecapture (potential otherGain : Nat) (limitApplies : Option Bool) 
   if potential ≤ otherGain then some potential else limitApplies.map (fun limited =>
     if limited then otherGain else potential)
 
-def proposedInstallment (l : FinancedLot) (date boot recognizedIfPaid basis : Nat) :
+def proposedInstallment (l : FinancedLot) (date boot recognizedIfPaid basis : Nat)
+    (currentLiabilityGain : Nat := 0) :
     Except FormationReview InstallmentPosting := do
-  let post ← installmentTimeline l date boot (recognizedIfPaid-l.recapture) 0 (boot-l.principal) l.recapture "proposed351_1984"
+  let post ← installmentTimeline l date boot (recognizedIfPaid-l.recapture) 0 (boot-l.principal)
+    (l.recapture+currentLiabilityGain) "proposed351_1984"
   let mut assetBasis := basis
   let mut years := []
   for y in post.years do

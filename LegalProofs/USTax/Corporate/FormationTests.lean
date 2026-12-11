@@ -40,6 +40,42 @@ def historicalStatement : Option Statement351 := do
   (← (formationFiling x result facts).toOption).corporationStatement
 #guard historicalStatement.any (fun s => s.property.isNone && s.grandfatheredProperty == some ⟨190,160⟩)
 
+/-- Exercise the filing comparison with reordered statements and with one
+reportable transfer absent in the other assessed view. -/
+private def conditionalAttachments (sameContents : Bool) (allExempt := false) : Option Filing351 := do
+  let x := caseOf [founder 0 96 40, founder 1 4 3] [⟨0,0,96,1⟩,⟨1,0,4,1⟩]
+  let [first,second] ← postings x | none
+  let branch := if sameContents then [second,first] else [first]
+  let views := FormationResult.noncorporatePoolAlternatives ⟨2,100,0,0⟩
+    (.qualified [first,second]) (.qualified branch)
+  let facts : ReportingFacts := {toIssueStatementFacts := {
+    acquirer := {
+      name := "Issuer"
+      ownReturn := some 7
+      cfcShareholderReturns := some (if allExempt then [8] else [8,10])}
+    transferors := [⟨0,{name := "Owner A", ownReturn := some 7, cfcShareholderReturns := some [8,9]},none⟩,
+      ⟨1,{name := "Owner B", ownReturn := some 11},none⟩]
+    classes := [⟨0,1,if allExempt then .registeredExchange else .neither⟩]
+    rulings := []
+    completeAttachmentsOn := [8,7]
+    grandfatheredAgreement := false}}
+  (formationFiling x views facts).toOption
+
+#guard (conditionalAttachments true).any (fun r => r.transferorStatements.length == 2 &&
+  r.corporationExceptionReturns == [8,7] && r.actualReview.isNone &&
+  r.corporationStatement.any (fun c => c.attachToReturns == [10]))
+#guard (conditionalAttachments false).any (fun r =>
+  r.transferorStatements.map (fun s => s.subject.name) == ["Owner A"] &&
+  r.corporationExceptionReturns.isEmpty && r.corporationStatement.isNone &&
+  r.actualReview.any (fun issue => issue.code == "compoundReporting"))
+#guard (conditionalAttachments true true).any (fun r =>
+  r.transferorStatements.map (fun s => s.subject.name) == ["Owner A"] &&
+  r.corporationExceptionReturns == [8,7] && r.corporationStatement.isNone && r.actualReview.isNone)
+#guard (conditionalAttachments false true).any (fun r =>
+  r.transferorStatements.map (fun s => s.subject.name) == ["Owner A"] &&
+  r.corporationExceptionReturns.isEmpty && r.corporationStatement.isNone &&
+  r.actualReview.any (fun issue => issue.code == "compoundReporting"))
+
 def blocks (x : Exchange) : Option (List (Nat × Int × Nat)) := do
   let ps ← postings x
   return (ps.flatMap (·.lots)).map fun r => (r.recognized, r.stockBasis, r.corporateBasis)
@@ -1894,6 +1930,26 @@ theorem acquisitive_liability_differs_from_351_only :
      | .ok (.qualified [target,_]) =>
        target.exchangeGain.any (·.section357c == 40) && target.lots.map (·.corporateBasis) == [80]
      | _ => false) = true := by decide +kernel
+
+private def leveragedInstallmentIssue : Exchange :=
+  let financing : FinancedLot := ⟨0,10,70,0,0,0,.eligible,[⟨20270630,10,0⟩],none⟩
+  let seller := {founder 0 100 40 with
+    stockValue := 20
+    debt := 70
+    otherBoot := 10
+    purchaseNote := some ⟨20270630,true,[financing],none⟩}
+  caseOf [seller]
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1000000 in
+theorem leveraged_installment_preserves_current_excess :
+    (match assessFormation leveragedInstallmentIssue with
+     | .ok (.qualified [p]) =>
+       p.exchangeGain.any (fun g => g.section351b == 10 && g.section357c == 30) &&
+       p.aggregateStockBasis == 0 && p.lots.map (·.corporateBasis) == [70] &&
+       p.installment.any (fun n => n.closingGain == 30 && n.issueNoteBasis == 0 &&
+         n.years.map (·.gain) == [30,10])
+     | _ => false) = true := by cbv
 
 /-- Treasury Reg. §15a.453-1(c)(3)(ii), Example 2, in thousands. -/
 def lowFirstHarvest : Earnout := {

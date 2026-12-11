@@ -207,6 +207,14 @@ def check_ratable_contracts(executable):
     posted, _ = evaluate()
     assert_gap(posted)
     assert [flow["lot"] for flow in posted["contingentSales"]] == [2]
+    right["qualifyingDebt"] = financed["qualifyingDebt"] = 0
+    financed["otherDebt"] = 10
+    posted, units = evaluate()
+    a,b = posted["contingentSales"]
+    assert (a["lot"],b["lot"]) == (1,2) and not posted["contingentSaleReviews"], posted
+    assert a["fixedNoteBasisAtIssue"] == 10*units and a["openingPayment"] == 30*units, a
+    assert a["buyerCostAtClosing"] == 30*units, a
+    assert [y["gain"] for y in a["years"]] == [17*units,0,15*units], a
     financed["otherDebt"] = 0
     person["debt"] = right["qualifyingDebt"] = financed["qualifyingDebt"] = 0
     posted, units = evaluate()

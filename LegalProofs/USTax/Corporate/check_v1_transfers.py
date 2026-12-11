@@ -174,8 +174,18 @@ def check_v1_transfers(executable: Path):
             if owner_votes == 2 and not reverse and not elect:
                 missing = dict(filing_facts,transferors=filing_facts["transferors"][1:])
                 filed = run(people,register,audit=True,reporting=missing)
-                assert filed.pop("reporting")["code"] == "reportIdentity", filed
+                partial = filed.pop("reporting")
+                assert partial["actualReview"]["code"] == "reportIdentity", partial
+                assert partial["corporationStatement"] is None, partial
+                assert [row["subject"]["name"] for row in partial["transferorStatements"]] == ["Other founder"], partial
                 assert filed == {k:v for k,v in result.items() if k != "reporting"}, filed
+                remaining, = missing["transferors"]
+                for extra in (remaining,dict(remaining,owner=99)):
+                    invalid = run(people,register,audit=True,
+                        reporting=dict(missing,transferors=[remaining,extra]))
+                    rejected = invalid.pop("reporting")
+                    assert (rejected["kind"],rejected["code"]) == ("invalid","reportIdentity"), rejected
+                    assert invalid == filed, invalid
         else:
             assert result["reporting"]["corporationStatement"] is None, result
     ambiguous = dict(mixed_barter,zeroValueFacts=[dict(lot=3,title="conveyed")])
@@ -1685,6 +1695,125 @@ def check_v1_transfers(executable: Path):
             assert statement["property"][category]==expected,statement
         else:
             assert result["reporting"]["corporationStatement"] is None,result
+
+    # Compare the same stock value for the pre-purchase arrears while
+    # the principal survives and as part of the complete bond surrender.
+    evidence = dict(instrument=schedule["instrument"], asOf=example["date"],
+        settlementReference="Flat purchase and dated issuer settlement ledger",
+        federalTreatmentReference="The identified consideration retires the bond or the documented part")
+    earned = [dict(accruedOn=20250101, amount=40), dict(accruedOn=20250601, amount=60)]
+
+    def posted_bond(row, opening, mode, discount_facts=None):
+        treatment_record = ("Same-bond integrated surrender" if mode == "integratedSurrender" else
+            "Taxable §1276(a)(3) partial principal payment" if
+            mode["taxableContinuingRetirement"]["partialPrincipalFor1276"] else
+            "Taxable §1271 retirement, with §1276(a)(1) gain treatment")
+        evidence_record = dict(evidence, treatment=mode, residualCapitalAsset=True,
+                               federalTreatmentReference=treatment_record)
+        bond = dict(row, openingBasis=opening, accruals=earned, arrearsEvidence=evidence_record)
+        if discount_facts is not None:
+            bond["marketDiscount"] = discount_facts
+        return party(1, [], accruedInterest=100,
+            issuerDebtFacts=dict(datedSecurity=bond, interestPreviouslyIncluded=5))
+
+    def postings(result):
+        return result.get("postings", result.get("qualifiedPostings", []) + result.get("taxablePostings", []))
+
+    for opening, votes, reverse in product((30, 50), (78, 79), (False, True)):
+        holder = posted_bond(mixed_bond, opening, "integratedSurrender")
+        people = [founder, holder]
+        cap = [holding(0, votes), holding(1, 1), holding(3, 99-votes)]
+        result = run(people[::-1] if reverse else people, cap, audit=True)
+        assert gain(result, 0) == (0 if votes == 79 else 60), result
+        creditor = next(row for row in postings(result) if row["owner"] == 1)
+        security = creditor["issuerDebt"]["security"]
+        recognized = 30 if votes == 79 else 140-opening
+        assert security["purchasedArrears"] == 40 and security["currentInterest"] == 55, result
+        assert (security["realizedOnProperty"], security["recognizedOnProperty"],
+                security["remainingBondBasis"], security["propertyStockBasis"]) == (
+            140-opening, recognized, 0, opening+30 if votes == 79 else 140), result
+        assert creditor["issuerDebt"]["marketDiscount"]["ordinaryInterestRecognized"] == 30, result
+    wrong = posted_bond(mixed_bond, 30, "integratedSurrender")
+    wrong["issuerDebtFacts"]["datedSecurity"]["arrearsEvidence"]["asOf"] = 20250629
+    assert run([founder, wrong], cap)["code"] == "bondArrearsEvidence"
+
+    outstanding = dict(mixed_bond, principal="outstanding")
+    for opening, votes, partial, reverse in product((30, 50), (79, 80), (False, True), (False, True)):
+        holder = posted_bond(outstanding, opening,
+            {"taxableContinuingRetirement": dict(partialPrincipalFor1276=partial)})
+        people = [founder, holder]
+        cap = [holding(0, votes), holding(1, 1), holding(3, 99-votes)]
+        result = run(people[::-1] if reverse else people, cap, audit=True)
+        founder_post = next(row for row in postings(result) if row["owner"] == 0)
+        recognized = sum(row["recognized"] for row in founder_post.get("lots", founder_post.get("assetResults", [])))
+        assert recognized == (0 if votes == 80 else 60), result
+        creditor = next(row for row in postings(result) if row["owner"] == 1)
+        debt = creditor["issuerDebt"]
+        posting = debt["security"]["purchasedArrearsRetirement"]
+        basis_recovered = 10 if partial else min(opening, 40)
+        ordinary = 30 if partial else 40-basis_recovered
+        assert (debt["currentInterestIncome"], debt["marketDiscount"]["ordinaryInterestRecognized"]) == (55, ordinary)
+        assert posting == dict(stockFMV=40, openingBasis=opening, partialPrincipalFor1276=partial,
+            basisRecovered=basis_recovered, remainingBondBasis=opening-basis_recovered,
+            marketDiscountOrdinary=ordinary, remainingUnincludedDiscount=30-ordinary,
+            totalRecognized=ordinary, otherRecognizedGain=0, residualCapitalAsset=None, stockBasis=40), result
+        assert debt["security"]["remainingBondBasis"] == posting["remainingBondBasis"], result
+
+    cap = [holding(0, 79), holding(1, 1), holding(3, 20)]
+    mode = {"taxableContinuingRetirement": dict(partialPrincipalFor1276=False)}
+    low_discount = posted_bond(outstanding, 30, mode,
+        {"marketDiscount": dict(discount_record, accrued=11)})
+    resolved = run([founder, low_discount], cap, audit=True)
+    creditor = next(p for p in postings(resolved) if p["owner"] == 1)
+    recovery = creditor["issuerDebt"]["security"]["purchasedArrearsRetirement"]
+    assert (recovery["marketDiscountOrdinary"], recovery["otherRecognizedGain"],
+            recovery["residualCapitalAsset"]) == (5, 5, True), resolved
+    excluded_discount = posted_bond(outstanding, 30, mode,
+        {"excluded": dict(recordReference="Applicable §1278 exclusion finding")})
+    no_discount = run([founder, excluded_discount], cap, audit=True)
+    creditor = next(p for p in postings(no_discount) if p["owner"] == 1)
+    recovery = creditor["issuerDebt"]["security"]["purchasedArrearsRetirement"]
+    assert (recovery["marketDiscountOrdinary"], recovery["otherRecognizedGain"],
+            recovery["residualCapitalAsset"]) == (0, 10, True), no_discount
+    no_discount_record = posted_bond(outstanding, 30, mode,
+        {"marketDiscount": dict(discount_record, accrued=None)})
+    missing_character = run([founder, no_discount_record], cap, audit=True)
+    creditor = next(p for p in postings(missing_character) if p["owner"] == 1)
+    recovery = creditor["issuerDebt"]["security"]["purchasedArrearsRetirement"]
+    assert (recovery["totalRecognized"], recovery["remainingBondBasis"], recovery["stockBasis"]) == (10,0,40)
+    assert recovery["marketDiscountOrdinary"] is None and recovery["otherRecognizedGain"] is None
+    partial_discount_open = posted_bond(outstanding, 30,
+        {"taxableContinuingRetirement": dict(partialPrincipalFor1276=True)},
+        {"marketDiscount": dict(discount_record, accrued=None)})
+    pending = run([founder, partial_discount_open], cap, audit=True)
+    assert pending["status"] == "pendingPurchasedArrears" and pending["currentInterest"] == 55, pending
+    assert (pending["review"]["kind"], pending["review"]["code"]) == ("missing", "marketDiscountEvidence"), pending
+    assert pending["recordsNeeded"] == ["retirementMarketDiscountEvidence"], pending
+    assert pending["controlBounds"]["possibleOwners"] == []
+    assert gain(pending["companion"], 0) == 60, pending
+    # Membership turns on the finding. In both cases all shares remain
+    # in the denominator, and the $60 earned slice stays excluded.
+    unidentified = dict(no_discount_record, issuerDebtFacts=
+        dict(no_discount_record["issuerDebtFacts"], datedSecurity=
+             dict(no_discount_record["issuerDebtFacts"]["datedSecurity"], arrearsEvidence=None)))
+    open_claim = run([founder, unidentified], cap, audit=True)
+    assert open_claim["controlBounds"]["possibleOwners"] == [1], open_claim
+    assert gain(open_claim["ifHolderDoesNotCount"], 0) == 60, open_claim
+    assert gain(open_claim["ifHolderCounts"], 0) == 0, open_claim
+
+    # A settled partial retirement beside a second holder's unresolved
+    # coupon is carried identically across the founder's control alternatives.
+    separate_known = posted_bond(outstanding, 30, mode)
+    other_coupon = purchased_holder(2, 50, 5)
+    cap = [holding(0, 79), holding(1, 1), holding(2, 1), holding(3, 19)]
+    split = run([founder, separate_known, other_coupon], cap, audit=True)
+    assert split["controlBounds"]["possibleOwners"] == [2], split
+    low, high = split["ifHolderDoesNotCount"], split["ifHolderCounts"]
+    assert gain(low, 0) == 60 and gain(high, 0) == 0, split
+    for outcome in (low, high):
+        known = next(row for row in postings(outcome) if row["owner"] == 1)
+        security = known["issuerDebt"]["security"]
+        assert security["currentInterest"] == 55 and security["purchasedArrearsRetirement"]["totalRecognized"] == 10, known
 
     # The owner may also exchange independently traced equipment entirely
     # for actual shares. Neither issue bears the other's opening basis.

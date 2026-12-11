@@ -330,6 +330,12 @@ theorem maximumBasisShare_ratable (basis price principal recovered : Nat) (h : 0
       min price basis * principal = recovered * price :=
   allocateAmount_iff _ _ _ _ h
 
+theorem maximumBasisShare_fullyRecovers (basis price principal : Nat)
+    (positivePrice : 0 < price) (noGainAtMaximum : price ≤ basis) :
+    maximumBasisShare basis price principal = .ok principal := by
+  apply (maximumBasisShare_ratable _ _ _ _ positivePrice).mpr
+  rw [Nat.min_eq_left noGainAtMaximum, Nat.mul_comm]
+
 /-- Ordinary fixed periods allocate the initial pool by the stated contractual
 weights (or equally when uniform), carrying unused allowance forward. -/
 def annualFixedAllowance (initial carry year start : Nat) (ws : List Nat) :=
@@ -507,6 +513,17 @@ earnout schedule contains only contingent principal. -/
 def postControlledFinancedFlows (e : Earnout) (year basis cash face : Nat) :=
   (postControlledFlows e year basis (cash + face)).map fun sale =>
     {sale with fixedNoteBasisAtIssue := if face > 0 then some face else none}
+
+/-- The public financed-flow caller checks these same inputs before it
+enters the posting branch, so the helper's unsupported-allocation review
+is excluded along that call. -/
+theorem postControlledFinancedFlows_supported (e : Earnout) (year basis cash face : Nat)
+    (supported : controlledAllocationUnsupported e year (cash + face) = false) :
+    postControlledFinancedFlows e year basis cash face =
+      (postEarnoutFlows e year basis (cash + face)
+        ((e.buyerRightCost.filter (· == 0)).map (cash + face + ·))).map fun sale =>
+          {sale with fixedNoteBasisAtIssue := if face > 0 then some face else none} := by
+  simp [postControlledFinancedFlows, postControlledFlows, supported]
 
 theorem postControlledFinancedFlows_ledger {e : Earnout} {year basis cash face : Nat} {p : EarnoutPosting}
     (h : postControlledFinancedFlows e year basis cash face = .ok p) :

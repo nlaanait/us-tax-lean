@@ -21,6 +21,8 @@ structure StatementSet351 where
   permanentRecords : List String
   /-- Divide statement amounts by this number to recover original input units. -/
   amountDenominator : Nat := 1
+  /-- Internal evidence when attachments replace the entire corporate statement. -/
+  exemptCorporateStatement : Option Statement351 := none
   deriving Repr, BEq
 
 structure SaleClosingFiling where
@@ -42,7 +44,10 @@ structure Filing351 extends StatementSet351 where
   awardPricePropertyReview : Option FormationReview := none
   deriving Repr, BEq
 
-private def emptyStatements : StatementSet351 := ⟨[],none,[],[],1⟩
+private def emptyStatements : StatementSet351 := ⟨[],none,[],[],1,none⟩
+
+private def withoutCorporateStatement (statements : StatementSet351) : StatementSet351 :=
+  {statements with corporationStatement := none, corporationExceptionReturns := [], exemptCorporateStatement := none}
 
 private def compoundReport := review .gap "compoundReporting" "Reg. §1.351-3(a)–(f)"
   "establish each reportable §351 leg, date and recognized property category for the compound exchange"
@@ -106,12 +111,13 @@ private def statementSet (x : Exchange) (f : ReportingFacts) (transfers : List O
       companyReturns.contains id && statements.any (fun s => s.attachToReturns.contains id)) then
     throw (review .invalid "reportAttachment" "Reg. §1.351-3(c)" "a complete attached significant-transferor statement must be on this corporation or shareholder return for the same exchange")
   let outstanding := companyReturns.filter (fun id => !f.completeAttachmentsOn.contains id)
-  let corp := if outstanding.isEmpty then none else
-    some (makeStatement false f.acquirer outstanding (statements.map (·.subject)) x.date totals
-      (if f.grandfatheredAgreement then some aggregate else none) f.rulings)
+  let full := makeStatement false f.acquirer companyReturns (statements.map (·.subject)) x.date totals
+    (if f.grandfatheredAgreement then some aggregate else none) f.rulings
+  let corp := if outstanding.isEmpty then none else some {full with attachToReturns := outstanding}
   return ⟨statements,corp,f.completeAttachmentsOn,
     ["amount, adjusted basis and fair market value of each transferred property",
-     "facts concerning liabilities assumed or extinguished in the exchange"],1⟩
+     "facts concerning liabilities assumed or extinguished in the exchange"],1,
+    if outstanding.isEmpty then some full else none⟩
 
 
 structure ExcludedProperty where
@@ -167,6 +173,17 @@ private def founderIssuanceResult : FormationResult → FormationResult
     founderIssuanceResult before
   | result => result
 
+private def hasReportableProperty (q : Settlement) : Bool :=
+  !q.lots.isEmpty || (q.issuerDebt.bind (·.security)).any (·.propertyStockValue > 0)
+
+private def reportCategoryOpen (f : ReportingFacts) (q : Settlement) : Bool :=
+  !f.grandfatheredAgreement && (q.internationalLots.any (·.subjectTo367d) ||
+    q.installment.any (fun n => n.installmentProfit > 0 && n.closingGain == 0))
+
+private def taxablePreferredOnly (x : Exchange) (t : TaxableSettlement) : Bool :=
+  x.parties.any (fun p => p.id == t.owner && p.stockValue == 0 &&
+    (p.nonqualifiedPreferred > 0 || !p.preferredIssues.isEmpty))
+
 private def actualStatements (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (cuts : List ExcludedProperty := []) (denominator : Nat := 1)
     (additional : List OwnerReportProperty := []) :
@@ -180,8 +197,7 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
     | .mixed qs ts =>
       -- Membership in the control group and statement duties have different
       -- definitions. Preserve review for a taxable preferred-only contributor.
-      if ts.any (fun t => x.parties.any (fun p => p.id == t.owner && p.stockValue == 0 &&
-          (p.nonqualifiedPreferred > 0 || !p.preferredIssues.isEmpty))) then throw compoundReport
+      if ts.any (taxablePreferredOnly x) then throw compoundReport
       pure qs
     | .taxable .. => if additional.isEmpty then return emptyStatements else pure []
     | .cashSalesPendingFormation _ issue => throw issue
@@ -195,10 +211,8 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
       !x.cashUnderwritings.isEmpty || x.relatedAcquisition.isSome then throw compoundReport
   -- A positive closing gain establishes the lot's recognition category.
   -- The old statement takes one unduplicated total regardless of category.
-  if !f.grandfatheredAgreement && qs.any (fun q =>
-      q.internationalLots.any (·.subjectTo367d) || q.installment.any (fun n =>
-        n.installmentProfit > 0 && n.closingGain == 0)) then throw compoundReport
-  let rows ← (qs.filter (fun q => !q.lots.isEmpty || (q.issuerDebt.bind (·.security)).any (·.propertyStockValue > 0))).mapM fun q => do
+  if qs.any (reportCategoryOpen f) then throw compoundReport
+  let rows ← (qs.filter hasReportableProperty).mapM fun q => do
     let some p := x.parties.find? (·.id == q.owner) | throw compoundReport
     let mut own : ReportTotals := {}
     let mut ownAggregate : ReportAmount := {}
@@ -378,7 +392,7 @@ private def courtFiling (x : Exchange) (result : FormationResult) (f : Reporting
   if let .courtPlan route payments (.pendingOrdinary355Control _ _ issue posting _ _) := plan then
     let known ← courtStatements x (.courtPlan route payments posting)
       {f with completeAttachmentsOn := []} denominator
-    return {toStatementSet351 := {known with corporationStatement := none}, actualReview := some issue}
+    return {toStatementSet351 := withoutCorporateStatement known, actualReview := some issue}
   return {toStatementSet351 := ← courtStatements x plan f denominator}
 
 def closingParticipants304 (sellers : List Nat) (rows : List (Nat × StockSellerResult)) :=
@@ -523,6 +537,35 @@ private def seriesFiling (x physical : Exchange) (rows : List (Nat × StockSelle
     | .ok statements => {base with deemedContribution := statements}
     | .error why => {base with deemedReview := some why}
 
+private def partialIssuanceStatements (x : Exchange) (qualified : List Settlement) (f : ReportingFacts)
+    (owners : List Nat) (issue : FormationReview) (denominator : Nat) : Except FormationReview Filing351 := do
+  let excluded := owners ++ (qualified.filter (reportCategoryOpen f)).map (·.owner)
+  let known := qualified.filter (fun q => !excluded.contains q.owner && hasReportableProperty q)
+  if known.isEmpty then throw issue
+  let records := {f with
+    transferors := f.transferors.filter (fun o => !excluded.contains o.owner)
+    completeAttachmentsOn := []}
+  let statements ← actualStatements x (.qualified known) records [] denominator
+  return {toStatementSet351 := withoutCorporateStatement statements, actualReview := some issue}
+
+private def directIssuanceStatements (x : Exchange) (result : FormationResult) (f : ReportingFacts)
+    (denominator : Nat) : Except FormationReview Filing351 := do
+  let result := founderIssuanceResult result
+  let (qualified, extra) : List Settlement × List Nat := match result with
+    | .qualified qs => (qs, [])
+    | .mixed qs ts => (qs, (ts.filter (taxablePreferredOnly x)).map (·.owner))
+    | _ => ([], [])
+  let missing := (qualified.filter (fun q => hasReportableProperty q &&
+    !f.transferors.any (fun owner => owner.owner == q.owner && validTaxpayer owner.taxpayer))).map (·.owner)
+  let openCategory := qualified.any (reportCategoryOpen f)
+  let known := qualified.any (fun q => !missing.contains q.owner &&
+    !reportCategoryOpen f q && hasReportableProperty q)
+  if known && (!missing.isEmpty || !extra.isEmpty || openCategory) then
+    if !(f.transferors.map (·.owner)).Nodup then throw reportIdentityIssue
+    let issue := if missing.isEmpty then compoundReport else reportIdentityIssue
+    return ← partialIssuanceStatements x qualified f (missing ++ extra) issue denominator
+  return {toStatementSet351 := ← actualStatements x result f [] denominator}
+
 private def filingForIssuance (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat := 1) :
     Except FormationReview Filing351 := do
@@ -578,9 +621,21 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
     courtFiling x result f denominator
   | _ =>
     if f.deemed304.isSome then throw unexpectedIssue
-    if !x.founderTransfers.isEmpty then
-      return {toStatementSet351 := ← actualStatements x result f}
-    return {toStatementSet351 := ← actualStatements x result f [] (parcelUnits x denominator)}
+    let units := if x.founderTransfers.isEmpty then parcelUnits x denominator else 1
+    match result with
+    | .qualifiedGainPending pending companion =>
+      let qualified := match founderIssuanceResult companion with
+        | .qualified qs | .mixed qs _ => qs
+        | _ => []
+      let pendingReview := if let [row] := pending then row.settlementReview else compoundReport
+      let owners := pending.map (·.owner)
+      if qualified.isEmpty then throw compoundReport
+      partialIssuanceStatements x qualified f owners pendingReview units
+    | .pendingOutboundBasis pending qualified _ =>
+      let basisReview := if let [row] := pending then row.basisIssue else compoundReport
+      if qualified.isEmpty then throw compoundReport
+      partialIssuanceStatements x qualified f (pending.map (·.owner)) basisReview units
+    | _ => directIssuanceStatements x result f units
 
 private def separateAwardRecords (f : ReportingFacts) (records : Option IssueStatementFacts) :
     Except FormationReview IssueStatementFacts := do
@@ -634,14 +689,14 @@ private def AwardFiling.ofResult : Except FormationReview StatementSet351 → Aw
   | .ok statement => {statement := some statement}
   | .error issue => {issue := some issue}
 
-private def awardReviewKey (issue : FormationReview) :=
+private def filingReviewKey (issue : FormationReview) :=
   (issue.kind, issue.code, issue.authority, issue.scaleFactor)
 
 /-- Preserve the statement if every view establishes it, even when the
 remaining reporting findings differ. -/
 private def agreeAwardFiling (a b : AwardFiling) : AwardFiling :=
   let statement := if a.statement == b.statement then a.statement else none
-  let issue := if a.statement == b.statement && a.issue.map awardReviewKey == b.issue.map awardReviewKey then
+  let issue := if a.statement == b.statement && a.issue.map filingReviewKey == b.issue.map filingReviewKey then
     a.issue else some compoundReport
   ⟨statement, issue⟩
 
@@ -769,6 +824,137 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
 termination_by result => sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
 
+private def matchingEntries (equal : α → α → Bool) : List α → List α → List α
+  | [], _ => []
+  | entry :: rest, candidates =>
+    if candidates.any (equal entry) then
+      entry :: matchingEntries equal rest (candidates.eraseP (equal entry))
+    else matchingEntries equal rest candidates
+
+private def sameEntries (equal : α → α → Bool) (a b : List α) : Bool :=
+  a.length == b.length && (matchingEntries equal a b).length == a.length
+
+private def sameOptional (equal : α → α → Bool) : Option α → Option α → Bool
+  | some a, some b => equal a b
+  | none, none => true
+  | _, _ => false
+
+private def sameTaxpayer (a b : ReportTaxpayer) : Bool :=
+  a.name == b.name && a.taxId == b.taxId && a.ownReturn == b.ownReturn &&
+    sameOptional (sameEntries (· == ·)) a.cfcShareholderReturns b.cfcShareholderReturns
+
+private def sameStatementContents (a b : Statement351) : Bool :=
+  a.title == b.title && sameTaxpayer a.subject b.subject &&
+    sameEntries sameTaxpayer a.counterparties b.counterparties &&
+    sameEntries (· == ·) a.transferDates b.transferDates && a.property == b.property &&
+    a.grandfatheredProperty == b.grandfatheredProperty && sameEntries (· == ·) a.rulings b.rulings
+
+private def sameStatement (a b : Statement351) : Bool :=
+  sameStatementContents a b && sameEntries (· == ·) a.attachToReturns b.attachToReturns
+
+private def sameStatementSet (a b : StatementSet351) : Bool :=
+  a.amountDenominator == b.amountDenominator &&
+    sameEntries sameStatement a.transferorStatements b.transferorStatements &&
+    sameOptional sameStatement a.corporationStatement b.corporationStatement &&
+    sameOptional sameStatement a.exemptCorporateStatement b.exemptCorporateStatement &&
+    sameEntries (· == ·) a.corporationExceptionReturns b.corporationExceptionReturns &&
+    sameEntries (· == ·) a.permanentRecords b.permanentRecords
+
+private def sameFilingReview (left right : Option FormationReview) : Bool :=
+  left.map filingReviewKey == right.map filingReviewKey
+
+private def sameSaleClosingFiling (a b : SaleClosingFiling) : Bool :=
+  sameEntries (· == ·) a.sellers b.sellers && sameOptional sameStatementSet a.statements b.statements &&
+    sameFilingReview a.issue b.issue
+
+/-- Each significant transferor can file its own complete, agreed statement.
+The corporation must agree on the whole exchange. Its obligation and the
+same-return exception are determined separately for each return. -/
+private def agreedStatements (left right : StatementSet351) : StatementSet351 := Id.run do
+  if left.amountDenominator != right.amountDenominator then return emptyStatements
+  let corporate := match left.corporationStatement, right.corporationStatement with
+    | some a, some b => do
+      if !sameStatementContents a b then none else
+      let returns := matchingEntries (· == ·) a.attachToReturns b.attachToReturns
+      if returns.isEmpty then none else some {a with attachToReturns := returns}
+    | _, _ => none
+  let requirement := left.corporationStatement.or left.exemptCorporateStatement
+  let otherRequirement := right.corporationStatement.or right.exemptCorporateStatement
+  let sameRequirement := requirement.isSome && sameOptional sameStatementContents requirement otherRequirement
+  let exceptions := left.corporationExceptionReturns.filter fun id => Id.run do
+    if !right.corporationExceptionReturns.contains id || !sameRequirement then return false
+    let l := left.transferorStatements.filter (fun s => s.attachToReturns.contains id)
+    let r := right.transferorStatements.filter (fun s => s.attachToReturns.contains id)
+    return !l.isEmpty && sameEntries sameStatementContents l r
+  return {
+    transferorStatements := matchingEntries sameStatement left.transferorStatements right.transferorStatements
+    corporationStatement := corporate
+    corporationExceptionReturns := exceptions
+    permanentRecords := matchingEntries (· == ·) left.permanentRecords right.permanentRecords
+    amountDenominator := left.amountDenominator
+    exemptCorporateStatement := if corporate.isNone && !exceptions.isEmpty then requirement else none }
+
+private def agreeFiling (why : FormationReview) (left right : Except FormationReview Filing351) :
+    Except FormationReview Filing351 := do
+  match left, right with
+  | .ok a, .ok b =>
+    let agreedDeemed := sameOptional sameStatementSet a.deemedContribution b.deemedContribution &&
+      sameOptional (sameEntries sameSaleClosingFiling) a.saleClosings b.saleClosings &&
+      sameFilingReview a.deemedReview b.deemedReview
+    let agreedActual := sameStatementSet a.toStatementSet351 b.toStatementSet351 &&
+      sameFilingReview a.actualReview b.actualReview
+    if agreedActual && agreedDeemed then return a
+    let statements := agreedStatements a.toStatementSet351 b.toStatementSet351
+    if statements == emptyStatements && agreedDeemed && a.deemedContribution.isNone &&
+        a.saleClosings.isNone && a.deemedReview.isNone then throw why
+    return {
+      toStatementSet351 := statements
+      actualReview := if agreedActual then a.actualReview else some why
+      deemedContribution := if agreedDeemed then a.deemedContribution else none
+      saleClosings := if agreedDeemed then a.saleClosings else none
+      deemedReview := if agreedDeemed then a.deemedReview else some why }
+  | .error a, .error b => throw (if filingReviewKey a == filingReviewKey b then a else why)
+  | _, _ => throw why
+
+private def incompleteActualFiling (why : FormationReview) (known : Except FormationReview Filing351) :
+    Except FormationReview Filing351 := do
+  let filed ← known
+  return {filed with
+    toStatementSet351 := withoutCorporateStatement filed.toStatementSet351
+    actualReview := some why}
+
+private def validateReportedOwners (x : Exchange) (f : ReportingFacts) : Except FormationReview Unit := do
+  if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
+    throw reportIdentityIssue
+
+private def excludingReportedOwners (x : Exchange) (f : ReportingFacts) (owners : List Nat) : Exchange × ReportingFacts :=
+  ({x with parties := x.parties.filter (fun p => !owners.contains p.id)},
+    {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)})
+
+/-- For one operating parcel exchanged for common stock and the valued
+right, the range reallocates a fixed price between stock and boot. The owner,
+share counts, pretax parcel amounts and qualification stay fixed. The
+§351(b) gain is the lesser of boot and realized gain, so its recognition
+category can change only if the endpoint categories differ. -/
+private def singleParcelContingentFiling (x : Exchange) (owner lot : Nat) : Bool :=
+  match x.parties with
+  | [p] => match p.lots with
+    | [asset] => p.id == owner && asset.id == lot &&
+      (match asset.exposure with | .operating _ => true | _ => false) &&
+      p.debt + p.deductibleDebt + p.nonsecurityClaim + p.accruedInterest + p.services == 0 &&
+      p.investmentContract.isNone && p.expenseSchedule.isNone && p.issuerDebtFacts.isNone &&
+      p.restrictedServiceAwards.isNone && p.distributedAssets.isNone && p.propertyBarters.isNone &&
+      x.investment.plannedCompany.isNone && !x.investment.ricOrReit && !x.investment.laterDiversification &&
+      x.existingAssets.isEmpty && x.distributions.isEmpty && x.postLookThrough.isNone &&
+      x.distributor355.isNone && x.qualified355ControlTable.isNone && x.ordinary355ControlTable.isNone &&
+      x.preferredTransition.isNone &&
+      !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.inKindRedemption.isNone &&
+      x.stockConduitRedemption.isNone && x.assetPlan.isNone && x.priorShareSurrender.isNone &&
+      x.soleOwnerContribution.isNone && x.soleOwnerFixedSenior.isNone && x.courtPayments.isNone &&
+      x.awardPropertySubscription.isNone && x.forwardTriangularMerger.isNone && x.foreignAssetTransfer.isNone
+    | _ => false
+  | _ => false
+
 private def formationFilingCore (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat := 1) :
     Except FormationReview Filing351 := do
@@ -780,20 +966,53 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     if let .undeterminedLeg why := other then throw why
     let (_,remaining) ← separateOperatingPurchases x
     formationFilingCore remaining other f denominator
-  | .cashDebtInstrumentPurchase seller _ _ _ _ scenario companion _
-  | .cashNoncorporateInterestPurchase {seller, ..} _ scenario companion _ =>
-    if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
-      throw reportIdentityIssue
+  | .cashDebtInstrumentPurchase seller _ _ _ _ scenario companion alternative
+  | .cashNoncorporateInterestPurchase {seller, ..} _ scenario companion alternative =>
+    validateReportedOwners x f
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
-    if let some why := scenario then return {toStatementSet351 := emptyStatements, actualReview := some why}
-    let remaining := {x with
-      parties := x.parties.filter (·.id != seller)
-      cashDebtPurchase := none
-      cashNoncorporateInterestPurchase := none}
-    if let .undeterminedLeg why := companion then
-      return {toStatementSet351 := emptyStatements, actualReview := some why}
+    let (remaining, facts) := excludingReportedOwners x f [seller]
+    let remaining := {remaining with cashDebtPurchase := none, cashNoncorporateInterestPurchase := none}
     if remaining.parties.isEmpty then return {toStatementSet351 := emptyStatements}
-    formationFilingCore remaining companion {f with transferors := f.transferors.filter (·.owner != seller)} denominator
+    let primary := formationFilingCore remaining companion facts denominator
+    if let some other := alternative then
+      let why := scenario.getD compoundReport
+      match agreeFiling why primary (formationFilingCore remaining other facts denominator) with
+      | .ok filed => return filed
+      | .error issue => return {toStatementSet351 := emptyStatements, actualReview := some issue}
+    else
+      if let .undeterminedLeg why := companion then
+        return {toStatementSet351 := emptyStatements, actualReview := some why}
+      primary
+  | .noncorporatePoolAlternatives _ first second =>
+    agreeFiling compoundReport (formationFilingCore x first f denominator) (formationFilingCore x second f denominator)
+  | .contingentRightValueRange owner lot _ _ first second =>
+    if !singleParcelContingentFiling x owner lot then throw compoundReport
+    -- The grandfathered statement needs only pre-transfer value and basis.
+    -- An open installment settlement cannot change those amounts.
+    if f.grandfatheredAgreement then
+      if let (.qualifiedGainPending [_] (.qualified []), .qualifiedGainPending [_] (.qualified [])) := (first, second) then
+        if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
+        let some parcel := (x.parties.head?).bind (fun p => p.lots.head?) | throw compoundReport
+        let amount : ReportAmount := ⟨parcel.value,parcel.basis⟩
+        return {toStatementSet351 := ← statementSet x f [⟨owner,{},amount⟩]}
+    agreeFiling compoundReport (formationFilingCore x first f denominator) (formationFilingCore x second f denominator)
+  | .pendingZeroOwners owners issue first alternative =>
+    validateReportedOwners x f
+    let (remaining, facts) := excludingReportedOwners x {f with completeAttachmentsOn := []} owners
+    let primary := formationFilingCore remaining first facts denominator
+    let known := match alternative with
+      | none => primary
+      | some other => agreeFiling issue primary (formationFilingCore remaining other facts denominator)
+    incompleteActualFiling issue known
+  | .pendingZeroControlViews owners _ _ _ issue views =>
+    validateReportedOwners x f
+    let (remaining, facts) := excludingReportedOwners x {f with completeAttachmentsOn := []} owners
+    let filings := views.attach.map fun ⟨(_, _, _, other), mem⟩ =>
+      have := List.sizeOf_lt_of_mem mem
+      formationFilingCore remaining other facts denominator
+    match filings with
+    | [] => throw issue
+    | first :: others => incompleteActualFiling issue (others.foldl (agreeFiling issue) first)
   | .pendingMarketDiscount bonds issue companion =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
       throw reportIdentityIssue
@@ -804,8 +1023,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let remaining := {x with parties := x.parties.filter (fun p => !owners.contains p.id)}
       let facts := {f with transferors := f.transferors.filter (fun p => !owners.contains p.owner)}
       let statements ← actualStatements remaining (.qualified qs) facts [] (parcelUnits remaining denominator)
-      return {toStatementSet351 := {statements with corporationStatement := none, corporationExceptionReturns := []}
-              actualReview := some issue}
+      return {toStatementSet351 := withoutCorporateStatement statements, actualReview := some issue}
     | _ => return {toStatementSet351 := emptyStatements, actualReview := some issue}
   | .stocklessReferral _ issue .. =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
@@ -831,9 +1049,15 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     formationFilingCore {x with forwardTriangularMerger := none} other f denominator
   | .separateForeignAsset _ _ _ other none =>
     formationFilingCore {x with foreignAssetTransfer := none} other f denominator
-  | .separateForeignAsset _ _ _ _ (some _) =>
-    throw (review .missing "foreignContributorFiling" "Reg. §1.351-3"
-      "establish whether the distinct domestic stock issue belongs to the unresolved property exchange")
+  | .separateForeignAsset owner _ _ first (some second) =>
+    validateReportedOwners x f
+    let (remaining, facts) := excludingReportedOwners {x with foreignAssetTransfer := none}
+      {f with completeAttachmentsOn := []} [owner]
+    let issue := review .missing "foreignContributorFiling" "Reg. §1.351-3"
+      "establish whether the distinct domestic stock issue belongs to the unresolved property exchange"
+    let known := agreeFiling issue (formationFilingCore remaining first facts denominator)
+      (formationFilingCore remaining second facts denominator)
+    if let (.taxable .., .taxable ..) := (first, second) then known else incompleteActualFiling issue known
   | .abandonedProperty rows other =>
     let remaining := withoutAbandonments x rows
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
@@ -861,6 +1085,8 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
       return ← formationFilingCore remaining r facts denominator
   | _ => filingForIssuance x result f denominator
+termination_by sizeOf result
+decreasing_by all_goals simp_all +arith <;> omega
 
 def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat := 1) : Except FormationReview Filing351 := do

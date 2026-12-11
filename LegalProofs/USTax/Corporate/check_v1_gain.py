@@ -76,6 +76,19 @@ def check_exchange_gain(executable: Path) -> None:
     pending = run(p)
     assert pending["pendingPostings"][0]["settlementReview"]["code"] == "corporateBootBasis"
     assert gain(pending) == gain(run(dict(p, bootBasisToCorporation=15))) == (20, False, 0, 20)
+    other = dict(base,id=1,lots=[asset(1,80,20)],stockValue=80,cash=0)
+    records = dict(acquirer=dict(name="Issuer",ownReturn=9),
+        transferors=[dict(owner=i,taxpayer=dict(name=str(i),ownReturn=i+1)) for i in (0,1)],
+        classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],
+        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    combined = run(p,other,holdings=holds((0,80),(1,80)),reporting=records)
+    assert combined["status"] == "qualifiedGainPending", combined
+    filed = combined["reporting"]
+    assert filed["actualReview"]["code"] == "corporateBootBasis", filed
+    assert filed["corporationStatement"] is None, filed
+    known, = filed["transferorStatements"]
+    assert known["subject"]["name"] == "1", known
+    assert known["property"]["other"] == dict(marketValue=80,adjustedBasis=20), known
 
     # The transferor's gain does not use the issuer's adjusted basis in
     # the boot property. Its own taxable disposition remains under review.
@@ -141,8 +154,17 @@ def check_exchange_gain(executable: Path) -> None:
                      purchaseNote=note([(0, 10)], debt, collection))
             result = run(p)
             assert gain(result) == (10, False, excess, 10+excess)
-            if debt == 70 and collection != 20250630:
-                assert result["pendingPostings"][0]["settlementReview"]["code"] == "qualifiedInstallment"
+            posting, = result["postings"]
+            timing, = posting["installment"]
+            immediately = 10 if collection == 20250630 else 0
+            assert timing["closingGain"] == excess+immediately and timing["issueNoteBasis"] == immediately, result
+            assert posting["aggregateStockBasis"] == 40-debt+excess, result
+            assert posting["lots"][0]["corporateBasis"] == 40+excess+immediately, result
+            if collection != 20250630:
+                assert [row["gain"] for row in timing["years"]] == [excess,10], timing
+                assert [row["corporateBasisBeforeRecovery"] for row in timing["years"]] == [40+excess,50+excess], timing
+                without = run(dict(p,purchaseNote=dict(p["purchaseNote"],useProposed351=False)))
+                assert without["pendingPostings"][0]["settlementReview"]["code"] == "qualifiedInstallment"
     leveraged = dict(base, lots=[asset(0, 100, 40)], stockValue=20, cash=0, otherBoot=10,
                      debt=70, purchaseNote=note([(0, 10)], 70))
     second = dict(base, id=2, lots=[asset(2, 20, 10)], stockValue=20, cash=0)
@@ -208,6 +230,20 @@ def check_exchange_gain(executable: Path) -> None:
                                  earnouts=[earnout(0, right=amount, lapsed=lapsed)]))
             assert gain(disputed[key], denominator=denominator) == gain(completed) == (
                 amount, False, 0, amount)
+    records = dict(acquirer=dict(name="Issuer",ownReturn=9),
+        transferors=[dict(owner=0,taxpayer=dict(name="Owner",ownReturn=8))],
+        classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],
+        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    disputed = dict(p,earnouts=[earnout(0,rightValueLower=6)])
+    interval = run(disputed,reporting=dict(records,grandfatheredAgreement=True))
+    assert interval["status"] == "contingentRightValueRange", interval
+    filed = interval["reporting"]
+    assert filed["actualReview"] is None, filed
+    corp = filed["corporationStatement"]
+    assert corp["grandfatheredProperty"] == dict(marketValue=100,adjustedBasis=30), corp
+    assert filed["transferorStatements"][0]["grandfatheredProperty"] == corp["grandfatheredProperty"], filed
+    modern = run(disputed,reporting=records)
+    assert modern["reporting"]["code"] == "compoundReporting", modern
     without_collections = dict(p, earnouts=[dict(earnout(0), years=[])])
     assert gain(run(without_collections)) == (10, False, 0, 10)
     inverted_range = dict(p, earnouts=[earnout(0, rightValueLower=11)])

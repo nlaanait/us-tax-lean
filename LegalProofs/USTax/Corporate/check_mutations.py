@@ -649,7 +649,7 @@ open Legal.USTax.Corporate
 #guard FormationTests.blocks (FormationTests.datedPreferred 20450630) == some [(0,40,40)]
 """)
 
-    yield ("Formation", "(!p.lots.isEmpty && p.stockValue + p.nonqualifiedPreferred > 0)",
+    yield ("Formation", "(!p.lots.isEmpty && (p.stockValue > 0 || p.nonqualifiedPreferred > 0))",
           "(!p.lots.isEmpty && p.stockValue > 0)", """import LegalProofs.USTax.Corporate.FormationTests
 open Legal.USTax.Corporate
 #guard match assessFormation (FormationTests.preferredOnlySecond 4) with
@@ -669,7 +669,8 @@ open Legal.USTax.Corporate
 #guard (FormationTests.deemedFiling 19).any (fun r => r.transferorStatements.length == 1)
 """)
 
-    yield ("Installment", "0 (boot-l.principal) l.recapture", "0 (boot-l.principal) 0",
+    yield ("Installment", '(l.recapture+currentLiabilityGain) "proposed351_1984"',
+          'currentLiabilityGain "proposed351_1984"',
           """import LegalProofs.USTax.Corporate.FormationTests
 open Legal.USTax.Corporate
 #guard match assessFormation FormationTests.smithNote with
@@ -703,7 +704,7 @@ open Legal.USTax.Corporate.FormationTests
 #guard blocks (replacementPreferred false) == some [(20,40,60)]
 """)
 
-    yield ("Formation", "lots, purchaseNote := p.purchaseNote.bind (·.keepLots (lots.map (·.id))),",
+    yield ("Formation", "lots, purchaseNote := retainedNote,",
           "lots, purchaseNote := p.purchaseNote,",
           """import LegalProofs.USTax.Corporate.FormationTests
 open Legal.USTax.Corporate

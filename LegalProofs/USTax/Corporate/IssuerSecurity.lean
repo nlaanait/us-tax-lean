@@ -24,6 +24,22 @@ inductive BondMarketDiscount where
   | marketDiscount (recordReference : String) (asOf : Nat) (accrued previouslyIncluded : Option Nat)
   deriving Repr, BEq
 
+/-- A documented disposition of the flat-purchased debt, independently of
+the stated interest that accrued while the creditor held it. -/
+inductive BondArrearsTreatment where
+  | integratedSurrender
+  | taxableContinuingRetirement (partialPrincipalFor1276 : Bool)
+  deriving Repr, BEq
+
+structure BondArrearsEvidence where
+  instrument : Nat
+  asOf : Nat
+  settlementReference : String
+  federalTreatmentReference : String
+  treatment : BondArrearsTreatment
+  residualCapitalAsset : Option Bool := none
+  deriving Repr, BEq
+
 /-- A purchased domestic issuer security with identified purchased arrears,
 paid in full in separately identified ordinary shares. Opening basis includes
 purchased arrears and excludes any separately tracked previously taxed interest. -/
@@ -38,6 +54,7 @@ structure DatedIssuerSecurity where
   /-- Whether an actual tax loss is currently deductible after applicable limitations. -/
   currentLossAllowed : Option Bool := none
   marketDiscount : Option BondMarketDiscount := none
+  arrearsEvidence : Option BondArrearsEvidence := none
   deriving Repr, BEq
 
 /-- First holding day for a direct purchase with no tacked period. -/
@@ -68,9 +85,6 @@ theorem couponPartition (xs : List CouponAccrual) (first : Nat) :
 def DatedIssuerSecurity.principalStock (s : DatedIssuerSecurity) : Nat :=
   match s.principal with | .outstanding => 0 | .surrendered v _ _ => v
 
-/-- A payment on a continuing bond leaves the status of purchased arrears open. -/
-def DatedIssuerSecurity.unresolvedPurchasedClaim (s : DatedIssuerSecurity) : Bool :=
-  s.principal == .outstanding && s.purchasedArrears > 0
 
 /-- Stock established as exchanged for the security. The separately paid
 claim on an outstanding bond needs its own characterization. -/
@@ -84,6 +98,71 @@ def DatedIssuerSecurity.unincludedMarketDiscount (s : DatedIssuerSecurity) : Opt
   | some (.excluded _) => some 0
   | some (.marketDiscount _ _ (some accrued) (some included)) => some (accrued-included)
   | _ => none
+
+def DatedIssuerSecurity.integratedArrearsSurrender (s : DatedIssuerSecurity) : Bool :=
+  s.arrearsEvidence.any (·.treatment == .integratedSurrender)
+
+def DatedIssuerSecurity.continuingTaxableRetirement (s : DatedIssuerSecurity) : Option Bool := do
+  let evidence ← s.arrearsEvidence
+  let .taxableContinuingRetirement isPartial := evidence.treatment | none
+  return isPartial
+
+/-- A continuing bond requires a documented taxable disposition or separate
+claim treatment. Market-discount evidence is needed for the taxable posting. -/
+def DatedIssuerSecurity.unresolvedPurchasedClaim (s : DatedIssuerSecurity) : Bool :=
+  s.principal == .outstanding && s.purchasedArrears > 0 &&
+    s.continuingTaxableRetirement.all (fun partialPrincipal =>
+      partialPrincipal && s.unincludedMarketDiscount.isNone)
+
+structure PurchasedArrearsRetirementPosting where
+  stockFMV : Nat
+  openingBasis : Nat
+  partialPrincipalFor1276 : Bool
+  basisRecovered : Nat
+  remainingBondBasis : Nat
+  marketDiscountOrdinary : Option Nat
+  remainingUnincludedDiscount : Option Nat
+  totalRecognized : Nat
+  otherRecognizedGain : Option Nat
+  residualCapitalAsset : Option Bool
+  stockBasis : Nat
+  deriving Repr, BEq
+
+/-- Section 1276(a)(3) recognizes ordinary discount out of qualifying
+partial principal before applying the balance against basis. A taxable
+retirement under §1271(a)(1) outside (a)(3) applies §1276(a)(1) to gain. -/
+def postPurchasedArrearsRetirement (payment opening : Nat) (discount : Option Nat)
+    (partialPrincipal : Bool) (capitalAsset : Option Bool) : PurchasedArrearsRetirementPosting :=
+  let upfront := if partialPrincipal then min payment (discount.getD 0) else 0
+  let basisRecovered := min (payment - upfront) opening
+  let excess := payment - upfront - basisRecovered
+  let recognized := upfront + excess
+  let ordinary := if partialPrincipal then some upfront else
+    if excess == 0 then some 0 else discount.map (min excess)
+  let remaining := discount.bind (fun d => ordinary.map (d - ·))
+  let other := ordinary.map (recognized - ·)
+  ⟨payment,opening,partialPrincipal,basisRecovered,opening-basisRecovered,
+    ordinary,remaining,recognized,other,
+    if other.any (· > 0) then capitalAsset else none,payment⟩
+
+theorem postPurchasedArrearsRetirement_conserves (payment opening discount : Nat)
+    (partialPrincipal : Bool) (capitalAsset : Option Bool) :
+    let result := postPurchasedArrearsRetirement payment opening (some discount) partialPrincipal capitalAsset
+    result.basisRecovered + result.remainingBondBasis = opening ∧
+      result.basisRecovered + result.totalRecognized = payment ∧
+      result.marketDiscountOrdinary.getD 0 + result.otherRecognizedGain.getD 0 = result.totalRecognized ∧
+      result.remainingUnincludedDiscount.getD 0 + result.marketDiscountOrdinary.getD 0 = discount := by
+  cases partialPrincipal <;> dsimp [postPurchasedArrearsRetirement]
+  · by_cases h : payment - min payment opening = 0 <;> simp [h] <;> omega
+  · omega
+
+def DatedIssuerSecurity.purchasedArrearsRetirement (s : DatedIssuerSecurity) :
+    Option PurchasedArrearsRetirementPosting := do
+  let isPartial ← s.continuingTaxableRetirement
+  let discount := s.unincludedMarketDiscount
+  if isPartial && discount.isNone then none else
+    some (postPurchasedArrearsRetirement s.purchasedArrears s.openingBasis discount isPartial
+      (s.arrearsEvidence.bind (·.residualCapitalAsset)))
 
 def DatedIssuerSecurity.scale (s : DatedIssuerSecurity) (k : Nat) : DatedIssuerSecurity :=
   {s with
@@ -114,6 +193,7 @@ structure BondPosting where
   recognizedOnProperty : Option Int
   remainingBondBasis : Nat
   issuerGrossCancellation : Nat
+  purchasedArrearsRetirement : Option PurchasedArrearsRetirementPosting := none
   deriving Repr, BEq
 
 /-- Post the ordinary §§351/354/1001 components before the separate
@@ -125,8 +205,9 @@ def DatedIssuerSecurity.post (s : DatedIssuerSecurity) (qualifies351 : Bool)
   let post := s.excludedInterest
   let income := if post == 0 then some 0 else included.map (post - ·)
   let property := s.propertyStock
+  let retirement := s.purchasedArrearsRetirement
   let row : BondPosting := ⟨s.instrument,.principalOutstanding,0,pre,post,income,property,
-    0,0,0,some 0,s.openingBasis,0⟩
+    0,0,0,some 0,retirement.elim s.openingBasis (·.remainingBondBasis),0,retirement⟩
   let .surrendered principal adjusted recap := s.principal | return row
   let gain := (property : Int) - s.openingBasis
   let rule := if recap then BondTreatment.section354 else if qualifies351 then .section351 else .taxable
