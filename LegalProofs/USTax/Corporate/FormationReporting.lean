@@ -245,13 +245,37 @@ private def founderIssuanceResult : FormationResult → FormationResult
 private def hasReportableProperty (q : Settlement) : Bool :=
   !q.lots.isEmpty || (q.issuerDebt.bind (·.security)).any (·.propertyStockValue > 0)
 
-private def reportCategoryOpen (f : ReportingFacts) (q : Settlement) : Bool :=
-  !f.grandfatheredAgreement && (q.internationalLots.any (·.subjectTo367d) ||
-    q.installment.any (fun n => n.installmentProfit > 0 && n.closingGain == 0))
+private def deferredInstallmentAt (lot : Nat) (rows : List InstallmentPosting) : Bool :=
+  rows.any fun n => n.lot == lot && n.installmentProfit > 0 && n.closingGain == 0
 
-private def taxablePreferredOnly (x : Exchange) (t : TaxableSettlement) : Bool :=
-  x.parties.any (fun p => p.id == t.owner && p.stockValue == 0 &&
-    (p.nonqualifiedPreferred > 0 || !p.preferredIssues.isEmpty))
+/-- The holder received only nonqualified preferred stock under §351(g)(1), while the
+aggregate issuance can still qualify. The property remains in the exchange. -/
+private def taxablePreferredParties (x : Exchange) (ts : List TaxableSettlement) :
+    List (Transferor × TaxableSettlement) :=
+  ts.filterMap fun t => (x.parties.find? (fun p => p.id == t.owner && p.stockValue == 0 &&
+    p.nonqualifiedPreferred > 0 && !p.nominalForQualification)).map (·,t)
+
+private def preferredReportProperty (f : ReportingFacts) (p : Transferor) (t : TaxableSettlement)
+    (cuts : List ExcludedProperty) (denominator : Nat) : Except FormationReview OwnerReportProperty := do
+  if !f.grandfatheredAgreement then
+    if let some pending := t.assetLossReviews.head? then throw pending.lossReview
+  let unsettled := !f.grandfatheredAgreement && (
+    p.lots.any (fun lot => !t.assetResults.any (fun (id,_,_) => id == lot.id)) ||
+    !t.contingentSales.isEmpty || !t.contingentSaleReviews.isEmpty)
+  if p.issuerDebtFacts.isSome || p.lots.isEmpty || unsettled then throw compoundReport
+  let mut categories : ReportTotals := {}
+  let mut aggregate : ReportAmount := {}
+  for lot in p.lots do
+    let whole : ReportAmount := ⟨lot.value*denominator,lot.basis*denominator⟩
+    let original := whole.remaining (excludedAmount cuts p.id lot.id)
+    aggregate := aggregate.add original
+    -- The corporation's purchase basis equals value. This parcel cannot
+    -- import or duplicate a built-in loss merely because its seller had one.
+    let recognized := t.assetResults.any (fun (id,amount,_) => id == lot.id && amount != 0)
+    let fixed := reportLot original false false recognized
+    let installment := !recognized && deferredInstallmentAt lot.id t.installment
+    categories := categories.add (fixed.withRecognitionAlternatives original installment false)
+  return ⟨p.id,categories,aggregate⟩
 
 private def actualIssueSnapshot (x : Exchange) : Except FormationReview Exchange :=
   if x.founderTransfers.isEmpty then pure x else do
@@ -272,15 +296,11 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
     Except FormationReview StatementSet351 := do
   let result := founderIssuanceResult result
   let x ← actualIssueSnapshot x
-  let qs ← match result with
-    | .qualified qs => pure qs
-    | .fixedSeniorAddition q _ | .soleOwnerAddition q _ => pure [q]
-    | .mixed qs ts =>
-      -- Membership in the control group and statement duties have different
-      -- definitions. Preserve review for a taxable preferred-only contributor.
-      if ts.any (taxablePreferredOnly x) then throw compoundReport
-      pure qs
-    | .taxable .. => if additional.isEmpty then return emptyStatements else pure []
+  let (qs, taxable) ← match result with
+    | .qualified qs => pure (qs,[])
+    | .fixedSeniorAddition q _ | .soleOwnerAddition q _ => pure ([q],[])
+    | .mixed qs ts => pure (qs,taxablePreferredParties (← preparePreferred x) ts)
+    | .taxable .. => if additional.isEmpty then return emptyStatements else pure ([],[])
     | .cashSalesPendingFormation _ issue => throw issue
     | _ => throw compoundReport
   -- Formation has already reconciled the integrated ownership register from
@@ -290,20 +310,22 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
     (x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome)
   if (x.integration != .independent && !tracedBinding) || !x.founderTransfers.isEmpty ||
       !x.cashUnderwritings.isEmpty || x.relatedAcquisition.isSome then throw compoundReport
-  -- A positive closing gain establishes the lot's recognition category.
-  -- The old statement takes one unduplicated total regardless of category.
-  if qs.any (reportCategoryOpen f) then throw compoundReport
   let rows ← (qs.filter hasReportableProperty).mapM fun q => do
     let some p := x.parties.find? (·.id == q.owner) | throw compoundReport
     let mut own : ReportTotals := {}
     let mut ownAggregate : ReportAmount := {}
     for r in q.lots do
       let some l := p.lots.find? (·.id == r.lot) | throw compoundReport
-      let imported := q.internationalLots.any (fun i => i.lot == l.id && i.resetToMarket)
+      let foreign := q.internationalLots.find? (fun i => i.lot == l.id)
+      let imported := foreign.any (·.resetToMarket)
       let whole : ReportAmount := ⟨l.value*denominator,l.basis*denominator⟩
       let original := whole.remaining (excludedAmount cuts q.owner l.id)
       ownAggregate := ownAggregate.add original
-      own := own.add (← parcelCategories x q.owner l.id original imported (q.lossDuplicationLots.contains l.id) (r.recognized > 0))
+      let recognized := r.recognized > 0
+      let fixed ← parcelCategories x q.owner l.id original imported (q.lossDuplicationLots.contains l.id) recognized
+      let installment := !recognized && deferredInstallmentAt l.id q.installment
+      let royalties := !recognized && foreign.any (·.subjectTo367d)
+      own := own.add (fixed.withRecognitionAlternatives original installment royalties)
     if let some security := p.issuerDebtFacts.bind (·.datedSecurity) then
       if security.propertyStock > 0 then
         -- An extinguished issuer obligation has no remaining duplicative basis.
@@ -314,7 +336,8 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
         let recognized := (q.issuerDebt.bind (·.security)).any (fun s => s.recognizedOnProperty.any (· > 0))
         own := own.add (reportLot property false false recognized)
     return ⟨q.owner,own,ownAggregate⟩
-  let all := rows ++ additional
+  let taxable ← taxable.mapM fun (p,t) => preferredReportProperty f p t cuts denominator
+  let all := rows ++ taxable ++ additional
   let merged := (all.map (·.owner)).eraseDups.map fun owner =>
     (all.filter (·.owner == owner)).foldl (fun (acc : OwnerReportProperty) q =>
       ⟨owner,acc.categories.add q.categories,acc.aggregate.add q.aggregate⟩) ⟨owner,{},{}⟩
@@ -645,23 +668,23 @@ private def seriesFiling (x physical : Exchange) (rows : List (Nat × StockSelle
     | .error why => {base with deemedReview := some why}
 
 private def partialIssuanceStatements (physical : Exchange) (qualified : List Settlement) (f : ReportingFacts)
-    (owners : List Nat) (issue : FormationReview) (denominator : Nat) : Except FormationReview Filing351 := do
+    (owners : List Nat) (issue : FormationReview) (denominator : Nat)
+    (additional : List OwnerReportProperty := []) : Except FormationReview Filing351 := do
   let x ← actualIssueSnapshot physical
   validateReportedOwners x f
   validateReportClasses x f
-  let known := qualified.filter (fun q => !owners.contains q.owner && !reportCategoryOpen f q &&
-    hasReportableProperty q && (reportingTaxpayer x f q.owner).isOk)
-  if known.isEmpty then throw issue
+  let known := qualified.filter (fun q => !owners.contains q.owner && hasReportableProperty q && (reportingTaxpayer x f q.owner).isOk)
+  if known.isEmpty && additional.isEmpty then throw issue
   let records := {f with completeAttachmentsOn := []}
-  let statements ← actualStatements x (.qualified known) records [] denominator
+  let statements ← actualStatements x (.qualified known) records [] denominator additional
   return {toStatementSet351 := withoutCorporateStatement statements, actualReview := some issue}
 
 private def directIssuanceStatements (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat) : Except FormationReview Filing351 := do
   let result := founderIssuanceResult result
-  let (qualified, extra) : List Settlement × List Nat := match result with
+  let (qualified, taxable) := match result with
     | .qualified qs => (qs, [])
-    | .mixed qs ts => (qs, (ts.filter (taxablePreferredOnly physical)).map (·.owner))
+    | .mixed qs ts => (qs, taxablePreferredParties physical ts)
     | _ => ([], [])
   if qualified.isEmpty then return {toStatementSet351 := ← actualStatements physical result f [] denominator}
   let x ← actualIssueSnapshot physical
@@ -671,11 +694,18 @@ private def directIssuanceStatements (physical : Exchange) (result : FormationRe
     match reportingTaxpayer x f q.owner with
     | .ok _ => none
     | .error issue => some (q.owner, issue)
-  if !unknown.isEmpty || !extra.isEmpty || qualified.any (reportCategoryOpen f) then
-    if qualified.any (fun q => hasReportableProperty q && !reportCategoryOpen f q &&
-        !unknown.any (fun owner => owner.1 == q.owner)) then
-      let issue := unknown.head?.map Prod.snd |>.getD compoundReport
-      return ← partialIssuanceStatements x qualified f extra issue denominator
+  let preferred := taxable.map fun (p,t) => do
+    let _ ← reportingTaxpayer x f p.id
+    preferredReportProperty f p t [] denominator
+  let preferredUnknown := preferred.filterMap fun r => match r with
+    | .error issue => some issue
+    | .ok _ => none
+  if let some issue := (unknown.head?.map Prod.snd).orElse (fun _ => preferredUnknown.head?) then
+    let knownPreferred := preferred.filterMap Except.toOption
+    let hasKnown := qualified.any (fun q => hasReportableProperty q &&
+      !unknown.any (fun owner => owner.1 == q.owner))
+    if hasKnown || !knownPreferred.isEmpty then
+      return ← partialIssuanceStatements x qualified f [] issue denominator knownPreferred
   return {toStatementSet351 := ← actualStatements x result f [] denominator}
 
 private def filingForIssuance (physical : Exchange) (result : FormationResult) (f : ReportingFacts)

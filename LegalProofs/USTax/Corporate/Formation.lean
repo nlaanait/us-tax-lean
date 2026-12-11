@@ -309,6 +309,21 @@ structure PurchasedClaimTaxableAllocation where
   lossAllowed : Option Bool := none
   deriving Repr, BEq
 
+/-- The balance sheet and holder basis for a separate stock-only claim
+retirement. The quoted amounts concern the obligation transferred, not the
+continuing bond. The reference establishes the basis and discount records. -/
+structure PurchasedClaimSettlement where
+  obligation : Nat
+  claimAdjustedBasis : Nat
+  remainingBondAdjustedBasis : Nat
+  adjustedIssuePrice : Nat
+  excludedCancellation : Nat
+  unincludedMarketDiscount : Nat
+  residualCapitalAsset : Bool
+  recordReference : String
+  lossAllowed : Option Bool := none
+  deriving Repr, BEq
+
 /-- One fully retired issuer obligation. Principal is separated from stated
 interest paid in full. Adjusted issue price and creditor basis exclude that interest. -/
 structure IssuerDebtFacts where
@@ -322,6 +337,7 @@ structure IssuerDebtFacts where
   acquiredClaimFindings : Option (List AcquiredClaimFinding) := none
   acquiredClaimStockLedger : Option AcquiredClaimStockLedger := none
   purchasedClaimTaxableAllocations : Option (List PurchasedClaimTaxableAllocation) := none
+  purchasedClaimSettlements : Option (List PurchasedClaimSettlement) := none
   deriving Repr, BEq, Inhabited
 
 structure MarketDiscountPosting where
@@ -1524,6 +1540,7 @@ inductive PurchasedCouponRecordNeed where
   | earlierInterestInclusions
   | claimBasisAndPaymentTreatment
   | retirementMarketDiscountEvidence
+  | marketDiscountStockTreatment
   | claimLossAllowance
   deriving Repr, BEq
 
@@ -1547,6 +1564,24 @@ structure TaxablePurchasedClaimPosting where
   characterReview : Option FormationReview
   deriving Repr, BEq
 
+structure PurchasedClaimSettlementPosting where
+  obligation : Nat
+  qualifies351 : Bool
+  stockFMV : Nat
+  newStockBasis : Nat
+  stockAcquired : Nat
+  remainingBondAdjustedBasis : Nat
+  realizedGain : Int
+  recognizedGain : Int
+  marketDiscountOrdinary : Nat
+  unrecognizedMarketDiscount : Nat
+  deferredMarketDiscountToStock : Option Nat
+  residualGain : Int
+  residualCapitalAsset : Bool
+  issuerGrossCancellation : Nat
+  issuerTaxableCancellation : Nat
+  deriving Repr, BEq
+
 structure PendingPurchasedClaim where
   owner : Nat
   instrument : Nat
@@ -1557,6 +1592,7 @@ structure PendingPurchasedClaim where
   recordsNeeded : List PurchasedCouponRecordNeed := []
   taxableDisposition : Option TaxablePurchasedClaimPosting := none
   purchasedArrearsRetirement : Option PurchasedArrearsRetirementPosting := none
+  claimSettlement : Option PurchasedClaimSettlementPosting := none
   deriving Repr, BEq
 
 /-- Established bounds on a stock-only surrender, excluding separately paid interest. -/
@@ -1679,7 +1715,7 @@ inductive FormationResult where
   | qualifiedPending (issuance : List Settlement) (knownTransfers : List FounderTransferPosting)
   | taxable (authority : String) (postings : List TaxableSettlement)
   | otherTreatment (authority : String) -- send to taxable exchange or specified special regime
-  | pendingPurchasedClaims (claims : List PendingPurchasedClaim) (issue : FormationReview)
+  | pendingPurchasedClaims (claims : List PendingPurchasedClaim) (issue : Option FormationReview)
       (baseControl : Option Section351Control) (minimum maximum : Option FormationResult)
       (companionReview : Option FormationReview) (controlBounds : Option PurchasedCouponControlBounds)
   | pendingMarketDiscount (bonds : List PendingMarketDiscount) (issue : FormationReview)
@@ -2199,9 +2235,12 @@ private def taxableExpenses (date : Nat) (p : Transferor) :
       throw (review .missing "assumedExpenseRecords" "§1001, §461" "identify the assumed expenses and the seller's and purchaser's timing facts")
     return none
   let rows ← s.obligations.mapM fun o => do
-    let fixed := p.purchaseNote.isSome && o.sellerPrice == .installment
+    let fixed := p.purchaseNote.any (fun n => n.principal > 0) && o.sellerPrice == .installment
     postAssumedExpense s date (if fixed then {o with sellerPrice := .closing} else o)
-  let assets ← allocateExpenseAssets s rows (p.lots.map fun l => (l.id,l.value,l.basis))
+  let assets ← allocateExpenseAssets s rows (p.lots.map fun l =>
+    let costs := (p.purchaseNote.filter (fun n => n.principal == 0)).elim 0 fun n =>
+      (n.lots.find? (·.lot == l.id)).elim 0 (·.sellingCosts)
+    (l.id,l.value,l.basis+costs))
   return some (rows,assets)
 
 /-- Cash and any ordinary purchase-price liabilities pay the full value of domestic operating assets in an
@@ -2273,7 +2312,7 @@ private def missingCollections := review .missing "earnoutCollectionRecords" "§
           "supply collection-year records to determine recognized gain and the buyer's basis posting"
 
 private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (reviewCourtLosses := false)
-    (unsettledForeignOwner : Option Nat := none) :
+    (unsettledForeignOwner : Option Nat := none) (reviewPreferredLosses := false) :
     Except FormationReview (List TaxableSettlement) :=
   x.parties.mapM fun p => do
     let owner := x.international.bind fun f => f.owners.find? (·.owner == p.id)
@@ -2351,6 +2390,20 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
       for l in n.lots do
         if (p.earnouts.getD []).any (fun e => e.lot == l.lot && e.barred453g) then continue
         let some asset := p.lots.find? (·.id == l.lot) | throw qualifiedNoteIssue
+        if n.principal == 0 && p.expenseSchedule.isSome then
+          let proceeds := expenses.bind fun (_,rows) => do
+            let row ← rows.find? (·.lot == l.lot)
+            if row.closing.proceeds.lower == row.closing.proceeds.upper then
+              some row.closing.proceeds.lower
+            else none
+          if let some price := proceeds then
+            let recapture := min l.recapture (price - (asset.basis+l.sellingCosts))
+            let closing ← taxableInstallment {l with recapture} x.date price asset.basis
+            installments := installments ++ [{closing with method := "current"}]
+          else if l.recapture > 0 then
+            conditionalNoteReviews := (l.lot,review .missing "closingExpenseRecapturePrice" "§§1001, 1245, 1250"
+              "establish the price included at closing to complete the taxable disposition with its recapture record") :: conditionalNoteReviews
+          continue
         if let some s := p.expenseSchedule.filter (fun s => s.obligations.any (·.conditional)) then
           let conditionalSale : Except FormationReview (Option EarnoutPosting) := do
             let (ceiling,tranches) ← conditionalTranches s (p.lots.map fun a => (a.id,a.value)) l.lot asset.value
@@ -2369,7 +2422,9 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
             if r.scaleFactor == 1 && (r.kind == .missing || r.kind == .gap) then
               conditionalNoteReviews := (l.lot,r) :: conditionalNoteReviews
             else throw r
-        else installments := installments ++ [← taxableInstallment l x.date asset.value asset.basis]
+        else
+          let posting ← taxableInstallment l x.date asset.value asset.basis
+          installments := installments ++ [if n.principal == 0 then {posting with method := "current"} else posting]
     let issued := (p.distributedAssets.getD []).map (·.post false)
     let corporateBootRealized := if p.distributedAssets.isSome then some (issued.map (·.corporateRealized)).sum
       else if tangibleBoot p == 0 then some 0
@@ -2423,7 +2478,9 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
           if allowed then some amount else if denied then some 0 else none,
           if unresolvedLoss then some missingLoss else none⟩]
       else if unresolvedLoss && owner.isNone then
-        if ((reviewCourtLosses || unsettledForeignOwner == some p.id) && expenses.isNone) || (reviewPooledLosses && p.completeZeroShareTrace &&
+        if ((reviewCourtLosses || unsettledForeignOwner == some p.id) && expenses.isNone) ||
+            (reviewPreferredLosses && p.stockValue == 0 && p.nonqualifiedPreferred > 0 && expenses.isNone) ||
+            (reviewPooledLosses && p.completeZeroShareTrace &&
             (p.pooledZeroValuePrice.isSome || (expenses.isNone && p.otherBoot > 0))) then
           if let (some realized, some corporateBasis) := (usGain,basis) then
             assetLossReviews := assetLossReviews ++ [⟨lot.id,realized,corporateBasis,missingLoss⟩]
@@ -2450,7 +2507,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
         if (p.earnouts.getD []).any (fun e => e.lot == l.id && e.barred453g) &&
             !controlledSales.any (·.lot == l.id) then none else
         let costs ← (p.purchaseNote.bind fun n => (n.lots.find? (fun f =>
-          f.lot == l.id && f.principal > 0)).map (·.sellingCosts)).orElse (fun _ =>
+          f.lot == l.id)).map (·.sellingCosts)).orElse (fun _ =>
             p.earnouts.bind fun es => (es.find? (·.lot == l.id)).map (·.sellingCosts))
         return (l.id,(l.value : Int) - l.basis - costs)
       else []
@@ -2885,14 +2942,17 @@ private def splitContractParty (p : Transferor) (date : Nat) :
   let otherRights : IssuerPurchaseRights :=
     ⟨allRights.stockRights-coveredRights.stockRights,allRights.warrants-coveredRights.warrants⟩
   let (coveredBoot,restBoot) := assets.partition (fun a => (price.distributedLots.getD []).contains a.lot)
-  let coveredNote := p.purchaseNote.bind (·.keepLots ids)
-  let restNote := p.purchaseNote.bind (·.keepLots (other.map (·.id)))
+  -- A note on the other property delivery does not finance these parcels.
+  -- The closing cost and recapture records nevertheless follow their lots.
+  let retainPriceRecords := fun lots => p.purchaseNote.bind fun n =>
+    (n.keepLots lots).orElse fun _ =>
+      let rows := n.lots.filter (fun l => lots.contains l.lot)
+      if rows.any (fun l => l.sellingCosts + l.recapture > 0) then some {n with lots := rows} else none
+  let coveredNote := retainPriceRecords ids
+  let restNote := retainPriceRecords (other.map (·.id))
   let (coveredEarnouts,restEarnouts) := splitEarnoutsByLot ids (p.earnouts.getD [])
   let boot := (coveredBoot.map (·.value)).sum + coveredRights.value +
     coveredNote.elim 0 PurchaseNote.principal + (coveredEarnouts.map (·.valuedRightAmount)).sum
-  if p.purchaseNote.any (fun n => n.lots.any (fun l =>
-      l.principal == 0 && l.sellingCosts+l.recapture > 0 &&
-        (if ids.contains l.lot then coveredNote.isNone else restNote.isNone))) then throw contractSplitIssue
   -- At this point all assumed debt is counted. A validated installment
   -- schedule already assigns it to the parcels on which it was assumed.
   let debts ← if !p.debtAllocation.isEmpty || p.debt == 0 then pure p.debtAllocation
@@ -3167,9 +3227,7 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
       x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
       x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome || x.preferredTransition.isSome ||
       x.parties.any (fun p => p.operatingPurchaseDebt.isSome || (p.propertyBarters.isSome && !independentBindingBarter s p) ||
-        p.issuerDebtFacts.isSome || p.investmentContract.isSome || p.investmentContractLots.isSome ||
-        p.datedSecurity.isSome || p.continuingCouponPayments.isSome ||
-        p.investmentContractPrice.isSome || (p.zeroValueFacts.getD []).any (fun f => match f.title with
+        p.issuerDebtFacts.isSome || p.datedSecurity.isSome || p.continuingCouponPayments.isSome || (p.zeroValueFacts.getD []).any (fun f => match f.title with
           | .abandoned .. => true
           | _ => false) ||
         p.services + p.nonsecurityClaim + p.accruedInterest + p.nonqualifiedPreferred != 0 ||
@@ -3367,11 +3425,11 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
     else otherwise
   let failedRoute := fun (p : Transferor) =>
     propertyRoute (if qualifiesForControl p.id then .investmentCompany else .controlFailed) p
-  let auditedTaxable := fun (ps : List Transferor) => do
-    let rows ← taxablePostings {x with parties := ps} ordinaryPooled reviewCourtLosses unsettledForeignOwner
+  let auditedTaxable := fun (ps : List Transferor) (reviewPreferredLosses : Bool) => do
+    let rows ← taxablePostings {x with parties := ps} ordinaryPooled reviewCourtLosses unsettledForeignOwner reviewPreferredLosses
     return List.zipWith (fun p r => {r with section351Trace := audit (failedRoute p) p}) ps rows
   let allTaxable := fun reason => do
-    return FormationResult.taxable reason (← auditedTaxable x.parties)
+    return FormationResult.taxable reason (← auditedTaxable x.parties false)
   if !x.parties.any (fun p => qualifiesForControl p.id) then
     if x.parties.all (fun p => p.nonqualifiedPreferred > 0 && p.stockValue == 0) then
       return ← allTaxable "§351(g)(1)(A): only nonqualified preferred stock received"
@@ -3382,8 +3440,18 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   -- A documented split can include a separately priced purchase with
   -- no qualifying stock. Retain its assets in the issuer's portfolio but
   -- use only the stock-bearing property to test contributor diversification.
+  let provedControlRegister := x.integration == .independent ||
+    (x.integration == .bindingSale && (x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome))
+  let parcelLocalInternational := x.international.all fun f =>
+    f.branchTransfers.isNone && f.notice304.isNone && !f.additionalRegime &&
+      f.owners.all (fun o => o.lots.all fun l =>
+        l.debtFinancedBefore.isNone &&
+          (match l.rule with
+          | .noOutboundTransfer | .tangible | .inventory | .stock _ => true
+          | _ => false))
+  let directSplit := directContractSplit && provedControlRegister && parcelLocalInternational
   let mut splits := []
-  if directContractSplit && x.international.isNone && x.integration == .independent then
+  if directSplit then
     for p in contributors do
       if p.investmentContract.any (·.protects) && p.investmentContractLots.any (fun ids => ids.length < p.lots.length) then
         if let .ok pair := splitContractParty p x.date then
@@ -3428,7 +3496,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
       let investmentTest := companyTest historical
       if let .error issue := investmentTest then
         if !cashSellers.isEmpty && (issue.kind == .missing || issue.kind == .gap) && issue.scaleFactor == 1 then
-          return .cashSalesPendingFormation (← auditedTaxable cashSellers) issue
+          return .cashSalesPendingFormation (← auditedTaxable cashSellers false) issue
       if ← investmentTest then
         excluded := excluded ++ subgroup.map (·.id)
         if historical then historicalTaxable := true
@@ -3441,7 +3509,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let mut taxableBlocks := []
   for p in x.parties do
     if excluded.contains p.id && exempt.contains p.id then
-      if !directContractSplit || x.international.isSome || x.integration != .independent then throw contractSplitIssue
+      if !directSplit then throw contractSplitIssue
       let (covered,rest) ← match splits.lookup p.id with
         | some pair => pure pair
         | none => splitContractParty p x.date
@@ -3466,7 +3534,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
       else failed := failed ++ [p]
     else failed := failed ++ [p]
   if qualifying.isEmpty then
-    return .taxable "§1001: §351(e)(1) investment-company exchange" (← auditedTaxable failed)
+    return .taxable "§1001: §351(e)(1) investment-company exchange" (← auditedTaxable failed false)
   -- The general basis treatment of a nonzero-basis outbound IP lot is
   -- distinct from the later repatriation rule. Such a lot cannot influence
   -- a different owner's §362(e)(1) test unless it is itself importation property.
@@ -3516,9 +3584,9 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
           (⟨l.id,l.basis,l.value,b.recognized,ip.any (·.subjectTo367d),
             ip.bind (·.deemedRoyalties),ip.bind (·.ipDisposition)⟩ : OutboundIPLotPosting)
         pending := pending ++ [⟨p.id,rows,foreignInteraction⟩]
-    return .pendingOutboundBasis pending known (← auditedTaxable failed)
+    return .pendingOutboundBasis pending known (← auditedTaxable failed true)
   let completed ← if failed.isEmpty then pure (.qualified settled) else do
-    let taxable ← auditedTaxable failed
+    let taxable ← auditedTaxable failed true
     pure (.mixed settled (taxable.map fun t => {t with contractStockBlocks := (taxableBlocks.lookup t.owner).getD []}))
   return if pending.isEmpty then completed else .qualifiedGainPending pending completed
 
@@ -7569,6 +7637,38 @@ private def validatePurchasedTaxableAllocations (x : Exchange) (p : Transferor) 
         (r.lossAllowed.isSome && r.claimAdjustedBasis ≤ finding.claimStock.value) then
       throw invalidPurchasedClaimAllocation
 
+private def validatePurchasedClaimSettlements (p : Transferor) : Except FormationReview Unit := do
+  let some rows := p.issuerDebtFacts.bind (·.purchasedClaimSettlements) | return ()
+  let invalid := review .invalid "purchasedClaimSettlement" "§§1001, 1012, 108(e)(8), 351, 358, 1276"
+    "match each retirement ledger to the evidenced obligation and reconcile basis and issuer cancellation"
+  if rows.isEmpty || !(rows.map (·.obligation)).Nodup then throw invalid
+  for row in rows do
+    let some finding := (p.acquiredFindings.getD []).find? (·.obligation == row.obligation) | throw invalid
+    let some bond := p.couponSecurities.find? (·.instrument == finding.bond) | throw invalid
+    if row.recordReference.trimAscii.isEmpty ||
+        row.claimAdjustedBasis + row.remainingBondAdjustedBasis != bond.openingBasis ||
+        row.excludedCancellation > row.adjustedIssuePrice-finding.claimStock.value ||
+        (p.purchasedTaxableAllocations.getD []).any (·.obligation == row.obligation) then throw invalid
+
+private def PurchasedClaimSettlement.post (r : PurchasedClaimSettlement)
+    (f : AcquiredClaimFinding) (qualifies351 : Bool) : Option PurchasedClaimSettlementPosting := do
+  let stockFMV := f.claimStock.value
+  let realized := (stockFMV : Int)-r.claimAdjustedBasis
+  let ordinary := min realized.toNat r.unincludedMarketDiscount
+  let unrecognized := r.unincludedMarketDiscount - ordinary
+  -- Preserve the current posting while the §1276(c)(2) treatment on
+  -- the substituted stock remains open.
+  let deferred := if qualifies351 && unrecognized > 0 then none else some 0
+  let recognized ← if qualifies351 then some (Int.ofNat ordinary)
+                   else if realized ≥ 0 then some realized
+                   else r.lossAllowed.map fun allow => if allow then realized else 0
+  let basis := if qualifies351 then r.claimAdjustedBasis+ordinary else stockFMV
+  let cancellation := r.adjustedIssuePrice-stockFMV
+  let acquired := if qualifies351 && r.residualCapitalAsset then f.claimAcquiredOn else f.closing
+  return ⟨r.obligation,qualifies351,stockFMV,basis,acquired,r.remainingBondAdjustedBasis,realized,
+    recognized,ordinary,unrecognized,deferred,recognized-ordinary,r.residualCapitalAsset,
+    cancellation,cancellation-r.excludedCancellation⟩
+
 private def PurchasedClaimTaxableAllocation.post (r : PurchasedClaimTaxableAllocation)
     (stockFMV : Nat) : TaxablePurchasedClaimPosting :=
   let gain := (stockFMV : Int) - r.claimAdjustedBasis
@@ -7697,6 +7797,7 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
     if let some fs := findings then validateAcquiredClaimFindings x holder table fs
     if let some ledger := holder.acquiredStockLedger then validateAcquiredStockLedger holder ledger table
     validatePurchasedTaxableAllocations x holder
+    validatePurchasedClaimSettlements holder
     let established := findings.filter (fun _ => holder.explainsCouponClosingStock table)
     rows.mergeSort (fun a b => a.security.instrument ≤ b.security.instrument) |>.mapM fun row => do
       let interest := row.security.excludedInterest
@@ -7714,7 +7815,7 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
         | some p => (needs.filter (· != .claimBasisAndPaymentTreatment)) ++
           (if p.recognizedGain.isNone then [.claimLossAllowance] else [])
       return (⟨holder.id,row.security.instrument,row.security.purchasedArrears,interest,current,
-        finding,needs,disposition,row.security.purchasedArrearsRetirement⟩ : PendingPurchasedClaim)
+        finding,needs,disposition,row.security.purchasedArrearsRetirement,none⟩ : PendingPurchasedClaim)
   let holderIssues := holders.filter separatelyIssuedCouponHolderProperty
   let known := ((claims.filter (fun c => c.finding.any (·.character == .evidencedBySecurity))).map (·.owner)).eraseDups
   let isTaxableRetirement := fun (claim : PendingPurchasedClaim) =>
@@ -7730,10 +7831,10 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
   let pending := fun (baseControl : Option Section351Control) (minimum maximum : Option FormationResult)
       (companionReview : Option FormationReview) (bounds : Option PurchasedCouponControlBounds) => match claims with
     | [c] => if c.finding.isSome then
-        FormationResult.pendingPurchasedClaims claims claimIssue baseControl minimum maximum companionReview bounds
+        FormationResult.pendingPurchasedClaims claims (some claimIssue) baseControl minimum maximum companionReview bounds
       else FormationResult.pendingPurchasedArrears c.owner c.instrument c.purchasedArrears
         c.excludedInterestStock c.currentInterest claimIssue minimum maximum c.recordsNeeded companionReview bounds
-    | _ => FormationResult.pendingPurchasedClaims claims claimIssue baseControl minimum maximum companionReview bounds
+    | _ => FormationResult.pendingPurchasedClaims claims (some claimIssue) baseControl minimum maximum companionReview bounds
   let missingPropertyIssue := review .missing "purchasedCouponPropertyShares" "§351(a), (d)(3), §368(c)"
     "separately reconcile the operating property stock, coupon stock and previously held shares and establish non-nominality if required"
   if holders.any (fun h => operatingLots h && h.stockValue > 0 && !holderIssues.any (·.id == h.id)) then
@@ -7777,13 +7878,42 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
   let passesWithout := controls owners table
   let passesWith := controls (possible ++ owners) table
   let bounds := some (⟨owners,possible,passesWithout,passesWith⟩ : PurchasedCouponControlBounds)
-  if companions.isEmpty then return pending none none none none bounds
+  let limit := fun (companion : Option FormationResult) => match companion with
+    | some (.qualified _) | some (.qualifiedGainPending ..) => some true
+    | some (.taxable ..) => some false
+    | none => if companions.isEmpty then some passesWithout else none
+    | _ => none
+  let finish := fun (companion alternative : Option FormationResult) =>
+    let claims := claims.map fun claim => Id.run do
+      let some finding := claim.finding | return claim
+      let some holder := holders.find? (·.id == claim.owner) | return claim
+      let some records := holder.issuerDebtFacts.bind (·.purchasedClaimSettlements) | return claim
+      let some record := records.find? (·.obligation == finding.obligation) | return claim
+      let control := if finding.character == .independentNonsecurityDebt || !passesWith then some false
+        else if passesWithout == passesWith then limit companion else none
+      let some qualifies := control | return claim
+      let some disposition := record.post finding qualifies | return claim
+      return {claim with
+        claimSettlement := some disposition
+        recordsNeeded := (claim.recordsNeeded.filter (· != .claimBasisAndPaymentTreatment)) ++
+          (if disposition.deferredMarketDiscountToStock.isNone then [.marketDiscountStockTreatment] else [])}
+    if claims.any (·.claimSettlement.isSome) then
+      let complete := fun (claim : PendingPurchasedClaim) => claim.recordsNeeded.isEmpty &&
+        (claim.purchasedArrears == 0 || claim.claimSettlement.isSome ||
+          claim.purchasedArrearsRetirement.any (fun r => r.marketDiscountOrdinary.isSome &&
+            r.otherRecognizedGain.all (fun n => n == 0 || r.residualCapitalAsset.isSome)))
+      let determined := alternative.isNone && claims.all complete
+      some (FormationResult.pendingPurchasedClaims claims (if determined then none else some claimIssue)
+        (some ⟨owners,table,false⟩) companion alternative none bounds)
+    else none
+  if companions.isEmpty then return (finish none none).getD (pending none none none none bounds)
   let companion := {x with parties := companions}
   let low ← captureLeg (formProportionate companion [] fixed)
   let bothViews := !possible.isEmpty && claims.length == 1 && x.auditSection351 == some true
   let high ← if !bothViews && passesWithout == passesWith then pure none else
     some <$> captureLeg (formProportionate companion [] (possible ++ fixed))
-  return pending (some ⟨owners,table,false⟩) (some low) high none bounds
+  return (finish (some low) high).getD
+    (pending (some ⟨owners,table,false⟩) (some low) high none bounds)
 
 private def assessPendingMarketDiscount (x : Exchange) (holders : List Transferor) :
     Except FormationReview FormationResult := do
@@ -7865,7 +7995,7 @@ private def assessIssuance (x : Exchange)
     else if let some s := p.datedSecurity then validateSecurity x p s
     if (p.acquiredFindings.isSome || p.acquiredStockLedger.isSome) &&
         !p.couponSecurities.any DatedIssuerSecurity.unresolvedPurchasedClaim then throw acquiredClaimFindingIssue
-    if p.purchasedTaxableAllocations.isSome &&
+    if (p.purchasedTaxableAllocations.isSome || (p.issuerDebtFacts.bind (·.purchasedClaimSettlements)).isSome) &&
         !p.couponSecurities.any DatedIssuerSecurity.unresolvedPurchasedClaim then throw invalidPurchasedClaimAllocation
     let awards := p.restrictedServiceAwards.getD []
     if !(awards.map (·.block)).Nodup || (awards.map (·.grantValue)).sum > p.services ||

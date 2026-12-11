@@ -1500,6 +1500,76 @@ def check_v1_transfers(executable: Path):
                                amounts["remainingBondAdjustedBasis"]) == (35*units,5*units,45*units), scaled
     check_taxable_coupon_basis()
 
+    # Separate mature claim satisfaction, with an independently established
+    # instrument, adjusted basis, current discount and issuer debt records.
+    for founder_votes, claim_character, discount, reverse in product(
+            (780,790),("evidencedBySecurity","independentNonsecurityDebt"),(0,6),(False,True)):
+        coupon = purchased_holder(1,50,5)
+        finding = acquired_finding(coupon,claim_character)
+        coupon = add_finding(coupon,finding)
+        settled = dict(obligation=finding["obligation"],claimAdjustedBasis=25,remainingBondAdjustedBasis=25,
+                       adjustedIssuePrice=50,excludedCancellation=3,unincludedMarketDiscount=discount,
+                       residualCapitalAsset=True,recordReference="Separated, mature claim and issuer cancellation ledger")
+        coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [settled]
+        people = [founder,coupon]
+        if reverse:
+            people.reverse()
+        table = [holding(0,founder_votes),holding(1,10),holding(3,990-founder_votes)]
+        outcome = run(people,table,audit=True)
+        assert outcome["status"] == "purchasedClaims" and "review" not in outcome,outcome
+        assert outcome["claimRecordRequests"] == []
+        posted, = outcome["claims"]
+        assert posted["currentInterest"] == 55
+        tax = posted["claimSettlement"]
+        qualifies = founder_votes == 790 and claim_character == "evidencedBySecurity"
+        assert gain(outcome["companion"],0) == (0 if qualifies else 60),outcome
+        assert tax == dict(obligation=finding["obligation"],qualifies351=qualifies,stockFMV=40,
+                           newStockBasis=25+discount if qualifies else 40,
+                           stockAcquired=finding["claimAcquiredOn"] if qualifies else finding["closing"],
+                           remainingBondAdjustedBasis=25,
+                           realizedGain=15,recognizedGain=discount if qualifies else 15,
+                           marketDiscountOrdinary=discount,unrecognizedMarketDiscount=0,deferredMarketDiscountToStock=0,
+                           residualGain=0 if qualifies else 15-discount,
+                           residualCapitalAsset=True,issuerGrossCancellation=10,issuerTaxableCancellation=7)
+        if qualifies:
+            coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [dict(settled,unincludedMarketDiscount=30)]
+            unresolved = run(people,table,audit=True)
+            assert unresolved["status"] == "pendingPurchasedClaims"
+            case, = unresolved["claims"]
+            tax = case["claimSettlement"]
+            assert (tax["recognizedGain"],tax["newStockBasis"],tax["unrecognizedMarketDiscount"],
+                    tax["deferredMarketDiscountToStock"]) == (15,40,15,None)
+            assert unresolved["claimRecordRequests"][0]["recordsNeeded"] == ["marketDiscountStockTreatment"]
+            assert gain(unresolved["companion"],0) == 0
+        coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = [dict(settled,remainingBondAdjustedBasis=26)]
+        assert run(people,table)["code"] == "purchasedClaimSettlement"
+        if founder_votes == 780 and not reverse and discount == 0:
+            for invalid in ([], [dict(settled,obligation=99)], [settled,settled]):
+                coupon["issuerDebtFacts"]["purchasedClaimSettlements"] = invalid
+                assert run(people,table)["code"] == "purchasedClaimSettlement"
+
+    coupon = purchased_holder(1,50,0)
+    established = add_finding(coupon,acquired_finding(coupon,"evidencedBySecurity"))
+    two = [founder,established,purchased_holder(2,30,5)]
+    with_two = run(two,[holding(0,780),holding(1,10),holding(2,10),holding(3,200)],audit=True)
+    assert with_two["status"] == "pendingPurchasedClaims"
+    assert gain(with_two["ifControlFails"],0) == 60 and gain(with_two["ifControlPasses"],0) == 0
+    assert sorted(with_two["baseControl"]["countedOwners"]) == [0,1]
+    assert with_two["claims"][1] == dict(owner=2,instrument=10,purchasedArrears=40,excludedInterestStock=60,currentInterest=55)
+    other = purchased_holder(2,30,5)
+    duplicate_claim = acquired_finding(other,"evidencedBySecurity",holder=2)
+    duplicate_claim["obligation"] = 51
+    assert run([founder,established,add_finding(other,duplicate_claim)],
+               [holding(0,780),holding(1,10),holding(2,10),holding(3,200)])["code"] == "acquiredClaimFinding"
+
+    both_classes = [holding(0,790),holding(1,10),holding(3,200),
+                    holding(0,790,stock_class=1,votes=0),holding(1,10,stock_class=1,votes=0),
+                    holding(3,200,stock_class=1,votes=0)]
+    split = acquired_finding(coupon,"evidencedBySecurity",earned_class=1,claim_shares=10,earned_shares=10)
+    qualified = run([founder,add_finding(coupon,split)],both_classes,audit=True)
+    assert gain(qualified["companion"],0) == 0
+    assert qualified["claims"][0]["finding"] == split
+
     coupon = purchased_holder(1,50,0)
     established = add_finding(coupon,acquired_finding(coupon,"evidencedBySecurity"))
     two = [founder,established,purchased_holder(2,30,5)]

@@ -117,23 +117,59 @@ structure ReportAmount where
   adjustedBasis : Nat := 0
   deriving Repr, BEq, Inhabited
 
+/-- Add the full parcel to the recognized category if its deferred gain
+counts as recognition on the transfer. Otherwise add only the portion not
+already classified as importation or loss duplication to the residual category. -/
+structure ReportRecognitionChoice where
+  recognizedIfIncluded : ReportAmount := {}
+  otherIfExcluded : ReportAmount := {}
+  deriving Repr, BEq, Inhabited
+
+structure ReportRecognitionAlternatives where
+  deferredInstallment : ReportRecognitionChoice := {}
+  deemedRoyalties : ReportRecognitionChoice := {}
+  installmentOrRoyalties : ReportRecognitionChoice := {}
+  deriving Repr, BEq, Inhabited
+
 structure ReportTotals where
   importation : ReportAmount := {}
   lossDuplication : ReportAmount := {}
   recognized : ReportAmount := {}
   other : ReportAmount := {}
+  recognitionAlternatives : ReportRecognitionAlternatives := {}
   deriving Repr, BEq, Inhabited
 
 def ReportAmount.add (a b : ReportAmount) : ReportAmount :=
   ⟨a.marketValue+b.marketValue,a.adjustedBasis+b.adjustedBasis⟩
 
+def ReportRecognitionChoice.add (a b : ReportRecognitionChoice) : ReportRecognitionChoice :=
+  ⟨a.recognizedIfIncluded.add b.recognizedIfIncluded,a.otherIfExcluded.add b.otherIfExcluded⟩
+
+def ReportRecognitionAlternatives.add (a b : ReportRecognitionAlternatives) : ReportRecognitionAlternatives :=
+  ⟨a.deferredInstallment.add b.deferredInstallment,a.deemedRoyalties.add b.deemedRoyalties,
+    a.installmentOrRoyalties.add b.installmentOrRoyalties⟩
+
 def ReportTotals.add (a b : ReportTotals) : ReportTotals :=
   ⟨a.importation.add b.importation,a.lossDuplication.add b.lossDuplication,
-   a.recognized.add b.recognized,a.other.add b.other⟩
+   a.recognized.add b.recognized,a.other.add b.other,a.recognitionAlternatives.add b.recognitionAlternatives⟩
 
 def reportLot (amount : ReportAmount) (imported duplicated recognized : Bool) : ReportTotals :=
   ⟨if imported then amount else {},if duplicated then amount else {},if recognized then amount else {},
-   if imported || duplicated || recognized then {} else amount⟩
+   if imported || duplicated || recognized then {} else amount,{}⟩
+
+/-- Preserve established categories and identify exactly what the recognition
+reading changes. For a parcel subject to both rules, include recognized value
+once if either reading favors inclusion. -/
+def ReportTotals.withRecognitionAlternatives (totals : ReportTotals) (amount : ReportAmount)
+    (installment royalties : Bool) : ReportTotals :=
+  let change : ReportRecognitionChoice := ⟨amount,totals.other⟩
+  if installment && royalties then
+    {totals with other := {}, recognitionAlternatives := {installmentOrRoyalties := change}}
+  else if installment then
+    {totals with other := {}, recognitionAlternatives := {deferredInstallment := change}}
+  else if royalties then
+    {totals with other := {}, recognitionAlternatives := {deemedRoyalties := change}}
+  else totals
 
 theorem report_overlap (a : ReportAmount) : (reportLot a false true true).lossDuplication = a ∧
     (reportLot a false true true).recognized = a ∧ (reportLot a false true true).other = {} := by exact ⟨rfl,rfl,rfl⟩

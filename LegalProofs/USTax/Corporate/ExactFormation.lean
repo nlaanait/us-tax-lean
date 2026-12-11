@@ -25,6 +25,13 @@ private def scaleParty (k : Nat) (p : Transferor) : Transferor :=
                       earnedInterestStock := r.earnedInterestStock.map (fun c => {c with value := k*c.value})}
             acquiredClaimStockLedger := f.acquiredClaimStockLedger.map (fun l => {l with
               otherCouponStock := l.otherCouponStock.map (fun c => {c with value := k*c.value})})
+            purchasedClaimSettlements := f.purchasedClaimSettlements.map fun rows =>
+              rows.map fun row => {row with
+                claimAdjustedBasis := k*row.claimAdjustedBasis
+                remainingBondAdjustedBasis := k*row.remainingBondAdjustedBasis
+                adjustedIssuePrice := k*row.adjustedIssuePrice
+                excludedCancellation := k*row.excludedCancellation
+                unincludedMarketDiscount := k*row.unincludedMarketDiscount}
             purchasedClaimTaxableAllocations := f.purchasedClaimTaxableAllocations.map fun rows =>
               rows.map fun r => {r with
                 claimAdjustedBasis := k*r.claimAdjustedBasis

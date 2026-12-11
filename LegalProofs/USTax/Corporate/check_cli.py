@@ -1190,6 +1190,13 @@ def check_father_and_son(executable: Path) -> None:
             serviceFacts=dict(serviceRecipient="issuer",expense="ordinaryCurrent",restrictedIssuerAward=award))]
         def price_result():
             return cli_json([executable], input=json.dumps(candidate), text=True)
+        # Without the common closing's tax register the linked stock
+        # ownership remains open even when the issuer and price are known.
+        del award["priceExchange"]["postAwardTaxHoldings"]
+        missing_linked_register = price_result()
+        assert (missing_linked_register["kind"],missing_linked_register["code"]) == (
+            "gap","awardPriceLinkedClosing"),missing_linked_register
+        award["priceExchange"]["postAwardTaxHoldings"] = candidate["holdings"]
         award["priceExchange"]["linkedRelativelySmallProperty"] = True
         assert price_result()["code"] == "awardPriceShareEvidence"
         award["priceExchange"].pop("linkedRelativelySmallProperty")
@@ -2281,6 +2288,60 @@ def check_preferred_terms(executable: Path) -> None:
     assert gain([dict(base,events=["death"]),base]) == 20
     for day in (20250629,20450229):
         assert exercise([dict(base,earliestExercise=day)])["code"] == "preferredExerciseDate"
+    # A preferred-only holder has a taxable disposition under §351(g)(1).
+    # Its contemporaneous issue still supplies stock for the aggregate exchange.
+    def preferred_filing(common_price, basis, records=(0,1), old_law=False, allow_loss=True, grandfathered=False):
+        found = dict(holder,stockValue=common_price,
+                     issuedClasses=[dict(ordinary,shares=common_price,value=common_price)],
+                     lots=[dict(original["lots"][0],value=common_price)])
+        seller = dict(original,id=1,cash=0,stockValue=0,
+                      lots=[dict(original["lots"][0],id=1,value=20,basis=basis)],
+                      allowableLossLots=[1] if basis > 20 and allow_loss else [],
+                      preferredIssues=[dict(pref,indexedRate=True)])
+        ownership = [dict(table[0],shares=common_price),dict(table[1],owner=1)]
+        report = dict(acquirer=dict(name="Issuer",ownReturn=9),
+                      transferors=[dict(owner=i,taxpayer=dict(name=f"Owner {i}",ownReturn=i+10)) for i in records],
+                      rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=grandfathered,
+                      classes=[dict(stockClass=i,valuePerShare=1,venue="neither") for i in (0,1)])
+        data = dict(template,parties=[found,seller],holdings=ownership,reporting=report)
+        if old_law:
+            data["preferredTransition"] = {"writtenAgreement":{"bindingFrom":19970608,"continuouslyBinding":True}}
+        return cli_json([executable],input=json.dumps(data),text=True)
+
+    for basis in (8,20,32):
+        settled = preferred_filing(100,basis)
+        assert settled["status"] == "mixed", settled
+        filed = settled["reporting"]
+        assert filed["actualReview"] is None, filed
+        assert [s["subject"]["name"] for s in filed["transferorStatements"]] == ["Owner 0","Owner 1"], filed
+        seller_statement = filed["transferorStatements"][1]["property"]
+        bucket = "other" if basis == 20 else "recognized"
+        assert seller_statement[bucket] == dict(marketValue=20,adjustedBasis=basis), filed
+        assert filed["corporationStatement"]["property"][bucket]["marketValue"] == (120 if basis==20 else 20), filed
+        assert seller_statement["lossDuplication"] == dict(marketValue=0,adjustedBasis=0), filed
+
+    small = preferred_filing(2001,8,records=(0,))
+    assert small["reporting"]["actualReview"] is None, small
+    assert len(small["reporting"]["transferorStatements"]) == 1, small
+    assert small["reporting"]["corporationStatement"]["property"]["recognized"] == dict(marketValue=20,adjustedBasis=8), small
+    observed_input_pairs["taxablePreferredFilingThreshold"] = [
+        len(settled["reporting"]["transferorStatements"]),
+        len(small["reporting"]["transferorStatements"])]
+    incomplete = preferred_filing(100,8,records=(0,))
+    assert incomplete["reporting"]["actualReview"]["code"] == "reportIdentity", incomplete
+    assert incomplete["reporting"]["corporationStatement"] is None, incomplete
+    assert len(incomplete["reporting"]["transferorStatements"]) == 1, incomplete
+    protected = preferred_filing(100,32,old_law=True)
+    assert protected["status"] == "qualified", protected
+    assert protected["reporting"]["transferorStatements"][1]["property"]["lossDuplication"] == dict(marketValue=20,adjustedBasis=32), protected
+    pending_loss = preferred_filing(100,32,allow_loss=False)
+    assert pending_loss["status"] == "mixed", pending_loss
+    assert pending_loss["reporting"]["actualReview"]["code"] == "allowableLoss", pending_loss
+    assert pending_loss["reporting"]["corporationStatement"] is None, pending_loss
+    assert [s["subject"]["name"] for s in pending_loss["reporting"]["transferorStatements"]] == ["Owner 0"], pending_loss
+    old_statement = preferred_filing(100,32,allow_loss=False,grandfathered=True)["reporting"]
+    assert old_statement["actualReview"] is None, old_statement
+    assert old_statement["corporationStatement"]["grandfatheredProperty"] == dict(marketValue=120,adjustedBasis=72), old_statement
     # Section 1.356-7(e), Example 6 supplies the old and new service-stock
     # terms. Exercise its paragraph (c) rule in a direct 2025 §351 exchange.
     separated = [{"separation":{"employer":"issuer"}}]
@@ -8542,6 +8603,116 @@ def check_investment_instruments(executable: Path) -> None:
     missing_stockless_portfolio = split_contract(metals,[0],party=stockless_price,investment=template["investment"])
     assert missing_stockless_portfolio["code"] == "poolExposureChange",missing_stockless_portfolio
 
+    # An outside sale of identified old or new shares changes the one
+    # corporate control register. Its separately paid price stays at holder level.
+    def vote(owner,shares):
+        return dict(owner=owner,stockClass=0,shares=shares,votesPerShare=1)
+    for legacy, other_holders in product((False,True),(19,20)):
+        outside = vote(2,other_holders)
+        at_issue = [vote(0,81),outside]
+        final = [vote(0,80),outside,vote(3,1)]
+        sale = dict(seller=0,buyer=3,stockClass=0,shares=1,cashPaidToSeller=1,
+                    settledOn=template["date"],preIssueHoldings=[vote(0,1),outside] if legacy else [outside])
+        fact = dict(bindingOldShareSale=sale) if legacy else dict(bindingNewShareSale=dict(
+            sale=sale,originalIssueHoldings=at_issue,priceEvidence=dict(separatePrices=dict(
+                issueClassValue=100,propertyPriceReference="property closing",
+                stockSaleReference="independent stock disposition price"))))
+        assessed = split_contract(metals,[0],party=dict(issuedClasses=[
+            dict(stockClass=0,shares=80 if legacy else 81,value=100)]),holdings=final,
+            integration="bindingSale",agreementDate=20250601,**fact)
+        assert assessed["status"] == ("mixed" if other_holders==19 else "taxable"),assessed
+        if other_holders==19:
+            assert [(r["lot"],r["recognized"]) for r in assessed["qualifiedPostings"][0]["lots"]] == [(0,0)],assessed
+
+    # Whole-closing §351 control still governs the tangible lots. The
+    # §367(a) posting belongs to the protected lot when the issuer is foreign.
+    for foreign in (False,True):
+        international = dict(foreignAcquirer=foreign,additionalRegime=False,owners=[dict(
+            owner=0,usPerson=True,outsideLossException=False,lots=[
+                dict(lot=i,subjectBefore=True,subjectAfter=True,rule="tangible" if foreign else "noOutboundTransfer")
+                for i in (0,1)])])
+        with_international = split_contract(metals,[0],international=international)
+        assert with_international["status"] == "mixed",with_international
+        assert with_international["qualifiedPostings"][0]["lots"][0]["recognized"] == (80 if foreign else 0)
+        assert with_international["taxablePostings"][0]["assetResults"][0]["recognized"] == 18
+
+    # The whole-closing 100% interest requires the stock GRA. The
+    # related later sale recognizes its deferred gain on the protected stock.
+    interest_fraction = dict(owned=100,outstanding=100)
+    stock_rule = {"stock":dict(facts=dict(investorAfter=dict(votes=interest_fraction,value=interest_fraction),
+                                         effectiveFiveYearAgreement=True))}
+    for gra in (True,False):
+        details = dict(stock_rule["stock"]["facts"],effectiveFiveYearAgreement=gra)
+        schedule = dict(lot=1,subjectBefore=True,subjectAfter=True,rule={"stock":dict(facts=details)})
+        if gra:
+            schedule["completeGRASale"] = dict(date=20260630,electEventYear=True)
+        facts = dict(foreignAcquirer=True,additionalRegime=False,owners=[dict(
+            owner=0,usPerson=True,outsideLossException=False,lots=[
+                dict(lot=0,subjectBefore=True,subjectAfter=True,rule="tangible"),schedule])])
+        cross_border = split_contract([(metal,81),(share,19)],[1],
+            dict(historicalSecurities=[historical(share,True)]),international=facts)
+        assert cross_border["status"] == "mixed",cross_border
+        q, = cross_border["qualifiedPostings"]
+        assert q["lots"][0]["recognized"] == (0 if gra else 18),cross_border
+        if gra:
+            outbound, = q["internationalLots"]
+            assert outbound["graSale"]["gainRecognized"] == 18,outbound
+
+    def financed(lot,face=0,recapture=0,cost=0):
+        return dict(lot=lot,principal=face,qualifyingDebt=0,otherDebt=0,sellingCosts=cost,recapture=recapture,
+                    method="electedOut",receipts=[])
+    for limited in (False,True,None):
+        note = dict(due=20271231,useProposed351=False,carryoverRecaptureLimit=limited,lots=[
+            financed(0,face=10),financed(1,recapture=6)])
+        traced = split_contract(metals,[1],party=dict(stockValue=90,otherBoot=10,purchaseNote=note))
+        if limited is None:
+            pending, = traced["pendingPostings"]
+            assert pending["settlementReview"]["code"] == "recaptureLimit",traced
+        else:
+            q, = traced["qualifiedPostings"]
+            t, = traced["taxablePostings"]
+            assert q["lots"][0]["ordinaryRecapture"] == (0 if limited else 6) and q["installment"] == [],traced
+            assert t["installment"][0]["issueNoteBasis"] == 10,traced
+    for method, label, note_basis in (("electedOut","electedOut",Fraction(10)),
+                                           ("eligible","taxableInstallment",Fraction(10,81))):
+        priced_note = dict(due=20271231,useProposed351=False,carryoverRecaptureLimit=True,lots=[
+            dict(financed(0,face=10),method=method),financed(1,recapture=6)])
+        traced = split_contract(metals,[1],party=dict(stockValue=90,otherBoot=10,purchaseNote=priced_note))
+        a, = traced["qualifiedPostings"]
+        assert a["installment"] == [],traced
+        actual, = traced["taxablePostings"][0]["installment"]
+        assert actual["method"] == label,traced
+        assert Fraction(actual["issueNoteBasis"],traced["amountDenominator"]) == note_basis,traced
+    note = dict(due=20271231,useProposed351=False,lots=[financed(0,cost=3),financed(1,face=10)])
+    priced_cost = split_contract(metals,[1],party=dict(stockValue=90,otherBoot=10,purchaseNote=note))
+    t, = priced_cost["taxablePostings"]
+    assert t["assetResults"][0]["recognized"] == 77 and t["preInstallmentRealized"] == [dict(lot=0,realized=77)],priced_cost
+    assert t["installment"][0]["issueNoteBasis"] == 0,priced_cost
+
+    q_assumption = dict(expense,stockValue=89,otherBoot=10,
+        purchaseNote=dict(due=20271231,useProposed351=False,carryoverRecaptureLimit=False,lots=[
+            financed(0,face=10),dict(financed(1,recapture=6),otherDebt=1)]),investmentContractPrice=dict(coveredExpenseIds=[41]))
+    combined_q = split_contract(metals,[1],party=q_assumption)
+    receiving, = combined_q["qualifiedPostings"]
+    assert receiving["lots"][0]["ordinaryRecapture"] == 6 and receiving["installment"] == [],combined_q
+
+    taxable_assumption = dict(expense,stockValue=89,otherBoot=10,
+        purchaseNote=dict(due=20271231,useProposed351=False,lots=[
+            financed(0,face=10),dict(financed(1,recapture=6,cost=3),otherDebt=1)]),investmentContractPrice=dict(coveredExpenseIds=[]))
+    combined_t = split_contract(metals,[0],party=taxable_assumption)
+    sale, = combined_t["taxablePostings"]
+    assert sale["assetResults"] == [dict(lot=1,recognized=15,corporateBasis=18)],combined_t
+    terms, = sale["installment"]
+    assert (terms["method"],terms["immediateRecapture"],terms["issueNoteBasis"]) == ("current",6,0),terms
+    uncertain_note = dict(taxable_assumption["purchaseNote"],lots=[
+        financed(0,face=10),dict(financed(1,recapture=15,cost=3),otherDebt=1)])
+    uncertain = dict(taxable_assumption,purchaseNote=uncertain_note,expenseSchedule=dict(expense["expenseSchedule"],
+        obligations=[dict(obligation,sellerPrice={"contingentWhenFixed":dict(resolution="unknown")})]))
+    sale, = split_contract(metals,[0],party=uncertain)["taxablePostings"]
+    assert sale["conditionalNoteReviews"][0]["review"]["code"] == "closingExpenseRecapturePrice",sale
+    assert sale["expenseAssets"][0]["closing"]["realizedLower"] == 14,sale
+    assert sale["expenseAssets"][0]["closing"]["realizedUpper"] == 15,sale
+
     # Both contracts deliver a single owner's indexed preferred class. Only
     # the shares promised in the continuous June 8 agreement escape §351(g).
     def preference(n, total=2, *, indexed=True, owner=0, price_override=None):
@@ -10078,8 +10249,24 @@ def check_purchase_notes(executable: Path) -> None:
     r["recapture"] = 0
     for hist in (True,False):
         stmt = run(10000,4000,r,stock=5000,owned=80,proposal=True,reporting=dict(report,grandfatheredAgreement=hist))["reporting"]
-        if hist: assert stmt["corporationStatement"]["grandfatheredProperty"] == dict(marketValue=10000,adjustedBasis=4000)
-        else: assert stmt["code"] == "compoundReporting"
+        if hist:
+            assert stmt["corporationStatement"]["grandfatheredProperty"] == dict(marketValue=10000,adjustedBasis=4000)
+        else:
+            property_amount = dict(marketValue=10000,adjustedBasis=4000)
+            corporation = stmt["corporationStatement"]
+            transferor, = stmt["transferorStatements"]
+            for row in (corporation,transferor):
+                props = row["property"]
+                assert row["transferDates"] == [20250630], row
+                assert props["recognitionReview"]["code"] == "reportRecognitionTiming", props
+                assert props["recognitionAlternatives"] == dict(deferredInstallment=dict(
+                    recognizedIfIncluded=property_amount,otherIfExcluded=property_amount)), props
+                assert props["recognized"] == props["other"] == dict(marketValue=0,adjustedBasis=0), props
+            props = corporation["property"]
+            observed_input_pairs["deferredRecognitionCategory"] = [
+                props["recognized"]["marketValue"],
+                props["recognized"]["marketValue"] +
+                props["recognitionAlternatives"]["deferredInstallment"]["recognizedIfIncluded"]["marketValue"]]
     print("48 qualified purchaser-note recapture combinations, Smith variants and reporting timing passed")
     # The purchase note and the buyer's assumption of the seller's expenses are independent.
     exp = dict(id=4,price=20,expense=20,previouslyDeducted=0,sellerPrice="installment",
@@ -10460,12 +10647,20 @@ def check_international(executable: Path) -> None:
                                                adjustedBasis=foreign_basis if foreign_basis>25 else 0)
             assert props["recognized"] == dict(marketValue=100,adjustedBasis=40)
         else:
-            assert filed["actualReview"]["code"] == "compoundReporting", filed
-            assert filed["corporationStatement"] is None, filed
-            inbound_owner, = filed["transferorStatements"]
-            assert inbound_owner["subject"]["name"] == "1", inbound_owner
+            assert filed["actualReview"] is None, filed
+            company = filed["corporationStatement"]
+            by_owner = {statement["subject"]["name"]:statement for statement in filed["transferorStatements"]}
+            assert set(by_owner) == {"0","1"}, filed
             category = "importation" if foreign_basis > 25 else "other"
-            assert inbound_owner["property"][category] == dict(marketValue=25,adjustedBasis=foreign_basis)
+            for props in (company["property"],by_owner["1"]["property"]):
+                assert props[category] == dict(marketValue=25,adjustedBasis=foreign_basis)
+            assert "recognitionAlternatives" not in by_owner["1"]["property"], by_owner["1"]
+            for row in (company,by_owner["0"]):
+                props = row["property"]
+                assert props["recognized"] == dict(marketValue=0,adjustedBasis=0), props
+                assert props["recognitionAlternatives"] == dict(deferredInstallment=dict(
+                    recognizedIfIncluded=dict(marketValue=100,adjustedBasis=40),
+                    otherIfExcluded=dict(marketValue=100,adjustedBasis=40))), props
             historic = run(parties,owners,holdings=[(0,80),(1,25)],
                            reporting=dict(filing,grandfatheredAgreement=True))["reporting"]
             assert historic["corporationStatement"]["grandfatheredProperty"] == dict(marketValue=125,adjustedBasis=40+foreign_basis)
@@ -10715,6 +10910,24 @@ def check_international(executable: Path) -> None:
     pending = missing["postings"][0]["internationalLots"][0]
     assert pending["subjectTo367d"] and pending["deemedRoyalties"] is None
     assert run([ip],[person(0,True,[lot(0,True,False,{"intangible":{"annualCharges":charges+charges}})])],True)["code"] == "royaltyYears"
+    royalty_report = dict(acquirer=dict(name="Foreign Acquirer",cfcShareholderReturns=[9]),
+                          transferors=[dict(owner=0,taxpayer=dict(name="Patent Owner",ownReturn=2))],
+                          classes=[dict(stockClass=0,valuePerShare=1,venue="neither")],
+                          rulings=[dict(date=20250102,controlNumber="test ruling")],
+                          completeAttachmentsOn=[],grandfatheredAgreement=False)
+    for annual in (charges,[]):
+        rule = {"intangible":{"annualCharges":annual}}
+        filed = run([ip],[person(0,True,[lot(0,True,False,rule)])],True,reporting=royalty_report)["reporting"]
+        own, = filed["transferorStatements"]
+        company = filed["corporationStatement"]
+        assert company["attachToReturns"] == [9] and own["attachToReturns"] == [2], filed
+        for statement in (own,company):
+            assert statement["transferDates"] == [20250630] and statement["rulings"] == royalty_report["rulings"], statement
+            property_amount = dict(marketValue=100,adjustedBasis=0)
+            props = statement["property"]
+            assert props["recognitionReview"]["code"] == "reportRecognitionTiming", props
+            assert props["recognitionAlternatives"] == dict(deemedRoyalties=dict(
+                recognizedIfIncluded=property_amount,otherIfExcluded=property_amount)), props
     # Treasury's five §1.367(d)-1(f)(6)(ii) examples. The regulation
     # specifies the disposition gains. The short-year revenue here exercises
     # the independent §482 payment and the shared exact monetary denominator.
