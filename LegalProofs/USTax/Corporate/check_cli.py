@@ -8211,13 +8211,25 @@ def check_court_plan(executable: Path) -> None:
         bad = deepcopy(transaction)
         bad["courtPayments"][0]["replacementSecurity"]["newStatedPrincipal"] = 29
         assert run(bad)["code"] == "courtReplacementSecurity"
-        unequal = deepcopy(transaction)
-        unequal["courtPayments"][0]["replacementSecurity"]["surrenderedFairValue"] = 131
-        review = run(unequal)
-        if is_g:
-            assert review["kind"] == "gap" and review["code"] == "partialBankruptcy", review
-        else:
-            assert review["creditorPayments"][0]["creditorRecognized"] == credibility["creditorRecognized"]
+        for surrendered_value in (120, 131):
+            for evidence in (None, "", "Approved plan consideration and creditor payment ledger"):
+                unequal = deepcopy(transaction)
+                unequal["courtPayments"][0]["replacementSecurity"].update(
+                    surrenderedFairValue=surrendered_value, exclusiveExchangeReference=evidence)
+                reply = run(unequal)
+                open_case = is_g and (surrendered_value > 130 or not evidence)
+                if open_case:
+                    assert (reply["kind"], reply["code"]) == ("gap", "partialBankruptcy"), reply
+                    expected = "deemed issuing-corporation stock" if surrendered_value > 130 else "trace the value received"
+                    assert expected in reply["reason"], reply
+                    continue
+                [unequal_creditor] = reply["creditorPayments"]
+                unequal_units = reply["amountDenominator"]
+                for field in ("creditorRealized", "creditorRecognized", "creditorStockBasis", "grossDischarge"):
+                    assert Fraction(unequal_creditor[field], unequal_units) == Fraction(credibility[field], den), reply
+                unequal_note = unequal_creditor["replacementSecurity"]
+                assert Fraction(unequal_note["basis"], unequal_units) == Fraction(note["basis"], den), reply
+                assert Fraction(unequal_note["amountTreatedAsBoot"], unequal_units) == Fraction(note["amountTreatedAsBoot"], den), reply
 
     cash_plan = deepcopy(full)
     cash_plan.update(reorganizationPlan=True, courtG=dict(corporatePartiesAndContinuity=True,

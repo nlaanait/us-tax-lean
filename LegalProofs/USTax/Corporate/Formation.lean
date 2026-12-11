@@ -717,6 +717,9 @@ structure CourtReplacementSecurity where
   oldStatedPrincipal : Nat
   newStatedPrincipal : Nat
   surrenderedFairValue : Nat
+  /-- The plan and payment records attribute all consideration to this
+  surrendered security and exclude any separate payment or shareholder benefit. -/
+  exclusiveExchangeReference : Option String := none
   deriving Repr, BEq
 
 structure CourtPayment where
@@ -6711,9 +6714,17 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
           !(r.property issued).any (fun note => note.lot == security.lot && note.value == security.newStatedPrincipal) then
         throw (review .invalid "courtReplacementSecurity" "§§354(a), 356(d), 358"
           "identify the old security principal and fair value and match the at-par replacement note to its creditor")
-      if x.reorganizationPlan && security.surrenderedFairValue != r.claimPayment then
-        throw {courtPlanGap with message :=
-          "allocate reorganization basis when the value of the surrendered security differs from the value received"}
+      -- Reg. §1.358-2(a)(2)(iii)(A) can require deemed stock and further
+      -- transfers when what the holder actually receives is worth less than
+      -- the surrendered security. For an above-value receipt, §§1001 and
+      -- 356 use the actual payment once its entirety is traced to the exchange.
+      let shortfall := r.claimPayment < security.surrenderedFairValue
+      let untracedSurplus := security.surrenderedFairValue < r.claimPayment &&
+        !security.exclusiveExchangeReference.any (fun ref => !ref.trimAscii.isEmpty)
+      if x.reorganizationPlan && (shortfall || untracedSurplus) then
+        throw {courtPlanGap with message := if shortfall then
+          "identify deemed issuing-corporation stock and its subsequent ownership and basis under Reg. §1.358-2(a)(2)(iii)"
+          else "trace the value received above the surrendered security's fair value to the exchange rather than a separate payment or benefit"}
     if r.claim.any (fun c => c.otherExcluded.any (fun n => n > c.adjustedIssuePrice-r.claimPayment || c.title11Discharge && n != 0)) then
       throw (review .invalid "courtDischargeExclusion" "§108(a),(d)(2)" "alternative exclusions cannot exceed discharge or duplicate the title 11 exclusion")
     if onlyWarrants then continue
