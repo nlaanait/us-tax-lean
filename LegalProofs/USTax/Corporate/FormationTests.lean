@@ -204,6 +204,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.principalUnderwriting ..) => "principal"
   | .ok (.courtPlan ..) | .ok (.courtAttributeReductions ..) => "courtPlan"
   | .ok (.directReorganization ..) => "merger"
+  | .ok (.taxableAcquisitiveLiquidation _) => "taxableAcquisitiveLiquidation"
   | .ok (.foreignBranchTransfer ..) => "foreignBranch"
   | .ok (.undeterminedLeg _) | .ok (.cashSalesPendingFormation ..) => "review"
   | .ok (.relatedRedemption _) => "relatedRedemption"

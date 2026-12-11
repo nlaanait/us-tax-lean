@@ -7,6 +7,7 @@ import LegalProofs.USTax.Corporate.CourtAttributes
 import LegalProofs.USTax.Corporate.FounderDebt
 import LegalProofs.USTax.Corporate.ContingentSale
 import LegalProofs.USTax.Corporate.AssetMerger
+import LegalProofs.USTax.Corporate.Liquidation
 import LegalProofs.USTax.Corporate.CrossBorder
 
 /-! Domestic 2025 formations. All amounts use one common (user-selected) monetary unit.
@@ -2054,6 +2055,7 @@ inductive FormationResult where
   | pendingZeroOwners (owners : List Nat) (issue : FormationReview)
       (without : FormationResult) (withAll : Option FormationResult)
   | directReorganization (posting : MergerPosting) (companion : Option FormationResult)
+  | taxableAcquisitiveLiquidation (posting : FailedAcquisitivePosting)
   | pendingCourtGControlGroup (target : Nat) (issue : FormationReview)
       (cashSales : List TaxableSettlement) (withoutTarget withTarget : FormationResult)
   | forwardTriangular (target survivor parent : Nat) (lots : List Nat)
@@ -6777,6 +6779,62 @@ def courtPost (p : Transferor) (pay : CourtPayment) (typeG : Option Bool) : Cour
     ((pay.property issued).filter (fun a => !pay.replacementSecurity.any (·.lot == a.lot))).map (·.post false),
     (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources,replacement,none⟩
 
+/-- The failed C/D classification alone does not establish a liquidation.
+The record here documents a taxable ordinary acquisition and a separate,
+completed single-holder liquidation. A §351 control group would require a
+different first-step basis analysis. -/
+private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Transferor) :
+    Except FormationReview FormationResult := do
+  let reviewFacts := review .invalid "failedAcquisitiveLiquidation" "§§331, 334(a), 336; Reg. §1.1001-2"
+    "reconcile the separate purchase and complete liquidation records, actual stock ownership, consideration and liquidation date"
+  let some f := m.failedAcquisitiveLiquidation | throw mergerGap
+  let ([lot],[holder]) := (t.lots,m.shareholders) | throw mergerGap
+  let [block] := holder.blocks | throw mergerGap
+  if !m.acquisitiveTransfer.any (fun a => a.substantiallyAll == some true && a.completeDistribution == some true) ||
+      x.parties.length != 1 || x.foreignParty || x.international.isSome || m.targetDivisiveDistribution.isSome ||
+      x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome || x.stockSaleSeries.isSome ||
+      x.bindingOldShareSale.isSome || x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
+      t.otherBoot != 0 || !(t.distributedAssets.getD []).isEmpty || !holder.targetProperty.isEmpty ||
+      holder.dividendEffect == some true || t.issuerPurchaseRights.isSome ||
+      !(t.earnouts.getD []).isEmpty || t.operatingPurchaseDebt.isSome || t.propertyBarters.isSome ||
+      t.investmentContract.isSome || t.restrictedServiceAwards.isSome ||
+      !f.targetSolventDomesticCCorporation || !f.ordinaryTaxRegimesOnly ||
+      !f.onlyRemainingAssetsAreSaleProceeds || (t.debt > 0 && !f.debtTreatedAsSaleProceeds) ||
+      lot.basis > lot.value || f.stockValueAtDistribution < t.stockValue then
+    throw mergerGap
+  if f.saleReference.trimAscii.toString.isEmpty || f.liquidationReference.trimAscii.toString.isEmpty ||
+      !calendarDate f.liquidationDate || f.liquidationDate / 10000 != 2025 || f.liquidationDate < x.date ||
+      f.soleIndividualShareholder != holder.owner || holder.sharesReceived == 0 ||
+      block.value != holder.cash + f.stockValueAtDistribution ||
+      block.specifiedBoot.any (· != holder.cash) then throw reviewFacts
+  let settledClass : IssuedClass := ⟨m.stockClass,holder.sharesReceived,t.stockValue⟩
+  let postRows := x.holdings.filter (fun h => h.owner == holder.owner && h.stockClass == m.stockClass)
+  let [received] := postRows | throw reviewFacts
+  if received.shares != holder.sharesReceived || received.votesPerShare == 0 ||
+      (!t.issuedClasses.isEmpty && t.issuedClasses != [settledClass]) then
+    throw reviewFacts
+  let expected := x.holdings.map fun h => if h == received then {h with owner := t.id} else h
+  let matchesOwnership := fun (table : List Holding) =>
+    table.length == expected.length && expected.all (table.contains ·)
+  if !(expected.map (fun h => (h.owner,h.stockClass))).Nodup ||
+      expected.any (fun h => h.shares == 0 || h.stockClass != m.stockClass ||
+        h.votesPerShare != received.votesPerShare) ||
+      !matchesOwnership f.ownershipAfterSale || m.targetPreDistributionHoldings.any (fun table => !matchesOwnership table) then
+    throw reviewFacts
+  if controls [t.id] f.ownershipAfterSale then throw mergerGap
+  let cash := t.cash
+  let stockAtDistribution := f.stockValueAtDistribution
+  let books : Books := {assets := [(0,cash),(1,t.stockValue)], stock := [(holder.owner,block.basis)]}
+  let rows : List LiquidatingLot :=
+    [{id := 0, recipient := holder.owner, value := cash},
+     {id := 1, recipient := holder.owner, value := stockAtDistribution}]
+  let outcome ← (assessLiquidation books rows).mapError fun _ => reviewFacts
+  let some (_,gain) := outcome.shareholderResult.head? | throw reviewFacts
+  let some (_,_,basis) := outcome.received[1]? | throw reviewFacts
+  return .taxableAcquisitiveLiquidation
+    ⟨t.id,m.acquirer,holder.owner,x.date,f.liquidationDate,lot.id,lot.value,lot.value-lot.basis,
+      outcome.corporateResult,lot.value,0,cash,holder.sharesReceived,stockAtDistribution,gain,basis⟩
+
 /-- Direct domestic statutory merger. The target distributes all consideration,
 and its shareholders take bases by reference to their own surrendered shares.
 Reg. §1.362-4(c)(1) consequently preserves the transferred asset bases even
@@ -6869,8 +6927,8 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       !assets.all (fun a => assigned.contains a.lot) || (m.shareholders.map (·.cash)).sum != t.cash ||
       !(m.shareholders.map (·.owner)).Nodup || m.shareholders.any (fun h => h.owner == t.id || h.owner == m.acquirer) then
     throw (review .invalid "mergerDistribution" "§361(b),(c), §356" "trace every acquirer asset and dollar of cash to one shareholder and distinguish target-owned property")
-  let route ← if courtAssets.isSome then pure "G" else match m.statutoryMerger, m.acquisitiveTransfer with
-    | some true, none => pure "A"
+  let route ← if courtAssets.isSome then pure (some "G") else match m.statutoryMerger, m.acquisitiveTransfer with
+    | some true, none => pure (some "A")
     | some false, some f => do
       if !f.targetGroupAfter.valid then
         throw (review .invalid "acquisitiveControl" "§368(a)(2)(H), §304(c)" "supply valid target group ownership by vote and value")
@@ -6886,9 +6944,12 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
           (f.votingStockFor368 && !x.holdings.any (fun h => h.stockClass == m.stockClass && h.votesPerShare > 0)) then
         throw (review .invalid "acquisitiveVotes" "§368(a)(1)(C),(D)" "reconcile voting rights and direct holdings with the attributed group vote and value")
       let gross := (t.lots.map (·.value)).sum + (targetLots.map (·.value)).sum
-      let some route := acquisitiveType f t.stockValue (t.cash+t.otherBoot) gross | throw mergerGap
-      pure route
+      pure (acquisitiveType f t.stockValue (t.cash+t.otherBoot) gross)
     | _,_ => throw mergerGap
+  let some route := route | return ← assessFailedAcquisitive x m t
+  if m.failedAcquisitiveLiquidation.isSome then
+    throw (review .invalid "liquidationWithReorganization" "§§331, 368"
+      "the completed taxable-liquidation evidence conflicts with the established reorganization route for this transfer")
   -- The direct A model vests assets and ends the target's separate
   -- existence together. A separate actual distribution of controlled stock
   -- requires a transfer/distribution sequence beyond that model.

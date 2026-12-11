@@ -13624,12 +13624,12 @@ def check_direct_merger(executable: Path) -> None:
     def table(holdings):
         return [dict(owner=i, shares=n, stockClass=0, votesPerShare=1) for i, n in holdings]
 
-    def run(parties, hs, holdings, **extra):
+    def run(parties, hs, holdings, *, mode=(), **extra):
         merger = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True,
                       commonRequirements=True, shareholders=hs)
         data = dict(base, parties=parties, holdings=table(holdings), assetPlan=merger, reorganizationPlan=True)
         data.update(extra)
-        return cli_json([executable], input=json.dumps(data), text=True)
+        return cli_json([executable,*mode], input=json.dumps(data), text=True)
 
     boot = dict(lot=32, value=50, basis=25)
     target = party(1, 175, 40, 100, 25, [boot])
@@ -13726,12 +13726,13 @@ def check_direct_merger(executable: Path) -> None:
     # In a direct acquisitive D reorganization the target group controls by vote OR value.
     # The same C-qualified purchase is treated as D at exactly 50%. With cash, C tests
     # voting consideration against the gross property denominator including assumed debt.
-    def acquisition(parties, hs, holdings, votes, value, *, voting=True, substantial=True, complete=True):
+    def acquisition(parties, hs, holdings, votes, value, *, voting=True, substantial=True, complete=True, liquidation=None, pre_distribution=None, **extra):
         f = dict(substantiallyAll=substantial, completeDistribution=complete, votingStockFor368=voting,
                  targetGroupAfter=dict(votes=dict(owned=votes, outstanding=100), value=dict(owned=value, outstanding=100)))
         plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
-                    shareholders=hs, acquisitiveTransfer=f)
-        return run(parties, hs, holdings, assetPlan=plan)
+                    shareholders=hs, acquisitiveTransfer=f, failedAcquisitiveLiquidation=liquidation,
+                    targetPreDistributionHoldings=pre_distribution)
+        return run(parties, hs, holdings, assetPlan=plan, **extra)
 
     for stock, votes, val, voting in product((79, 80, 81), (49, 50, 51), (49, 50, 51), (False, True)):
         cash = 100-stock-10
@@ -13747,6 +13748,73 @@ def check_direct_merger(executable: Path) -> None:
             assert m["reorganizationType"] == route and m["acquiredAssets"] == [dict(lot=1, basis=40)]
             assert m["targetExchangeGain"] == 0
             assert m["shareholders"][0]["recognized"] == cash
+    # The 79% stock / 49% control case above fails both C and D. Actual
+    # records permit the separately completed taxable sale and liquidation.
+    failed_target = dict(party(1,100,40,79,11),debt=10)
+    failed_holder = holder(2,1,11,[block(5,90,35)])
+    records = dict(saleReference="Asset purchase register",
+        liquidationReference="Complete cancellation and final distribution register",
+        liquidationDate=base["date"], stockValueAtDistribution=79,
+        soleIndividualShareholder=2, onlyRemainingAssetsAreSaleProceeds=True,
+        targetSolventDomesticCCorporation=True, ordinaryTaxRegimesOnly=True,
+        ownershipAfterSale=table([(1,1),(8,99)]),
+        debtTreatedAsSaleProceeds=True)
+    for factor, stock_at_distribution, shareholder_basis in product((1,3),(79,84),(35,95)):
+        p = dict(failed_target,stockValue=79*factor,cash=11*factor,debt=10*factor,
+                 lots=[dict(failed_target["lots"][0],value=100*factor,basis=40*factor)])
+        h = dict(failed_holder,cash=11*factor,
+                 blocks=[block(5,(11+stock_at_distribution)*factor,shareholder_basis*factor)])
+        final = acquisition([p],[h],cap,49,49,
+            liquidation=dict(records,stockValueAtDistribution=stock_at_distribution*factor),
+            pre_distribution=records["ownershipAfterSale"][::-1])
+        assert final["status"] == "taxableAcquisitiveLiquidation", final
+        l = final["liquidation"]
+        assert (l["target"],l["acquirer"],l["oldShareholder"],l["acquiredLot"],l["issuerSharesDistributed"]) == (1,9,2,1,1), l
+        assert (l["saleDate"],l["liquidationDate"]) == (base["date"],base["date"]), l
+        expected = dict(saleAmountRealized=100,targetSaleRecognized=60,targetDistributionRecognized=stock_at_distribution-79,
+            acquirerCostBasis=100,acquirerOwnShareRecognized=0,cashDistributed=11,issuerStockDistributed=stock_at_distribution,
+            shareholderRecognized=11+stock_at_distribution-shareholder_basis,shareholderStockBasis=stock_at_distribution)
+        for field,value in expected.items():
+            assert Fraction(l[field],final["amountDenominator"]) == factor*value, (field,l)
+    for bad in (dict(liquidationDate=20240101),dict(saleReference=""),dict(soleIndividualShareholder=3),
+                dict(ownershipAfterSale=table([(1,80),(8,20)]))):
+        rejected = acquisition([failed_target],[failed_holder],cap,49,49,liquidation=records | bad)
+        assert rejected["code"] == "failedAcquisitiveLiquidation",rejected
+    for fact in ("onlyRemainingAssetsAreSaleProceeds","targetSolventDomesticCCorporation",
+                 "ordinaryTaxRegimesOnly","debtTreatedAsSaleProceeds"):
+        pending = acquisition([failed_target],[failed_holder],cap,49,49,liquidation=records | {fact:False})
+        assert pending["code"] == "reorganization",pending
+    for wrong_block in (block(5,89,35),block(5,90,35,specified=10)):
+        denied = acquisition([failed_target],[dict(failed_holder,blocks=[wrong_block])],cap,49,49,liquidation=records)
+        assert denied["code"] == "failedAcquisitiveLiquidation", denied
+    wrong_snapshot = acquisition([failed_target],[failed_holder],cap,49,49,liquidation=records,
+                                 pre_distribution=table([(1,2),(8,98)]))
+    assert wrong_snapshot["code"] == "failedAcquisitiveLiquidation",wrong_snapshot
+    for owner, shares in ((3,1),(2,2)):
+        wrong = acquisition([failed_target],[failed_holder],[(owner,shares),(8,100-shares)],49,49,liquidation=records)
+        assert wrong["code"] == "failedAcquisitiveLiquidation",wrong
+    # The sold parcel and acquirer cost are measured on the sale date. The
+    # surrendered owner's block and incoming stock use the liquidation date.
+    later = acquisition([failed_target],[dict(failed_holder,blocks=[block(5,95,35)])],cap,49,49,
+        liquidation=dict(records,liquidationDate=20251231,stockValueAtDistribution=84),date=20251130)
+    assert (later["liquidation"]["saleDate"],later["liquidation"]["liquidationDate"]) == (20251130,20251231),later
+    assert later["liquidation"]["targetDistributionRecognized"] == 5 and later["liquidation"]["shareholderStockBasis"] == 84,later
+    filing = dict(acquirer=dict(name="Acquirer",ownReturn=9),transferors=[
+        dict(owner=1,taxpayer=dict(name="Target",ownReturn=1))],classes=[
+        dict(stockClass=0,valuePerShare=79,venue="neither")],rulings=[],completeAttachmentsOn=[],
+        grandfatheredAgreement=False)
+    filed = acquisition([failed_target],[failed_holder],cap,49,49,liquidation=records,reporting=filing)
+    assert filed["reporting"]["corporationStatement"] is None and filed["reporting"]["transferorStatements"] == [], filed
+    assert filed["reporting"].get("actualReview") is None, filed
+    audited = acquisition([failed_target],[failed_holder],cap,49,49,liquidation=records,reporting=filing,mode=("--v1",))
+    assert audited["liquidation"] == filed["liquidation"] and audited["reporting"] == filed["reporting"], audited
+    assert acquisition([failed_target],[failed_holder],cap,49,49)["code"] == "reorganization"
+    assert acquisition([failed_target],[failed_holder],cap,50,49)["merger"]["reorganizationType"] == "D"
+    assert acquisition([failed_target],[failed_holder],cap,50,49,liquidation=records)["code"] == "liquidationWithReorganization"
+    c_target = dict(failed_target,stockValue=80,cash=10)
+    c_holder = dict(failed_holder,cash=10)
+    assert acquisition([c_target],[c_holder],cap,49,49)["merger"]["reorganizationType"] == "C"
+    assert acquisition([failed_target],[failed_holder],cap,49,49,liquidation=dict(records,stockValueAtDistribution=78))["code"] == "reorganization"
     # If only voting shares and assumed liabilities are received, ordinary debt alone
     # does not activate the 80% cash-boot condition, even at 70% voting consideration.
     seller = dict(party(1, 100, 40, 70, 0), debt=30)

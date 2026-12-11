@@ -5,6 +5,7 @@ import LegalProofs.USTax.Corporate.FormationReporting
 namespace Legal.USTax.Corporate
 open Lean
 
+deriving instance ToJson for FailedAcquisitivePosting
 deriving instance FromJson, ToJson for CourtBasisAuthorityKind, CourtBasisAuthority, CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtSecuredBasisOrder, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
 deriving instance ToJson for CourtAttributeCut, CourtDebtBalance, CourtLotCut, CourtSuccessorBasis, CourtCreditCut, CourtAttributeRange, CourtParcelRange
 
@@ -105,7 +106,7 @@ deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBoun
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, ConduitDistributionFacts, ConduitDirectValue, StockConduitRedemption
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
-deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
+deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, FailedAcquisitiveLiquidation, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
   Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
 deriving instance FromJson, ToJson for SuccessiveIssue, Exchange
 private def withoutKey (key : String) : Json → Json
@@ -609,6 +610,9 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     match high with
     | none => Json.mkObj (fields ++ [("companions",formationJson x low)])
     | some r => Json.mkObj (fields ++ [("ifNoneQualify",formationJson x low),("ifAllEligibleQualify",formationJson x r)])
+  | .taxableAcquisitiveLiquidation posting =>
+    Json.mkObj [("status","taxableAcquisitiveLiquidation"),
+      ("authority","26 USC 331, 334(a), 336, 1001, 1012, 1032"),("liquidation",toJson posting)]
   | .directReorganization posting companion =>
     let merger := Json.mkObj ([
       ("reorganizationType",toJson posting.reorganizationType),("target",toJson posting.target),

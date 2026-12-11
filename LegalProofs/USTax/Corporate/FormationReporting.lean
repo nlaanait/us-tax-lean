@@ -333,7 +333,7 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
     | .qualified qs => pure (qs,[])
     | .fixedSeniorAddition q _ | .soleOwnerAddition q _ => pure ([q],[])
     | .mixed qs ts => pure (qs,taxablePreferredParties (← preparePreferred x) ts)
-    | .taxable .. => if additional.isEmpty then return emptyStatements else pure ([],[])
+    | .taxable .. | .taxableAcquisitiveLiquidation .. => if additional.isEmpty then return emptyStatements else pure ([],[])
     | .cashSalesPendingFormation _ issue => throw issue
     | _ => throw compoundReport
   -- Formation has already reconciled the integrated ownership register from
@@ -1215,6 +1215,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
       actualStatements (subscription.exchange owner x.auditSection351) property
         {toIssueStatementFacts := records})
     AwardFilings.combine {subscription := separate} (awardFilings x f original)
+  | .taxableAcquisitiveLiquidation _ => {}
   | .qualified qs | .qualifiedPending qs _ => {price := servicePriceFiling x f qs []}
   | .taxable _ ts | .cashSalesPendingFormation ts _ => {price := servicePriceFiling x f [] ts}
   | .mixed qs ts | .pendingFounderFormation qs ts _ | .pendingOutboundBasis _ qs ts =>

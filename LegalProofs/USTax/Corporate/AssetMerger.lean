@@ -61,6 +61,52 @@ structure MergerDivisiveDistributionFinding where
   jointlyQualifies : Bool
   deriving Repr, BEq
 
+/-- One solvent C corporation sold property to an unrelated domestic issuer
+and then cancelled its sole domestic individual owner's shares in a complete
+2025 liquidation. The two records establish distinct taxpayer dispositions. -/
+structure FailedAcquisitiveLiquidation where
+  saleReference : String
+  liquidationReference : String
+  liquidationDate : Nat
+  /-- FMV of the acquired shares when actually distributed on liquidationDate.
+  The sole cancelled block's value includes this amount and all distributed
+  cash. Purchase-date issuer share FMV is the target's separate stockValue. -/
+  stockValueAtDistribution : Nat
+  soleIndividualShareholder : Nat
+  targetSolventDomesticCCorporation : Bool
+  /-- No deemed asset election, special liquidation regime or related-party
+  purchase changes either of the two ordinary dispositions. -/
+  ordinaryTaxRegimesOnly : Bool
+  /-- Completed distribution covers all remaining assets after creditor and
+  tax claims. The transferred parcel, stock and cash comprise the entire price. -/
+  onlyRemainingAssetsAreSaleProceeds : Bool
+  /-- Target's issuer ownership immediately after purchase, counting its
+  receipt of newly issued shares before distributing them. -/
+  ownershipAfterSale : List Holding
+  /-- Ordinary borrowing principal assumed as part of the actual lot price,
+  with no separate discharge or missing opening-basis inclusion. -/
+  debtTreatedAsSaleProceeds : Bool
+  deriving Repr, BEq
+
+structure FailedAcquisitivePosting where
+  target : Nat
+  acquirer : Nat
+  oldShareholder : Nat
+  saleDate : Nat
+  liquidationDate : Nat
+  acquiredLot : Nat
+  saleAmountRealized : Nat
+  targetSaleRecognized : Nat
+  targetDistributionRecognized : Int
+  acquirerCostBasis : Nat
+  acquirerOwnShareRecognized : Nat
+  cashDistributed : Nat
+  issuerSharesDistributed : Nat
+  issuerStockDistributed : Nat
+  shareholderRecognized : Int
+  shareholderStockBasis : Nat
+  deriving Repr, BEq
+
 structure DirectAssetPlan where
   target : Nat
   acquirer : Nat
@@ -82,6 +128,7 @@ structure DirectAssetPlan where
   companion group uses its own section 351 register. -/
   targetPreDistributionHoldings : Option (List Holding) := none
   targetDivisiveDistribution : Option MergerDivisiveDistributionFinding := none
+  failedAcquisitiveLiquidation : Option FailedAcquisitiveLiquidation := none
   deriving Repr, BEq
 
 structure MergerBlockPosting where
@@ -283,7 +330,10 @@ def MergerShareholder.post (h : MergerShareholder) (target acquirer : Nat) (asse
   return ⟨h.owner,h.sharesReceived,h.cash,value-boot,known,property,pending,gain,div,do return (← gain)-(← div)⟩
 
 def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
-  {m with shareholders := m.shareholders.map fun h => {h with
+  {m with
+    failedAcquisitiveLiquidation := m.failedAcquisitiveLiquidation.map fun f =>
+      {f with stockValueAtDistribution := f.stockValueAtDistribution * k}
+    shareholders := m.shareholders.map fun h => {h with
     cash := k*h.cash, ratableEP := h.ratableEP.map (k*·)
     targetProperty := h.targetProperty.map fun a => {a with value := k*a.value, basis := k*a.basis}
     blocks := h.blocks.map fun b => {b with value := k*b.value, basis := k*b.basis, specifiedBoot := b.specifiedBoot.map (k*·)}}}

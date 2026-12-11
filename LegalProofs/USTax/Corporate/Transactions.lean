@@ -1,13 +1,7 @@
 import LegalProofs.USTax.Corporate.ExactFormation
+import LegalProofs.USTax.Corporate.Liquidation
 
 namespace Legal.USTax.Corporate
-
-/-- Holdings from a completed domestic formation. Each lot tracks its current owner's tax basis. -/
-structure Books where
-  assets : List (Nat × Nat)
-  stock : List (Nat × Nat)
-  taxableAssetResult : Int := 0
-  deriving Repr, Inhabited
 
 private def checkOpeningBalances (x : Exchange) : Except String Unit := do
   let unknown := x.holdings.any fun h =>
@@ -233,66 +227,19 @@ def cashDistributionYear (b : Books) (events : List CashEvent) (current accumula
     records := out :: records
   return (after,records.reverse)
 
-structure LiquidatingLot where
-  id : Nat
-  recipient : Nat
-  value : Nat
-  debt : Nat := 0
-  /-- §336(d) determination for a loss lot. -/
-  allowedLoss : Option Nat := none
-  deriving Inhabited, Repr
-
-structure ParentLiquidation where
-  parent : Nat
-  /-- §1504(a)(2) voting power and value, excluding §1504(a)(4) stock. -/
-  votesOwned : Nat
-  votesOutstanding : Nat
-  valueOwned : Nat
-  valueOutstanding : Nat
-  continuousFromPlan : Bool
-  timelyCompleteCancellation : Bool
-  paymentForStock : Bool
-  deriving Repr
-
-structure LiquidationResult where
-  corporateResult : Int
-  shareholderResult : List (Nat × Int)
-  /-- Asset bases in the hands of each distributee. -/
-  received : List (Nat × Nat × Nat)
-  deriving Repr
-
-/-- Complete liquidation of a solvent domestic C corporation, no §338 election, no §332(d)
-special entity. For a §332 liquidation, nonparent minority lots require separate §336(d)(3)
-loss treatment. Every outstanding shareholder's single class is cancelled. -/
+/-- Retain the lifecycle entry point while the formation evaluator consumes
+the same liquidation rules through its structured review boundary. -/
 def liquidate (b : Books) (lots : List LiquidatingLot) (parent : Option ParentLiquidation := none) :
-    Except String LiquidationResult := do
-  if !(lots.map (·.id)).Nodup || lots.length != b.assets.length then throw "distribute every asset once"
-  let mut parentId := none
-  if let some p := parent then
-    if p.votesOutstanding == 0 || p.valueOutstanding == 0 || p.votesOwned > p.votesOutstanding ||
-      p.valueOwned > p.valueOutstanding then throw "invalid parent holdings"
-    if p.votesOwned * 5 ≥ 4 * p.votesOutstanding && p.valueOwned * 5 ≥ 4 * p.valueOutstanding &&
-      p.continuousFromPlan && p.timelyCompleteCancellation && p.paymentForStock then
-      if !lots.any (fun l => l.recipient == p.parent && l.value > l.debt) then throw "no payment for parent stock"
-      parentId := some p.parent
-  let mut result : Int := 0
-  let mut received := []
-  for l in lots do
-    let some (_,basis) := b.assets.find? (fun a => a.1 == l.id) | throw "unknown asset"
-    if !b.stock.any (fun s => s.1 == l.recipient) then throw "unknown shareholder"
-    if l.debt > l.value then throw "encumbered property above FMV needs separate shareholder analysis"
-    let carry := parentId == some l.recipient
-    if !carry then
-      if l.value ≥ basis then result := result + (l.value - basis)
-      else if parentId.isNone then
-        let some allowed := l.allowedLoss | throw "§336(d): determine allowable loss on distributed lot"
-        if allowed > basis - l.value then throw "allowable loss exceeds realized loss"
-        result := result - allowed
-    received := (l.recipient, l.id, if carry then basis else l.value) :: received
-  let shareholders := b.stock.map fun (i,basis) =>
-    let proceeds : Nat := ((lots.filter (fun l => l.recipient == i)).map (fun l => l.value - l.debt)).sum
-    (i, if parentId == some i then 0 else (proceeds : Int) - basis)
-  return ⟨result,shareholders,received.reverse⟩
+    Except String LiquidationResult :=
+  (assessLiquidation b lots parent).mapError fun why => match why with
+    | .lotCover => "distribute every asset once"
+    | .parentOwnership => "invalid parent holdings"
+    | .parentPayment => "no payment for parent stock"
+    | .unknownAsset => "unknown asset"
+    | .unknownShareholder => "unknown shareholder"
+    | .overencumbered => "encumbered property above FMV needs separate shareholder analysis"
+    | .lossDetermination => "§336(d): determine allowable loss on distributed lot"
+    | .excessLoss => "allowable loss exceeds realized loss"
 
 /-- §305(a),(b). An ordinary common-on-common pro rata stock dividend capitalizes existing
 basis (§307). Other issues require the listed §305(b) determinations. Whole common shares. -/
