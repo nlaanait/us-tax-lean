@@ -2347,8 +2347,8 @@ private def allocatedBoot (t : Transferor) (l : Lot) (totalValue : Nat)
   let cash := if redeemedLot == some l.id then 0 else t.cash
   let traced := note.elim 0 FinancedLot.principal + earnout.elim 0 Earnout.valuedRightAmount
   if let some amount := cashByParcel.lookup l.id then
-    let other ← allocate (t.otherBoot + t.nonqualifiedPreferred - financing) l.value totalValue
-    return (if redeemedLot == some l.id then 0 else amount) + other + traced
+    -- The explicit schedule covers cash and nonfinanced property together.
+    return (if redeemedLot == some l.id then 0 else amount) + traced
   let common ← allocate (cash + t.otherBoot + t.nonqualifiedPreferred - financing) l.value totalValue
   return common + traced
 
@@ -5461,15 +5461,27 @@ private def jointTargetNote (x : Exchange) (seller : Transferor) (a : RelatedAcq
       a.additionalTargetLots.isNone && (a.redemptionSchedule.isNone || a.corporateDividend.isSome) &&
       a.retainedParentBasis.isNone && a.subsidiaryStockAcquisitionCosts.isNone &&
       x.international.isNone && !x.foreignParty && !x.reorganizationPlan &&
-      !x.bankruptcyStockForDebt && x.founderTransfers.isEmpty && seller.distributedAssets.all List.isEmpty &&
+      !x.bankruptcyStockForDebt && x.founderTransfers.isEmpty &&
+      (seller.distributedAssets.all List.isEmpty || a.jointNoteDistributedAssetLots.isSome) &&
       seller.earnouts.isNone && seller.expenseSchedule.isNone && seller.preferredIssues.isEmpty &&
       seller.issuerPurchaseRights.isNone && seller.issuerDebtFacts.isNone &&
       seller.debt + seller.deductibleDebt + seller.nonqualifiedPreferred + seller.services +
         seller.accruedInterest + seller.nonsecurityClaim == 0 &&
-      notes.principal == seller.otherBoot && note.principal > 0 &&
+      notes.principal + ((seller.distributedAssets.getD []).map (·.value)).sum == seller.otherBoot &&
+      note.principal > 0 &&
       note.qualifyingDebt + note.otherDebt + note.recapture == 0 && note.relatedBuyer.isNone &&
       seller.lots.all (fun l => l.id == a.lot || (match l.exposure with | .operating _ => true | _ => false)) then
     some note else none
+
+/-- Match tangible consideration records to transferred parcels exactly
+once. Cash and fixed note retain their preexisting independent allocations. -/
+private def tracedJointNoteAssets (seller : Transferor) (a : RelatedAcquisition) :
+    List (Nat × DistributedAsset) :=
+  (seller.distributedAssets.getD []).filterMap fun asset =>
+    ((a.jointNoteDistributedAssetLots.getD []).lookup asset.lot).map fun id => (id,asset)
+
+private def jointNoteTraceIssue := review .invalid "jointNoteDistributedAssetTrace" "§§301(b), 302(a), 304(a), 351(b)"
+  "identify each distributed asset once and trace its FMV to a transferred lot whose joint price can absorb it"
 
 /-- The target's known note and ratable cash price leave part of its FMV
 payable in stock or in separately identified noncash boot. Its possible
@@ -5594,6 +5606,9 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
     (seller.nonqualifiedPreferred > 0 && !jointIssuerInstruments) || seller.services + seller.accruedInterest + seller.nonsecurityClaim > 0 || seller.issuerDebtFacts.isSome
   let allocationIds := seller.debtAllocation.map Prod.fst
   let jointNote := jointTargetNote x seller a
+  let tracedAssets := tracedJointNoteAssets seller a
+  let distributedValue := fun id => ((tracedAssets.filterMap fun (lot, asset) =>
+    if lot == id then some asset.value else none)).sum
   if a.jointNoteRedemptionSellingCosts.any (fun expense =>
       jointNote.all (expense > ·.sellingCosts) || jointNote.isNone ||
       a.issuerSaleSchedule.isNone || a.redemption.bind RedemptionFacts304.exchangeTreatment != some true) then
@@ -5626,7 +5641,8 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
   let total := (seller.lots.map (·.value)).sum
   let overpaid := jointNote.isSome && seller.lots.any fun l =>
     let principal := (seller.purchaseNote.bind (fun n => n.lots.find? (·.lot == l.id))).elim 0 FinancedLot.principal
-    seller.cash*l.value + principal*total > l.value*total
+    seller.cash*l.value + (principal+distributedValue l.id)*total > l.value*total
+  if overpaid && a.jointNoteDistributedAssetLots.isSome then throw jointNoteTraceIssue
   if wrongPrice || overpaid then throw relatedPriceIssue
   let purchaseDebt := pureRedemptionNote x seller a
   -- The no-stock test validates this exchange without treating the purchaser's
@@ -5647,7 +5663,9 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       pure 0
     | _ => throw (review .invariant "relatedOrdinaryResult" "§304(b)(3)" "unexpected underlying single-transferor result")
   let protectedSecurities := a.bankFormation.elim 0 fun b => if b.exceptionApplies x.date then b.securities else 0
-  let priceProperty ← if jointNote.isSome then pure (targetCash + jointNote.elim 0 FinancedLot.principal)
+  let targetDistributed := tracedAssets.filterMap fun (id,asset) => if id == lot.id then some asset else none
+  let priceProperty ← if jointNote.isSome then pure (targetCash + jointNote.elim 0 FinancedLot.principal +
+      distributedValue lot.id)
     else if jointCash then pure targetCash
     else pure (seller.cash + (seller.otherBoot - rightsValue seller))
   if jointNote.isSome then
@@ -5822,19 +5840,24 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       let r ← p.internationalLots.head?
       return ⟨"Notice 2012-15 §4",r.additionalGain367a,min r.additionalGain367a n.earnings1248,r.contingentGraGain.getD 0,excluded⟩}
   if let some note := jointNote then
-    let price : JointTargetPrice304 := ⟨targetCash,note.principal,lot.value-priceProperty⟩
+    let tangiblePrice := fun id => a.jointNoteDistributedAssetLots.map (fun _ => distributedValue id)
+    let price : JointTargetPrice304 := ⟨targetCash,note.principal,lot.value-priceProperty,tangiblePrice lot.id⟩
     let companionPrices ← (seller.lots.filter (·.id != lot.id)).mapM fun l => do
       let cash ← allocate seller.cash l.value total
       let financed := (seller.purchaseNote.bind (fun n => n.lots.find? (·.lot == l.id))).elim 0 FinancedLot.principal
-      return (l.id,(⟨cash,financed,l.value-(cash+financed)⟩ : JointTargetPrice304))
-    let cashByParcel := (lot.id,0) :: companionPrices.map (fun (id,row) => (id,row.cash))
+      return (l.id,(⟨cash,financed,l.value-(cash+financed+distributedValue l.id),tangiblePrice l.id⟩ : JointTargetPrice304))
+    let cashByParcel := (lot.id,0) :: companionPrices.map (fun (id,row) => (id,row.cash + distributedValue id))
     let residualNote := seller.purchaseNote.bind fun n =>
       let residual := {n with lots := n.lots.map (fun f =>
         if f.lot == lot.id then FinancedLot.unfinanced lot.id else f)}
       if residual.principal != 0 then some residual else none
     let residual := {seller with
-      cash := seller.cash-targetCash, otherBoot := seller.otherBoot-note.principal,
-      purchaseNote := residualNote}
+      cash := seller.cash-targetCash, otherBoot := seller.otherBoot-note.principal-distributedValue lot.id,
+      purchaseNote := residualNote,
+      distributedAssets := seller.distributedAssets.map (fun _ =>
+        tracedAssets.filterMap (fun (id,asset) => if id != lot.id then some asset else none)),
+      bootBasisToCorporation := seller.bootBasisToCorporation.map (fun basis =>
+        basis - (targetDistributed.map (·.basis)).sum)}
     let supportsCompanion := price.issuerStock > 0 && seller.investmentContract.isNone && seller.zeroValueFacts.isNone &&
       x.integration == .independent && x.distributions.isEmpty && x.qualified355ControlTable.isNone
     let assessCompanion := fun (remaining : Transferor) purchased =>
@@ -5842,7 +5865,14 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       captureLeg (formProportionate {x with
         parties, existingAssets := x.existingAssets ++ purchased, relatedAcquisition := none}
         (cashAllocations := [(seller.id,cashByParcel)]))
-    let mut known := {posting with jointTargetPrice := some price, jointCompanionPrices := some companionPrices}
+    let redemptionAssets := targetDistributed.map fun asset =>
+      (⟨asset.lot,asset.value,asset.value-asset.basis⟩ : JointRedemptionProperty)
+    let mut known := { posting with
+      jointTargetPrice := some price, jointCompanionPrices := some companionPrices,
+      jointNoteDistributedAssetLots := a.jointNoteDistributedAssetLots,
+      redemptionPropertyAssets := a.jointNoteDistributedAssetLots.map fun _ => redemptionAssets,
+      redemptionPropertyGain311 := a.jointNoteDistributedAssetLots.map fun _ =>
+        (redemptionAssets.map (·.recognized311)).sum}
     if treatment == some false && note.sellingCosts == 0 then
       let timing ← installmentTimeline note x.date note.principal 0 0 0 0 "redemptionDistribution301"
       known := {known with redemptionNote := some timing}
@@ -8029,6 +8059,14 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
             l.qualifyingDebt+l.otherDebt-counted > p.deductibleDebt))) then
         throw (review .invalid "noteDebtTrace" "§357, §453" "the per-lot purchase price and formation schedules allocate different assumed debts")
       if let some a := input.relatedAcquisition then
+        if a.owner == p.id then
+          if let some trace := a.jointNoteDistributedAssetLots then
+            let assets := p.distributedAssets.getD []
+            let ids := trace.map Prod.fst
+            if assets.isEmpty || !ids.Nodup || ids.length != assets.length ||
+                !(assets.map (·.lot)).Nodup || !assets.all (fun asset => ids.contains asset.lot) ||
+                !trace.all (fun (_,lot) => p.lots.any (·.id == lot)) then throw jointNoteTraceIssue
+            if (jointTargetNote input p a).isNone then throw splitNoteIssue
         if a.owner == p.id && a.separateNotePrice.isNone && (pureRedemptionNote input p a).isNone &&
             (a.separateCashPrice.isNone || !note.lots.any (fun f => f.lot == a.lot && !f.hasEconomicNoteTerms)) then
           if !a.ratableCashExchange.getD false then
@@ -8045,6 +8083,9 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
         throw (review .invalid "extinguishedNoteSource" "§351, §453"
           "trace the financing and receipts to separately priced property actually conveyed")
     if let some s := p.expenseSchedule then validateExpenses s input.date p.deductibleDebt p.debt (p.lots.map (·.id))
+  if let some a := input.relatedAcquisition then
+    if a.jointNoteDistributedAssetLots.isSome &&
+        !input.parties.any (fun p => p.id == a.owner && p.purchaseNote.isSome) then throw jointNoteTraceIssue
   let input ← if input.parties.any (fun p => p.zeroValueFacts.isSome || p.lots.any (fun l => l.value == 0)) then do
     checkTransferorIds input
     if input.cashUnderwritings.any (fun u => input.parties.any (fun p => p.lots.any (fun l => l.id == u.cashLot))) then

@@ -93,7 +93,10 @@ deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, 
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
 deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
 deriving instance ToJson for FounderServiceShareForfeiture, RestrictedFounderPosting
-deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, JointNotePriceBounds, JointTargetPrice304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
+instance : ToJson JointTargetPrice304 := ⟨fun p =>
+  let fields := [("cash",toJson p.cash),("purchaserNote",toJson p.purchaserNote),("issuerStock",toJson p.issuerStock)]
+  Json.mkObj (fields ++ (p.otherProperty.map (fun amount => ("otherProperty",toJson amount))).toList)⟩
+deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, JointNotePriceBounds, JointRedemptionProperty, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, ConduitDistributionFacts, ConduitDirectValue, StockConduitRedemption
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
@@ -103,6 +106,12 @@ deriving instance FromJson, ToJson for SuccessiveIssue, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
   | value => value
+
+private def relatedPostingJson (posting : RelatedPosting) : Json :=
+  let encoded := toJson posting
+  if posting.jointNoteDistributedAssetLots.isSome then encoded else
+    ["redemptionPropertyGain311","redemptionPropertyAssets","jointNoteDistributedAssetLots"].foldl
+      (fun j key => withoutKey key j) encoded
 
 private def bondPostingJson (posting : BondPosting) : Json :=
   if posting.purchasedArrearsRetirement.isNone then withoutKey "purchasedArrearsRetirement" (toJson posting)
@@ -561,7 +570,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       let date := (x.stockSaleSeries.bind fun s => s.snapshot owner).map SaleSnapshot304.date
       let timing := date.toList.flatMap fun d => [("date",toJson d),("returnYear",toJson (d/10000))]
       Json.mkObj (timing ++ [("owner",toJson owner), ("result",match r with
-      | .redemption p => Json.mkObj [("status","relatedRedemption"),("posting",toJson p)]
+      | .redemption p => Json.mkObj [("status","relatedRedemption"),("posting",relatedPostingJson p)]
       | .ordinarySale p => Json.mkObj [("status","taxable"),("postings",toJson [taxableJson p])]
       | .pending issue => reviewJson issue)])
     Json.mkObj [("status","stockSaleSeries"),("sellers",toJson rows)]
@@ -681,7 +690,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     Json.mkObj [("status","pendingJointRedemption"),("owner",toJson owner),
       ("assetResults",toJson rows),("review",reviewJson issue)]
   | .relatedRedemption posting =>
-    Json.mkObj [("status","relatedRedemption"),("authority","26 USC 351(h)(5), 304, 302"),("posting",toJson posting)]
+    Json.mkObj [("status","relatedRedemption"),("authority","26 USC 351(h)(5), 304, 302"),("posting",relatedPostingJson posting)]
   | .otherTreatment authority => Json.mkObj [("status","otherTreatment"),("authority",toJson authority)]
   | .taxable authority postings =>
     Json.mkObj [("status","taxable"),("authority",toJson authority),("postings",toJson (postings.map taxableJson))]

@@ -6356,6 +6356,9 @@ def check_related_and_liabilities(executable: Path) -> None:
             no_note = dict(p,cash=30,otherBoot=0,stockValue=120,purchaseNote=None,
                            issuedClasses=[dict(stockClass=0,shares=20,value=120)])
             assert run(no_note,relatedAcquisition=unallocated_bill,holdings=cap(votes))["code"] == "jointNoteOrganizationCostTrace"
+            orphaned = run(no_note,relatedAcquisition=dict(treated,jointNoteDistributedAssetLots=[[11,0]]),
+                           holdings=cap(votes))
+            assert orphaned["code"] == "jointNoteDistributedAssetTrace", orphaned
             for held in (79,80):
                 documented = dict(treated, sellersInAcquirer=control(held,held), jointNoteRedemptionSellingCosts=4,
                                   jointNoteShareholderOrganizationCost=expense)
@@ -6389,6 +6392,110 @@ def check_related_and_liabilities(executable: Path) -> None:
                 assert Fraction(financed["issueNoteBasis"],den) == 20, financed
                 contradiction = dict(documented, jointNoteShareholderOrganizationCost=dict(expense,amount=2))
                 assert run(p,relatedAcquisition=contradiction,holdings=cap(held))["code"] == "jointNoteOrganizationCostTrace"
+            # The same $5 parcel can pay for the related shares or the
+            # machinery. Assign it by identity and charge §311 exactly once.
+            priced = dict(treated, jointNoteRedemptionSellingCosts=5)
+            for destination in (0, 1):
+                trace = [[11,destination]]
+                result = run(mixed_price, relatedAcquisition=dict(priced,jointNoteDistributedAssetLots=trace),
+                             holdings=cap(votes))
+                den = result["amountDenominator"]
+                bought = result["stockPurchase"]["posting"]
+                assert result["formation"]["status"] == "qualified", result
+                assert bought["jointNoteDistributedAssetLots"] == trace, bought
+                target_price = bought["jointTargetPrice"]
+                (parcel, companion_price), = bought["jointCompanionPrices"]
+                assert parcel == 1 and sum(target_price.values()) == 50*den, bought
+                assert sum(companion_price.values()) == 100*den, bought
+                assert target_price["otherProperty"] == (5*den if destination == 0 else 0), bought
+                assert companion_price["otherProperty"] == (5*den if destination == 1 else 0), bought
+                red_price = Fraction(110,3)+(5 if destination == 0 else 0)
+                assert Fraction(bought["priority"]["redemptionProperty"],den) == red_price, bought
+                assert Fraction(bought["sellerBasisOfStockSold"],den) == red_price/5, bought
+                assert Fraction(bought["sellerRealizedGain"],den) == red_price*4/5-5, bought
+                assert Fraction(bought["redemptionNote"]["years"][0]["payments"],den) == red_price-30, bought
+                assert Fraction(bought["redemptionPropertyGain311"],den) == (1 if destination == 0 else 0), bought
+                assert bought["redemptionPropertyAssets"] == (
+                    [dict(asset=11,recipientBasis=5*den,recognized311=den)] if destination == 0 else []), bought
+                formed, = result["formation"]["postings"]
+                assert Fraction(formed["corporateBootGain"],den) == (1 if destination == 1 else 0), formed
+                assert Fraction(formed["exchangeGain"]["section351b"],den) == (
+                    Fraction(100,3)+(5 if destination == 1 else 0)), formed
+                assert Fraction(formed["aggregateStockBasis"],den) == 50-red_price/5, formed
+                split_report = dict(acquirer=dict(name="Purchaser",ownReturn=5),
+                    transferors=[dict(owner=0,taxpayer=dict(name="Seller",ownReturn=10))],
+                    classes=[dict(stockClass=0,valuePerShare=4,venue="neither")],
+                    rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+                with_filing = run(mixed_price, relatedAcquisition=dict(priced,jointNoteDistributedAssetLots=trace),
+                                  holdings=cap(votes),reporting=split_report)
+                split_filing = with_filing.pop("reporting")
+                assert with_filing == result, with_filing
+                corporate = split_filing["corporationStatement"]
+                fd = split_filing["amountDenominator"]
+                assert corporate["property"]["recognized"] == dict(marketValue=100*fd,adjustedBasis=40*fd), corporate
+                assert corporate["property"]["other"] == dict(
+                    marketValue=(50-red_price)*fd,adjustedBasis=(10-red_price/5)*fd), corporate
+            double = dict(mixed_price,distributedAssets=[dict(lot=11,value=2,basis=4),dict(lot=12,value=3,basis=1)])
+            two = dict(priced,jointNoteDistributedAssetLots=[[11,0],[12,1]])
+            two_reported = run(double,relatedAcquisition=two,holdings=cap(votes))
+            den = two_reported["amountDenominator"]
+            bought = two_reported["stockPurchase"]["posting"]
+            assert bought["redemptionPropertyAssets"] == [dict(asset=11,recipientBasis=2*den,recognized311=0)], bought
+            assert bought["redemptionPropertyGain311"] == 0, bought
+            formed, = two_reported["formation"]["postings"]
+            assert formed["corporateBootGain"] == 2*den, formed
+            before_control = run(double,relatedAcquisition=dict(two,sellersInAcquirer=control(79,79)),holdings=cap(79))
+            den = before_control["amountDenominator"]
+            assert before_control["formation"]["status"] == "taxable", before_control
+            posted, = before_control["formation"]["postings"]
+            assert posted["stockCost"] == 75*den, posted
+            companion_lot = next(row for row in posted["assetResults"] if row["lot"] == 1)
+            assert companion_lot["recognized"] == 60*den, posted
+            foreign = run(mixed_price,relatedAcquisition=dict(priced,jointNoteDistributedAssetLots=[[11,0]]),
+                          holdings=cap(votes),foreignParty=True)
+            assert foreign["kind"] == "missing" and foreign["code"] == "internationalFacts", foreign
+            possible_reorg = run(mixed_price,relatedAcquisition=dict(priced,jointNoteDistributedAssetLots=[[11,0]]),
+                                 holdings=cap(votes),reorganizationPlan=True)
+            assert possible_reorg["kind"] == "gap" and possible_reorg["code"] == "splitInstallmentNote", possible_reorg
+            for trace in ([], [[20,1]], [[11,20]], [[11,0],[11,1]]):
+                rejected = run(mixed_price, relatedAcquisition=dict(priced,jointNoteDistributedAssetLots=trace),
+                               holdings=cap(votes))
+                assert rejected["code"] == "jointNoteDistributedAssetTrace", rejected
+            too_much = dict(mixed_price, otherBoot=65, stockValue=65,
+                issuedClasses=[dict(stockClass=0,shares=20,value=65)],
+                distributedAssets=[dict(lot=11,value=15,basis=4)])
+            overpaid = run(too_much, relatedAcquisition=dict(priced,jointNoteDistributedAssetLots=[[11,0]]),
+                           holdings=cap(votes))
+            assert overpaid["code"] == "jointNoteDistributedAssetTrace", overpaid
+            dividend_mixed = dict(mixed_price, issuedClasses=[dict(stockClass=0,shares=80,value=75)],
+                purchaseNote=dict(note,lots=[dict(stock_note,sellingCosts=0),issue_note]))
+            dividend_terms = dict(known_joint,individualSeller=True,distributionStockBasis=None,
+                redemption=dict(facts["redemption"],otherExchangeGround=False))
+            for destination in (0,1):
+                result = run(dividend_mixed,relatedAcquisition=dict(dividend_terms,
+                    jointNoteDistributedAssetLots=[[11,destination]]),holdings=cap(votes))
+                den = result["amountDenominator"]
+                red = result["stockPurchase"]["posting"]
+                formed, = result["formation"]["postings"]
+                assert result["formation"]["status"] == "qualified", result
+                assert Fraction(red["acquiringDividend"],den) == Fraction(110,3)+(5 if destination == 0 else 0), red
+                assert Fraction(red["redemptionNote"]["issueNoteBasis"],den) == 30, red
+                assert not any(r["gain"] for r in red["redemptionNote"]["years"]), red
+                assert Fraction(red["redemptionPropertyGain311"],den)+Fraction(formed["corporateBootGain"],den) == 1
+                # A single documented joint issue places the deemed stock
+                # in the significance register and reports each source once.
+                issued = dict(dividend_mixed,issuedClasses=[dict(stockClass=0,shares=360,value=75)])
+                table = [dict(owner=0,stockClass=0,shares=360,votesPerShare=1),
+                         dict(owner=2,stockClass=0,shares=90,votesPerShare=1)]
+                deemed_row = dict(owner=0,stockClass=0,shares=200 if destination == 0 else 176,votesPerShare=1)
+                split_issue_input = dict(split_report,simultaneous304Issue=deemed_row)
+                filed = run(issued,relatedAcquisition=dict(dividend_terms,jointNoteDistributedAssetLots=[[11,destination]]),
+                            holdings=table,reporting=split_issue_input)["reporting"]
+                fd = filed["amountDenominator"]
+                property_report = filed["corporationStatement"]["property"]
+                assert property_report["other"] == dict(marketValue=50*fd,adjustedBasis=10*fd), filed
+                assert property_report["recognized"] == dict(marketValue=100*fd,adjustedBasis=40*fd), filed
+
             no_cost = dict(p, issuedClasses=[dict(stockClass=0, shares=80, value=80)],
                            purchaseNote=dict(note, lots=[dict(stock_note, sellingCosts=0), issue_note]))
             dividend = run(no_cost, relatedAcquisition=dict(known_joint, individualSeller=True,

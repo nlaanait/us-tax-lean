@@ -530,6 +530,9 @@ structure RelatedAcquisition where
   combination of cash and the purchaser note, within the target's total costs. -/
   jointNoteRedemptionSellingCosts : Option Nat := none
   jointNoteShareholderOrganizationCost : Option JointNoteOrganizationCost := none
+  /-- Each tangible asset distributed as consideration names its destination
+  transferred lot. An absent trace leaves the mixed joint price open. -/
+  jointNoteDistributedAssetLots : Option (List (Nat × Nat)) := none
   bankFormation : Option BankFormation304 := none
   redemption : Option RedemptionFacts304 := none
   proprietaryGroup : Option ProprietaryGroup304 := none
@@ -878,11 +881,21 @@ structure JointTargetPrice304 where
   cash : Nat
   purchaserNote : Nat
   issuerStock : Nat
+  otherProperty : Option Nat := none
+  deriving Repr, BEq
+
+structure JointRedemptionProperty where
+  asset : Nat
+  recipientBasis : Nat
+  recognized311 : Nat
   deriving Repr, BEq
 
 structure RelatedPosting where
   jointTargetPrice : Option JointTargetPrice304 := none
   jointCompanionPrices : Option (List (Nat × JointTargetPrice304)) := none
+  jointNoteDistributedAssetLots : Option (List (Nat × Nat)) := none
+  redemptionPropertyGain311 : Option Nat := none
+  redemptionPropertyAssets : Option (List JointRedemptionProperty) := none
   shareholderOrganizationBasis : Option Nat := none
   deemedTargetBlocks : Option (List DeemedTargetBlock304) := none
   targetPurchaseAmounts : Option (List TargetPurchaseAmount304) := none
