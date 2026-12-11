@@ -7072,6 +7072,13 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
           f.lot == cut.lot && f.hasEconomicNoteTerms)) then
         validatePurchaseNote note x.date (remainingBoot-remainingRights.elim 0 (·.value))
           (p.debt+p.deductibleDebt) (lots.map fun l => (l.id,l.value,l.basis))
+    for e in p.earnouts.getD [] do
+      if stockCuts.any (·.lot == e.lot) then
+        let invalidEarnoutSource := review .invalid "courtEarnoutCreditorSource" "§351(e)(2), §453"
+          "match the retained earnout to an actual parcel slice after deducting the creditor's documented value and basis"
+        let some lot := lots.find? (fun l => l.id == e.lot && e.valuedRightAmount + e.qualifyingDebt ≤ l.value)
+          | throw invalidEarnoutSource
+        validateEarnout e (x.date/10000) lot.value lot.basis (requireCollectionRecords := false)
     let mut remainingAssets := remainingAssets
     let mut retainedNote := retainedNote
     if let some trace := noteTrace then
@@ -7987,13 +7994,15 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
       if (p.purchaseNote.isSome && !tracedControlledPackage p) || p.expenseSchedule.isSome || p.deductibleDebt > 0 ||
           input.international.isSome ||
           input.assetPlan.any (fun plan => plan.target == p.id || input.bankruptcyStockForDebt) ||
-          (input.bankruptcyStockForDebt && ((input.courtPayments.getD []).isEmpty || es.any (fun e => creditorSource e.lot))) ||
+          (input.bankruptcyStockForDebt && ((input.courtPayments.getD []).isEmpty ||
+            (input.reorganizationPlan && es.any (fun e => creditorSource e.lot)))) ||
           input.relatedAcquisition.any (fun a => a.owner == p.id && (a.separateCashPrice.isNone || es.any (·.lot == a.lot))) ||
           p.zeroValueFacts.any (fun fs => fs.any (fun f => match f.title with
             | .extinguished _ => es.any (·.lot == f.lot) | _ => false)) then throw contingentIssue
       for e in es do
         if let some l := p.lots.find? (·.id == e.lot) then
-          validateEarnout e (input.date/10000) l.value l.basis (requireCollectionRecords := false)
+          if !input.bankruptcyStockForDebt || !creditorSource e.lot then
+            validateEarnout e (input.date/10000) l.value l.basis (requireCollectionRecords := false)
           if e.rightValue.isNone && !tracedControlledPackage p then throw contingentIssue
     if let some assets := p.distributedAssets then
       if (assets.map (·.value)).sum != tangibleBoot p ||

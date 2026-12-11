@@ -8360,7 +8360,32 @@ def check_court_plan(executable: Path) -> None:
             else:
                 assert remaining["status"] == "qualifiedGainPending"
                 assert remaining["pendingPostings"][0]["settlementReview"]["code"] == "qualifiedInstallment"
-            assert run(dict(txn,parties=[dict(capped,earnouts=[dict(e,lot=0)])]))["code"] == "contingentInstallment"
+            invalid = run(dict(txn,parties=[dict(capped,earnouts=[dict(e,lot=0)])]))
+            assert invalid["code"] == "courtEarnoutCreditorSource" and invalid["kind"] == "invalid", invalid
+            unresolved_plan = run(dict(txn,parties=[dict(capped,earnouts=[dict(e,lot=0)])],
+                                       reorganizationPlan=True))
+            assert unresolved_plan["code"] == "contingentInstallment", unresolved_plan
+            shared_source = dict(capped,lots=[whole],earnouts=[dict(e,lot=0)])
+            same_parcel = run(dict(txn,parties=[shared_source]))
+            assert same_parcel["status"] == "courtPlan", same_parcel
+            dispute = same_parcel["remainingExchange"]
+            if n == 21:
+                taxable, = dispute["postings"]
+                posted, = taxable["contingentSales"]
+                assert posted["lot"] == 0 and [y["gain"] for y in posted["years"]] == [48,12], posted
+                assert taxable["assetResults"] == [dict(lot=0,recognized=48,corporateBasis=100)], taxable
+            else:
+                pending, = dispute["pendingPostings"]
+                assert pending["exchangeGain"]["total"] == 20, pending
+            assert same_parcel["creditorPayments"] == result["creditorPayments"], same_parcel
+            too_small_lots = [dict(whole,value=n+10,basis=12),dict(machine,value=90,basis=36)]
+            too_small = run(dict(txn,parties=[dict(shared_source,lots=too_small_lots)]))
+            assert too_small["code"] == "courtEarnoutCreditorSource", too_small
+            bad_recapture = run(dict(txn,parties=[dict(shared_source,earnouts=[dict(e,lot=0,recapture=61)])]))
+            assert bad_recapture["code"] == "earnoutRecords", bad_recapture
+            broken_year = run(dict(txn,parties=[dict(shared_source,
+                earnouts=[dict(e,lot=0,years=[e["years"][0],dict(e["years"][1],year=2027)])])]))
+            assert broken_year["code"] == "earnoutRecords", broken_year
 
     # Two claims on the same original lot and same recipient, plus a second debtor.
     x = dict(base, holdings=[holding(0,80), holding(1,16), holding(2,24)], courtPayments=[
