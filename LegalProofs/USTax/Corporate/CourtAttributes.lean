@@ -48,6 +48,13 @@ structure CourtLienHistory where
   changes : List CourtSecurityChange
   deriving Repr, BEq
 
+/-- The effective claim sequence for applying the secured tiers, established
+by a determination covering the overlapping collateral and affected debts. -/
+structure CourtSecuredBasisOrder where
+  claims : List Nat
+  determinationReference : String
+  deriving Repr, BEq
+
 /-- A complete register for bankruptcy/insolvency reductions under §1017(b)(2).
 The balance-sheet amounts are immediately after discharge. Eligible asset bases
 are at the statutory later measurement time and net of any §108(b)(5) election.
@@ -65,6 +72,7 @@ structure CourtBasisRegister where
   /-- Established portion of a binding aggregate basis limit attributable to
   each discharge. No taxpayer election as to the secured-property order is implied. -/
   ordinaryBasisByClaim : Option (List (Nat × Nat)) := none
+  securedBasisOrder : Option CourtSecuredBasisOrder := none
   /-- Additional (parcel, discharged claim) liens on parcels whose primary
   secured claim is identified in the property register. The basis occurs once. -/
   additionalLiens : Option (List (Nat × Nat)) := none
@@ -397,8 +405,19 @@ private def CourtBasisRegister.post (r : CourtBasisRegister) (balance elected : 
       ns.any (fun (id,n) => !debts.any (fun d => d.claimId == id && n ≤ d.remainingForOrdinaryBasis))) then
     throw (review .invalid "courtBasisByClaim" "§1017(b)(2), Reg. §1.1017-1(b)(2)"
       "reconcile the evidenced attribution of the basis limit to the surviving discharge balances")
-  let (parcels,active,allocation,overlap) := groupCourtCollateral r cut active allocation
-  let relevant := fun (b : CourtBasisLot) => b.securedClaim.any (fun id => active.any (·.claimId == id))
+  let establishedOrder := r.securedBasisOrder.filter (fun _ =>
+    allocation.isSome || cut == balance || active.length ≤ 1)
+  if r.securedBasisOrder.any (fun order =>
+      order.determinationReference.trimAscii.isEmpty || !order.claims.Nodup ||
+      order.claims.length != active.length || order.claims.any (fun id => !active.any (·.claimId == id))) then
+    throw (review .invalid "courtSecuredBasisOrder" "Reg. §1.1017-1(a),(b)(2)"
+      "reconcile the documented secured-basis order to every debt with a positive remaining discharge balance")
+  let (parcels,active,allocation,overlap) := match establishedOrder with
+    | none => groupCourtCollateral r cut active allocation
+    | some order => (r.property,order.claims.filterMap (fun id => active.find? (·.claimId == id)),allocation,false)
+  let holds (b : CourtBasisLot) (id : Nat) :=
+    b.securedClaim == some id || (establishedOrder.isSome && (r.additionalLiens.getD []).contains (b.lot,id))
+  let relevant := fun (b : CourtBasisLot) => active.any (fun d => holds b d.claimId)
   let (property,why) ← if cut == 0 || cut == total then
       pure (some (parcels.map fun b => (⟨b.lot,if cut == 0 then 0 else b.basis,if cut == 0 then b.basis else 0⟩ : CourtLotCut)),none)
     else if businessBasis ≤ cut then do
@@ -411,7 +430,7 @@ private def CourtBasisRegister.post (r : CourtBasisRegister) (balance elected : 
       pure (some rows,none)
     else if overlap || active.length > 1 && cut < balance && allocation.isNone && parcels.any relevant then
       pure (none,some (review .gap "courtSecuredBasis" "Reg. §1.1017-1(a),(b)(2)"
-        (if overlap then "determine competing allocations to parcels securing different combinations of debts"
+        (if overlap then "establish the claim budgets and the legally applicable order for competing cuts on shared collateral"
          else "determine how a binding aggregate basis limit applies across separately secured debts")))
     else do
       let mut cuts := parcels.map fun b => (⟨b.lot,0,b.basis⟩ : CourtLotCut)
@@ -420,7 +439,7 @@ private def CourtBasisRegister.post (r : CourtBasisRegister) (balance elected : 
         let mut budget := allocation.elim (min cut d.remainingForOrdinaryBasis)
           (fun ns => ((ns.find? (·.1 == d.claimId)).map Prod.snd).getD 0)
         for category in [CourtBasisClass.securedReal,.securedPersonal] do
-          let ids := (parcels.filter (fun b => b.category == category && b.securedClaim == some d.claimId)).map (·.lot)
+          let ids := (parcels.filter (fun b => b.category == category && holds b d.claimId)).map (·.lot)
           let (next,n) ← cutBasisTier cuts ids budget
           cuts := next
           budget := budget-n

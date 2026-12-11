@@ -1133,6 +1133,21 @@ def check_father_and_son(executable: Path) -> None:
         else:
             assert high_concentration["awardReview"]["code"]=="awardPriceCompanionScope", high_concentration
             assert high_concentration["originalFormation"]==no_election["originalFormation"], high_concentration
+            # The retained portfolio crosses 80% even if the payment counts
+            # entirely as a noninvestment asset at closing.
+            price = documented_award["priceExchange"]
+            price["portfolioBeforePayment"]["otherAssetsValue"] = 5000
+            price["retainedInvestmentAssetsValue"] = 5001
+            price["diversifiesInterests"] = True
+            assert candidate_result()["code"] == "awardPriceShareEvidence"
+            price["retainedInvestmentAssetsValue"] = 5000
+            price_exception = candidate_result()
+            row = paid_rows(price_exception)[3]
+            assert row["priceSection351"] is False
+            assert row["priceProperties"][0]["employeeRecognizedGain"] == 700*price_exception["amountDenominator"]
+            price.pop("retainedInvestmentAssetsValue")
+            price.pop("diversifiesInterests")
+            price["portfolioBeforePayment"]["otherAssetsValue"] = 0
         # Concentration alone is insufficient when diversification is affirmatively excluded.
         documented_award["priceExchange"]["diversifiesInterests"] = False
         no_diversification = candidate_result()
@@ -1149,6 +1164,96 @@ def check_father_and_son(executable: Path) -> None:
         linked = candidate_result()
         assert (linked["kind"],linked["code"]) == ("gap","awardPriceLinkedClosing"), linked
 
+
+    # An employee's property participation can supply the decisive votes
+    # in a common closing. The already-owned share is separate from ten
+    # newly acquired shares (six for property and four for services).
+    linked_gains = []
+    for group in (79, 80):
+        candidate = deepcopy(original_issuance)
+        real_owner, employee = candidate["parties"]
+        real_owner["lots"][0].update(value=(group - 1)*100, basis=3000)
+        real_owner.update(stockValue=(group - 11)*100,
+                          issuedClasses=[dict(stockClass=0, shares=group-11, value=(group-11)*100)])
+        employee.update(lots=[], stockValue=1000,
+                        issuedClasses=[dict(stockClass=0, shares=10, value=1000)])
+        candidate["holdings"] = [
+            dict(owner=o, stockClass=0, shares=h, votesPerShare=1)
+            for o, h in ((0,group-11),(1,11),(9,100-group))]
+        award = dict(validElection=True, priceProperties=[price_asset(600,200)],
+                     payerCashFacts=cash_facts, priceExchange=dict(
+                         propertyShares=6, independentClosingAfterFounderIssuance=False,
+                         domesticOperatingIssuer=True,noBindingStockDisposition=True,
+                         postAwardTaxHoldings=candidate["holdings"],diversifiesInterests=False))
+        candidate["founderTransfers"] = [dict(
+            transfer, shares=10, purpose="compensation",
+            serviceFacts=dict(serviceRecipient="issuer",expense="ordinaryCurrent",restrictedIssuerAward=award))]
+        def price_result():
+            return cli_json([executable], input=json.dumps(candidate), text=True)
+        award["priceExchange"]["linkedRelativelySmallProperty"] = True
+        assert price_result()["code"] == "awardPriceShareEvidence"
+        award["priceExchange"].pop("linkedRelativelySmallProperty")
+        for is_nominal in (False, True):
+            price = award["priceExchange"]
+            if is_nominal:
+                price.update(propertyShares=1, linkedRelativelySmallProperty=True,
+                             linkedPrimaryPurposeQualifiesOthers=True)
+                award["priceProperties"] = [price_asset(100,50)]
+            result = price_result()
+            qualifies = group == 80 and not is_nominal
+            assert result["status"] == ("qualified" if qualifies else "taxable"), result
+            founder, = [r for r in result["postings"] if r["owner"] == 0]
+            award_row, = founder["founderServices"]
+            price_row, = award_row["restrictedAward"]["priceProperties"]
+            scale = result["amountDenominator"]
+            employer_expense = 900 if is_nominal else 400
+            assert award_row["issuerDeduction"] == employer_expense*scale, result
+            assert price_row["employeeRecognizedGain"] == (50 if is_nominal else 0 if qualifies else 400)*scale
+            assert price_row["issuerReceiptBasis"] == (100 if is_nominal else 200 if qualifies else 600)*scale
+            assert price_row["issuerDistributionGain"] == (400 if qualifies else 0)*scale
+            issuer_lot, = founder["lots" if qualifies else "assetResults"]
+            assert issuer_lot["recognized"] == (0 if qualifies else ((group-1)*100-3000)*scale), result
+            audit = cli_json([executable,"--v1"], input=json.dumps(candidate), text=True)
+            reverse = dict(candidate,parties=list(reversed(candidate["parties"])),
+                           holdings=list(reversed(candidate["holdings"])))
+            reversed_audit = cli_json([executable,"--v1"], input=json.dumps(reverse), text=True)
+            assert reversed_audit["status"] == audit["status"] == result["status"]
+            for view in (audit,reversed_audit):
+                primary, = [r for r in view["postings"] if r["owner"] == 0]
+                trace = primary["section351Trace"]
+                assert trace["control"]["holdings"] == candidate["holdings"], trace
+                assert set(trace["control"]["countedOwners"]) == ({0} if is_nominal else {0,1}), trace
+                assert trace["control"]["passes"] == qualifies, trace
+                assert trace["propertyLots"] == [0], trace
+                assert [block["shares"] for block in trace["issuedPropertyClasses"]] == [group-1], trace
+                priced, = primary["founderServices"][0]["restrictedAward"]["priceProperties"]
+                assert priced["asset"] == 17 and priced["employeeRecognizedGain"] == price_row["employeeRecognizedGain"]
+            if not is_nominal:
+                linked_gains.append(price_row["employeeRecognizedGain"]//scale)
+        if group == 80:
+            # The same-closing price appears on the same corporate statement.
+            price = award["priceExchange"]
+            price.update(propertyShares=6)
+            price.pop("linkedRelativelySmallProperty")
+            price.pop("linkedPrimaryPurposeQualifiesOthers")
+            award["priceProperties"] = [price_asset(600,200)]
+            candidate["reporting"] = first
+            report = price_result()["reporting"]
+            assert report["corporationStatement"]["transferDates"] == [candidate["date"]], report
+            assert report.get("awardProperty") is None, report
+            amounts = report["corporationStatement"]["property"]["other"]
+            assert {k: v//report["amountDenominator"] for k,v in amounts.items()} == dict(
+                marketValue=8500,adjustedBasis=3200), report
+            assert len(report["transferorStatements"]) == 2, report
+            candidate.pop("reporting")
+            price.update(propertyShares=1, linkedRelativelySmallProperty=True,
+                         linkedPrimaryPurposeQualifiesOthers=True)
+            award["priceProperties"] = [price_asset(100,50)]
+        price.pop("linkedPrimaryPurposeQualifiesOthers")
+        assert price_result()["code"] == "awardPriceLinkedClosing"
+        price["linkedPrimaryPurposeQualifiesOthers"] = False
+        assert price_result()["status"] == ("qualified" if group == 80 else "taxable")
+    observed_input_pairs["linkedAwardPriceControl"] = linked_gains
 
     observed_input_pairs["awardPriceControl"] = employee_property_gains
 
@@ -1266,6 +1371,10 @@ def check_father_and_son(executable: Path) -> None:
                                 basisFromContributedBlock=4000),all_shares=True))
     assert (father["aggregateStockBasis"],son["aggregateStockBasis"],svc["compensationIncome"])==(0,9500,7000)
     assert r["payerCash"]["exchangeRealization"]==-3000 and svc["basisReview"] is None
+    _,_,implicit,implicit_award = paid_rows(paid_case(1000,facts=dict(ownership=termination),all_shares=True))
+    assert implicit["basisReview"] is None and implicit_award["payerCash"]["exchangeRealization"] == -3000
+    assert paid_case(1000,facts=dict(ownership=termination,basisFromContributedBlock=3999),
+                     all_shares=True)["code"] == "restrictedFounderTrace"
     # On full §302(a) exchange treatment, the founder gets a cost basis in
     # the property received. His realization uses the cash and property.
     _,_,svc,award=paid_rows(paid_case(250,facts=dict(ownership=termination,basisFromContributedBlock=4000),
@@ -1833,6 +1942,34 @@ def check_founder_blocks(executable: Path) -> None:
             domesticOperatingIssuer=True, noBindingStockDisposition=True))))
     chained = run([20,50,40], [gift,later])
     assert (chained["kind"], chained["code"]) == ("gap", "awardPriceLinkedClosing"), chained
+    # The complete priced exit uses the gift block's loss basis below
+    # its transfer-date FMV and realizes zero at that lower boundary.
+    for price, realized in ((4000, -2000), (6000, 0)):
+        case = transaction([20,20,70], [], 12000)
+        donor,employee,third = case["parties"]
+        donor["issuedClasses"] = [dict(stockClass=0,shares=20,value=2000)]
+        employee["issuedClasses"] = [dict(stockClass=0,shares=20,value=2000)]
+        third["issuedClasses"] = [dict(stockClass=0,shares=70,value=7000)]
+        case["parties"].append(dict(employee,id=3,lots=[],stockValue=0,issuedClasses=[]))
+        before = dict(owned=60,outstanding=110)
+        after = dict(owned=0,outstanding=110)
+        payer_facts = dict(ownership=dict(votesBefore=before,votesAfter=after,commonBefore=before,
+                                         commonAfter=after,ownsAnyStockAfter=False,disqualifyingSeries=False))
+        case["founderTransfers"] = [
+            dict(gift,recipient=3),
+            dict(pay,payer=3,shares=60,sourceTransfer=0,serviceFacts=dict(
+                serviceRecipient="issuer",expense="ordinaryCurrent",
+                restrictedIssuerAward=dict(validElection=True,
+                   amountPaidToPayingFounder=price,payerCashFacts=payer_facts)))]
+        result = cli_json([executable], input=json.dumps(case), text=True)
+        assert result["status"] == "qualified", result
+        payer, = [r for r in result["postings"] if r["owner"] == 3]
+        service, = payer["founderServices"]
+        scale = result["amountDenominator"]
+        assert (service["contributedGainBasis"],service["contributedLossBasis"]) == (9000*scale,6000*scale)
+        assert service["basisReview"] is None
+        assert service["restrictedAward"]["payerCash"]["exchangeRealization"] == realized*scale
+
     for basis in [4000, 4001, 12000]:
         result = run([20, 50, 40], [gift, pay], basis)
         assert result["status"] == "qualified", result
@@ -5989,6 +6126,25 @@ def check_reporting(executable: Path) -> None:
                                          recognized=amt(100,80), other=amt(0,0))
         assert r["transferorStatements"][-1]["attachToReturns"] == [12,14,15]
         assert r["permanentRecords"] and corp["transferDates"] == [20250630]
+        if held in (4, 5):
+            full_records = f["transferors"]
+            f["transferors"] = full_records[1:]
+            incomplete = run()["reporting"]
+            f["transferors"] = full_records
+            if significant:
+                assert incomplete["actualReview"]["code"] == "reportIdentity", incomplete
+                assert incomplete["corporationStatement"] is None, incomplete
+                assert incomplete["transferorStatements"] == r["transferorStatements"][-1:], incomplete
+                invalid = dict(full_records[0],taxpayer=taxpayer("Small holder", None))
+                f["transferors"] = [invalid,*full_records[1:]]
+                assert run()["reporting"] == incomplete
+                f["transferors"] = full_records
+            else:
+                assert incomplete == r, incomplete
+    issuer = f["acquirer"]
+    f["acquirer"] = taxpayer("Acquirer", None)
+    assert run()["reporting"]["code"] == "reportIdentity"
+    f["acquirer"] = issuer
     f["completeAttachmentsOn"] = [12]
     r = run()["reporting"]
     assert r["corporationStatement"]["attachToReturns"] == [10,13] and r["corporationExceptionReturns"] == [12]
@@ -5996,6 +6152,40 @@ def check_reporting(executable: Path) -> None:
     r = run()
     assert r["status"] == "qualified" and r["reporting"]["code"] == "reportAttachment"
     f["completeAttachmentsOn"] = []
+    # Finite value information for an unpriced nonvoting class cannot
+    # change the significance of either owner if vote or the fraction bound
+    # already resolves the answer.
+    x["holdings"] = [holding(0,0,4),holding(1,0,96),holding(1,1,100,0)]
+    f["classes"] = [share_class(0,100,"registeredExchange")]
+    full_records = f["transferors"]
+    f["transferors"] = full_records[1:]
+    bounded = run()["reporting"]
+    assert bounded["actualReview"] is None and bounded["corporationStatement"] is not None, bounded
+    assert [row["subject"]["name"] for row in bounded["transferorStatements"]] == ["Large holder"], bounded
+    for price in (0,1,100000):
+        f["classes"].append(share_class(1,price,"neither"))
+        assert run()["reporting"] == bounded
+        f["classes"].pop()
+    f["transferors"] = full_records
+
+    x["holdings"] = [holding(0,0,1),holding(1,0,99),holding(0,1,10,0),holding(1,1,90,0)]
+    pending_price = run()["reporting"]
+    assert pending_price["actualReview"]["code"] == "reportClassEvidence", pending_price
+    assert pending_price["corporationStatement"] is None, pending_price
+    assert [row["subject"]["name"] for row in pending_price["transferorStatements"]] == ["Large holder"], pending_price
+    f["transferors"][0]["mixedListingRule"] = "privateThreshold"
+    pending_venue = run()["reporting"]
+    assert pending_venue["actualReview"]["code"] == "reportClassEvidence", pending_venue
+    assert pending_venue["transferorStatements"] == pending_price["transferorStatements"], pending_venue
+    f["transferors"][0].pop("mixedListingRule")
+    for price, statements in ((1,1),(1000,2)):
+        f["classes"].append(share_class(1,price,"registeredExchange"))
+        assert len(run()["reporting"]["transferorStatements"]) == statements
+        f["classes"].pop()
+    for conflict in (share_class(0,5,"neither"),share_class(9,5,"neither")):
+        f["classes"].append(conflict)
+        assert run()["reporting"]["code"] == "reportClasses"
+        f["classes"].pop()
     # One percent by value is sufficient for a private nonvoting holding even when
     # vote is below 1%. Both owners together control every class.
     x["holdings"] = [holding(1,0,100), holding(0,1,1,0), holding(1,1,99,0)]
@@ -6006,12 +6196,18 @@ def check_reporting(executable: Path) -> None:
     x["holdings"] = [holding(1,0,99),holding(0,0,1),holding(0,1,1,0),holding(1,1,99,0)]
     f["classes"][1]["venue"] = "neither"
     r = run()
-    assert r["status"] == "qualified" and r["reporting"]["code"] == "mixedListingThreshold"
+    assert r["status"] == "qualified", r
+    partial = r["reporting"]
+    assert partial["actualReview"]["code"] == "mixedListingThreshold", partial
+    assert partial["corporationStatement"] is None, partial
+    assert [row["subject"]["name"] for row in partial["transferorStatements"]] == ["Large holder"], partial
     for rule, count in [("publicThreshold",1),("privateThreshold",2)]:
         f["transferors"][0]["mixedListingRule"] = rule
         assert len(run()["reporting"]["transferorStatements"]) == count
     f["classes"][1]["venue"] = "registeredExchange"
-    assert run()["reporting"]["code"] == "reportMixedRule"
+    partial = run()["reporting"]
+    assert (partial["actualReview"]["kind"],partial["actualReview"]["code"]) == ("invalid","reportMixedRule"), partial
+    assert [row["subject"]["name"] for row in partial["transferorStatements"]] == ["Large holder"], partial
     f["classes"][1]["venue"] = "neither"
     f["grandfatheredAgreement"] = True
     history = run()["reporting"]
@@ -6083,6 +6279,22 @@ def check_zero_owner_control(executable: Path) -> None:
                 assert invalid == {k:v for k,v in result.items() if k != "reporting"}, invalid
         else:
             assert filed["code"] == "zeroExchangeEvidence", filed
+    for venue, basis in product(("registeredExchange", "neither"), (0, 1)):
+        parcels = [dict(p,lots=[dict(p["lots"][0],basis=basis)]) for p in (first,second)]
+        cap = [dict(owner=i,stockClass=0,shares=n,votesPerShare=1)
+               for i,n in enumerate((80,1,2,17))]
+        filing = dict(records,transferors=records["transferors"][:1],
+            classes=[dict(stockClass=0,valuePerShare=1,venue=venue)])
+        out = cli_json([executable],input=json.dumps(dict(exchange,
+            parties=[owner,*parcels],holdings=cap,reporting=filing)),text=True)
+        assert out["status"] == "pendingZeroOwners", out
+        report = out["reporting"]
+        if venue == "registeredExchange" and not basis:
+            assert report["actualReview"] is None, report
+            assert report["corporationStatement"]["property"]["other"] == dict(marketValue=100,adjustedBasis=40), report
+        else:
+            assert report["corporationStatement"] is None, report
+            assert report["actualReview"]["code"] == "zeroExchangeEvidence", report
     # Only newly issued shares distributed by the corporate transferor are
     # restored to its cap table under §351(c)(1).
     for issued, delivered, expected in [(1, 1, "taxable"), (2, 2, "qualified"), (1, 2, None)]:
@@ -7706,6 +7918,48 @@ def check_court_plan(executable: Path) -> None:
     result,unit = late(tax,ledger,dict(mixed,ordinaryBasisByClaim=[[9,30]]))
     assert [Fraction(r["remaining"],unit) for r in result["property"]]==[
         0,Fraction(28*70,88),Fraction(10*70,88),Fraction(50*70,88),5]
+    # The cap attribution and the governing order are independent
+    # facts. Order matters when both claims can reach one real parcel.
+    documented = dict(mixed, ordinaryBasisByClaim=[[1,8],[9,22]])
+    for claims, expected in (
+            ([1,9], {70:0,71:Fraction(1960,103),72:Fraction(875,103),73:Fraction(4375,103),74:5}),
+            ([9,1], {70:0,71:Fraction(35,2),72:Fraction(35,4),73:Fraction(175,4),74:5})):
+        ordering = dict(claims=claims, determinationReference="Court plan's independently reviewed shared-collateral basis schedule")
+        ordered = dict(documented, securedBasisOrder=ordering)
+        for physical in (mixed["property"], mixed["property"][::-1]):
+            assessed, den = late(tax, ledger, dict(ordered,property=physical))
+            assert assessed["propertyReview"] is None and assessed["basisReduction"] == 30*den, assessed
+            assert remaining(assessed,den) == expected, assessed
+            budgets = [(claim, dict(documented["ordinaryBasisByClaim"])[claim]) for claim in claims]
+            assert remaining(assessed,den) == oracle_opening(physical,budgets,[(70,9)])
+        without_cap = dict(ordered,ordinaryBasisByClaim=None)
+        pending, den = late(tax,ledger,without_cap)
+        assert pending["property"] is None and pending["basisReduction"] == 30*den
+        assert pending["propertyReview"]["code"] == "courtSecuredBasis", pending
+    supported_order = dict(documented, securedBasisOrder=dict(claims=[1,9],
+        determinationReference="Reviewed tax order after applying the anti-abuse lien rule"))
+    alternatives = {}
+    for purpose in (True,False,None):
+        history = [lien(event(True,purpose),lot=70,claim=9)]
+        assessed, den = late(tax,ledger,dict(supported_order,securityHistory=history))
+        assert assessed["basisReduction"] == 30*den, assessed
+        outcomes = {tuple(map(tuple,row["securedLiens"])): remaining(row,den)
+                    for row in assessed["securityOutcomes"]}
+        if purpose is None:
+            assert outcomes == alternatives, assessed
+        else:
+            (values,) = outcomes.values()
+            assert values[70] == (Fraction(168,23) if purpose else 0), assessed
+            alternatives.update(outcomes)
+    for wrong_order in ([1], [1,1], [1,8]):
+        unsupported_order = dict(documented, securedBasisOrder=dict(
+            claims=wrong_order, determinationReference="Order review"))
+        assert run(dict(tax,courtTaxYears=[dict(ledger,ordinaryBasisRegister=unsupported_order)]))[
+            "code"] == "courtSecuredBasisOrder"
+    blank_order = dict(documented, securedBasisOrder=dict(claims=[1,9],determinationReference=" "))
+    assert run(dict(tax,courtTaxYears=[dict(ledger,ordinaryBasisRegister=blank_order)]))[
+        "code"] == "courtSecuredBasisOrder"
+
     for wrong in ([[70,1]],[[70,9],[70,9]],[[999,9]],[[73,9]],[[70,999]]):
         bad = dict(shared,additionalLiens=wrong)
         assert run(dict(tax,courtTaxYears=[dict(ledger,ordinaryBasisRegister=bad)]))["code"]=="courtBasisRegister"

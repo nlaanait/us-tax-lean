@@ -2111,6 +2111,27 @@ def commonBuildingRemaining : Option Nat := do
   return (← rows.find? (·.lot == 60)).remaining
 #guard commonBuildingRemaining == some 10
 
+private def orderedSharedCollateral (claims : List Nat) : Option (Nat × List Nat) := do
+  let units := 2060
+  let opening ← courtInteriorCap.ordinaryBasisRegister
+  let register := {opening with
+    property := [⟨70,.securedReal,12,some 1⟩,⟨71,.securedReal,28,some 1⟩,
+      ⟨72,.securedPersonal,10,some 1⟩,⟨73,.otherBusinessOrInvestment,50,none⟩,
+      ⟨74,.inventoryOrReceivables,5,none⟩]
+    ordinaryBasisByClaim := some [(1,8),(9,22)]
+    additionalLiens := some [(70,9)]
+    securedBasisOrder := some ⟨claims,"Independent shared-collateral legal determination"⟩}
+  let ledger := {courtInteriorCap with ordinaryBasisRegister := some register}
+  let posting ← ((ledger.scale units).post 2025 [(1,12*units),(9,48*units)]).toOption
+  let result ← posting.laterAttributes
+  let basis ← result.property
+  return (result.basisReduction,basis.map (·.remaining))
+
+theorem orderedSharedCollateral_results :
+    orderedSharedCollateral [1,9] = some (61800,[0,39200,17500,87500,10300]) ∧
+    orderedSharedCollateral [9,1] = some (61800,[0,36050,18025,90125,10300]) := by
+  constructor <;> cbv
+
 #guard courtOrdinaryBasisLimit 100 10 70 == 20
 
 def conditionalEquipment : Exchange :=

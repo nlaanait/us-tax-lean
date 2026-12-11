@@ -67,6 +67,86 @@ private def validTaxpayer (t : ReportTaxpayer) :=
   !t.name.trimAscii.isEmpty && !t.taxId.any (fun id => id.trimAscii.isEmpty) &&
   !t.returns.isEmpty && (t.cfcShareholderReturns.getD []).Nodup
 
+private def validateReportedOwners (x : Exchange) (f : ReportingFacts) : Except FormationReview Unit := do
+  if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
+    throw reportIdentityIssue
+
+private def validateReportClasses (x : Exchange) (f : ReportingFacts) : Except FormationReview Unit := do
+  let classes := f.classes.map (·.stockClass)
+  if !classes.Nodup || !f.classes.any (·.valuePerShare > 0) ||
+      !classes.all (fun c => x.holdings.any (·.stockClass == c)) then
+    throw (review .invalid "reportClasses" "Reg. §1.351-3(d)" "identify every reported outstanding class once and supply a positive value for at least one class")
+
+private def reportClassEvidence := review .missing "reportClassEvidence" "Reg. §1.351-3(d)"
+  "supply the unresolved listing venue or value per share when the ownership threshold can change"
+
+/-- Per-class bounds survive every nonnegative choice of share prices. -/
+private theorem unpricedClassBounds (leftWeight rightWeight : Nat)
+    (classes : List (Nat × Nat × Nat))
+    (bound : ∀ row ∈ classes, leftWeight*row.1 ≤ rightWeight*row.2.1) :
+    leftWeight*((classes.map (fun row => row.1*row.2.2)).sum) ≤
+      rightWeight*((classes.map (fun row => row.2.1*row.2.2)).sum) := by
+  induction classes with
+  | nil => simp
+  | cons row rest ih =>
+    simp only [List.map_cons, List.sum_cons, Nat.mul_add]
+    apply Nat.add_le_add
+    · simpa [Nat.mul_assoc] using Nat.mul_le_mul_right row.2.2 (bound row (List.mem_cons_self ..))
+    · exact ih (fun entry mem => bound entry (List.mem_cons_of_mem _ mem))
+
+/-- Unknown values are nonnegative weights of the observed share fractions
+in the unpriced classes. A vote finding or an invariant bound across every
+such weight can establish the result without a price for each class. -/
+private def incompleteClassSignificance (x : Exchange) (f : ReportingFacts) (owner : Nat)
+    (rule : Option MixedListingRule) : Option Bool := Id.run do
+  let held := x.holdings.filter (·.owner == owner)
+  if held.isEmpty then return some false
+  let classFacts := fun id => f.classes.find? (·.stockClass == id)
+  let unknown := ((x.holdings.filter fun h => (classFacts h.stockClass).isNone).map (·.stockClass)).eraseDups
+  let votes := fun (hs : List Holding) => (hs.map fun h => h.shares*h.votesPerShare).sum
+  let priced := fun (hs : List Holding) => (hs.map fun h =>
+    h.shares * ((classFacts h.stockClass).elim 0 ReportClass.valuePerShare)).sum
+  let unpricedShares := fun (hs : List Holding) c => ((hs.filter (·.stockClass == c)).map (·.shares)).sum
+  let test := fun pct =>
+    if reportThreshold pct (votes held) (votes x.holdings) 0 0 then some true
+    else if priced x.holdings == 0 then none
+    else if pct*priced x.holdings ≤ 100*priced held && unknown.all (fun c =>
+        pct*unpricedShares x.holdings c ≤ 100*unpricedShares held c) then some true
+    else if 100*priced held < pct*priced x.holdings && unknown.all (fun c =>
+        100*unpricedShares held c ≤ pct*unpricedShares x.holdings c) then some false
+    else none
+  if let some finding := rule then return test (if finding == .publicThreshold then 5 else 1)
+  if held.all (fun h => (classFacts h.stockClass).any (·.venue != .neither)) then return test 5
+  if held.all (fun h => (classFacts h.stockClass).any (·.venue == .neither)) then return test 1
+  let privateResult := test 1
+  return if privateResult == test 5 then privateResult else none
+
+/-- Under §1.351-3(b), all transferred property enters the corporate totals.
+Only significant transferors need taxpayer and return details. -/
+private def reportingTaxpayer (x : Exchange) (f : ReportingFacts) (owner : Nat) :
+    Except FormationReview (Option ReportTaxpayer) := do
+  let record := f.transferors.find? (·.owner == owner)
+  let mixed := record.bind (·.mixedListingRule)
+  if mixed.isSome then
+    let held := x.holdings.filter (·.owner == owner)
+    let venues := held.filterMap fun h => (f.classes.find? (·.stockClass == h.stockClass)).map (·.venue)
+    if !venues.contains .neither || !venues.any (· != .neither) then
+      if venues.length != held.length then throw reportClassEvidence
+      throw (review .invalid "reportMixedRule" "Reg. §1.351-3(d)" "a mixed listing finding needs both listed and unlisted holdings for the identified owner")
+  let classesComplete := x.holdings.all (fun h => f.classes.any (·.stockClass == h.stockClass))
+  let significant ← if classesComplete then
+    match significantOwner owner x.holdings f.classes mixed with
+    | some result => pure result
+    | none => throw (review .missing "mixedListingThreshold" "Reg. §1.351-3(d)" "resolve the applicable listing threshold for this holder of both traded and unlisted stock")
+  else
+    match incompleteClassSignificance x f owner mixed with
+    | some result => pure result
+    | none => throw reportClassEvidence
+  if !significant then return none
+  let some t := record | throw reportIdentityIssue
+  if !validTaxpayer t.taxpayer then throw reportIdentityIssue
+  return some t.taxpayer
+
 private def makeStatement (transferor : Bool) (p : ReportTaxpayer) (returns : List Nat)
     (others : List ReportTaxpayer) (date : Nat) (totals : ReportTotals) (historical : Option ReportAmount) (rulings : List ReportRuling) :
     Statement351 :=
@@ -79,32 +159,20 @@ private def statementSet (x : Exchange) (f : ReportingFacts) (transfers : List O
     Except FormationReview StatementSet351 := do
   if f.grandfatheredAgreement && x.agreementDate.any (· ≥ 20160328) then
     throw (review .invalid "historicAgreementDate" "Reg. §1.351-3(f)" "the continuously binding agreement must predate March 28, 2016")
-  let ids := f.transferors.map (·.owner)
-  if !ids.Nodup || !validTaxpayer f.acquirer || !f.transferors.all (fun t =>
-      validTaxpayer t.taxpayer && x.parties.any (·.id == t.owner)) ||
-      !transfers.all (fun q => ids.contains q.owner) ||
+  validateReportedOwners x f
+  if !validTaxpayer f.acquirer || !transfers.all (fun q => x.parties.any (·.id == q.owner)) ||
       !(f.rulings.map (·.controlNumber)).Nodup || f.rulings.any (fun r =>
-        !calendarDate r.date || r.controlNumber.trimAscii.isEmpty) then throw reportIdentityIssue
-  let classes := f.classes.map (·.stockClass)
-  if !classes.Nodup || !f.classes.any (·.valuePerShare > 0) || !classes.all (fun c => x.holdings.any (·.stockClass == c)) ||
-      !x.holdings.all (fun h => classes.contains h.stockClass) then
-    throw (review .invalid "reportClasses" "Reg. §1.351-3(d)" "provide one listing venue and immediate post-exchange value per outstanding stock class")
+      !calendarDate r.date || r.controlNumber.trimAscii.isEmpty) then throw reportIdentityIssue
+  validateReportClasses x f
   let mut totals : ReportTotals := {}
   let mut aggregate : ReportAmount := {}
   let mut statements := []
   for q in transfers do
-    let some t := f.transferors.find? (·.owner == q.owner) | throw reportIdentityIssue
-    if t.mixedListingRule.isSome then
-      let held := x.holdings.filter (·.owner == q.owner)
-      let venues := held.filterMap fun h => (f.classes.find? (·.stockClass == h.stockClass)).map (·.venue)
-      if !venues.contains .neither || !venues.any (· != .neither) then
-        throw (review .invalid "reportMixedRule" "Reg. §1.351-3(d)" "a mixed listing finding needs both listed and unlisted holdings for the identified owner")
-    let some significant := significantOwner q.owner x.holdings f.classes t.mixedListingRule
-      | throw (review .missing "mixedListingThreshold" "Reg. §1.351-3(d)" "resolve the applicable listing threshold for this holder of both traded and unlisted stock")
+    let taxpayer ← reportingTaxpayer x f q.owner
     totals := totals.add q.categories
     aggregate := aggregate.add q.aggregate
-    if significant then
-      statements := statements ++ [makeStatement true t.taxpayer t.taxpayer.returns [f.acquirer] x.date q.categories
+    if let some t := taxpayer then
+      statements := statements ++ [makeStatement true t t.returns [f.acquirer] x.date q.categories
         (if f.grandfatheredAgreement then some q.aggregate else none) f.rulings]
   let companyReturns := f.acquirer.returns
   if !f.completeAttachmentsOn.Nodup || !f.completeAttachmentsOn.all (fun id =>
@@ -184,13 +252,25 @@ private def taxablePreferredOnly (x : Exchange) (t : TaxableSettlement) : Bool :
   x.parties.any (fun p => p.id == t.owner && p.stockValue == 0 &&
     (p.nonqualifiedPreferred > 0 || !p.preferredIssues.isEmpty))
 
+private def actualIssueSnapshot (x : Exchange) : Except FormationReview Exchange :=
+  if x.founderTransfers.isEmpty then pure x else do
+    return {x with holdings := ← founderIssueHoldings x, founderTransfers := []}
+
+private def awardPriceReportProperty (owner : Nat) (award : RestrictedFounderAward)
+    (units : Nat) : OwnerReportProperty :=
+  let netLoss := awardPriceNetLoss award.priceProperties
+  let (categories, aggregate) := award.priceProperties.foldl (fun (totals, aggregate) parcel =>
+    let amount : ReportAmount := ⟨parcel.marketValue*units,parcel.employeeBasis*units⟩
+    (totals.add (reportLot amount false (netLoss > 0 && parcel.marketValue < parcel.employeeBasis) false),
+      aggregate.add amount)) (({} : ReportTotals), ({} : ReportAmount))
+  ⟨owner,categories,aggregate⟩
+
 private def actualStatements (x : Exchange) (result : FormationResult) (f : ReportingFacts)
     (cuts : List ExcludedProperty := []) (denominator : Nat := 1)
     (additional : List OwnerReportProperty := []) :
     Except FormationReview StatementSet351 := do
   let result := founderIssuanceResult result
-  let x ← if x.founderTransfers.isEmpty then pure x else
-    pure {x with holdings := ← founderIssueHoldings x, founderTransfers := []}
+  let x ← actualIssueSnapshot x
   let qs ← match result with
     | .qualified qs => pure qs
     | .fixedSeniorAddition q _ | .soleOwnerAddition q _ => pure [q]
@@ -233,7 +313,11 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
         let recognized := (q.issuerDebt.bind (·.security)).any (fun s => s.recognizedOnProperty.any (· > 0))
         own := own.add (reportLot property false false recognized)
     return ⟨q.owner,own,ownAggregate⟩
-  let statements ← statementSet x f (rows ++ additional)
+  let all := rows ++ additional
+  let merged := (all.map (·.owner)).eraseDups.map fun owner =>
+    (all.filter (·.owner == owner)).foldl (fun (acc : OwnerReportProperty) q =>
+      ⟨owner,acc.categories.add q.categories,acc.aggregate.add q.aggregate⟩) ⟨owner,{},{}⟩
+  let statements ← statementSet x f merged
   return {statements with amountDenominator := denominator}
 
 /-- Remove precisely one whole, independently purchased lot. The companion's
@@ -537,38 +621,59 @@ private def seriesFiling (x physical : Exchange) (rows : List (Nat × StockSelle
     | .ok statements => {base with deemedContribution := statements}
     | .error why => {base with deemedReview := some why}
 
-private def partialIssuanceStatements (x : Exchange) (qualified : List Settlement) (f : ReportingFacts)
+private def partialIssuanceStatements (physical : Exchange) (qualified : List Settlement) (f : ReportingFacts)
     (owners : List Nat) (issue : FormationReview) (denominator : Nat) : Except FormationReview Filing351 := do
-  let excluded := owners ++ (qualified.filter (reportCategoryOpen f)).map (·.owner)
-  let known := qualified.filter (fun q => !excluded.contains q.owner && hasReportableProperty q)
+  let x ← actualIssueSnapshot physical
+  validateReportedOwners x f
+  validateReportClasses x f
+  let known := qualified.filter (fun q => !owners.contains q.owner && !reportCategoryOpen f q &&
+    hasReportableProperty q && (reportingTaxpayer x f q.owner).isOk)
   if known.isEmpty then throw issue
-  let records := {f with
-    transferors := f.transferors.filter (fun o => !excluded.contains o.owner)
-    completeAttachmentsOn := []}
+  let records := {f with completeAttachmentsOn := []}
   let statements ← actualStatements x (.qualified known) records [] denominator
   return {toStatementSet351 := withoutCorporateStatement statements, actualReview := some issue}
 
-private def directIssuanceStatements (x : Exchange) (result : FormationResult) (f : ReportingFacts)
+private def directIssuanceStatements (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat) : Except FormationReview Filing351 := do
   let result := founderIssuanceResult result
   let (qualified, extra) : List Settlement × List Nat := match result with
     | .qualified qs => (qs, [])
-    | .mixed qs ts => (qs, (ts.filter (taxablePreferredOnly x)).map (·.owner))
+    | .mixed qs ts => (qs, (ts.filter (taxablePreferredOnly physical)).map (·.owner))
     | _ => ([], [])
-  let missing := (qualified.filter (fun q => hasReportableProperty q &&
-    !f.transferors.any (fun owner => owner.owner == q.owner && validTaxpayer owner.taxpayer))).map (·.owner)
-  let openCategory := qualified.any (reportCategoryOpen f)
-  let known := qualified.any (fun q => !missing.contains q.owner &&
-    !reportCategoryOpen f q && hasReportableProperty q)
-  if known && (!missing.isEmpty || !extra.isEmpty || openCategory) then
-    if !(f.transferors.map (·.owner)).Nodup then throw reportIdentityIssue
-    let issue := if missing.isEmpty then compoundReport else reportIdentityIssue
-    return ← partialIssuanceStatements x qualified f (missing ++ extra) issue denominator
+  if qualified.isEmpty then return {toStatementSet351 := ← actualStatements physical result f [] denominator}
+  let x ← actualIssueSnapshot physical
+  validateReportedOwners x f
+  validateReportClasses x f
+  let unknown := (qualified.filter hasReportableProperty).filterMap fun q =>
+    match reportingTaxpayer x f q.owner with
+    | .ok _ => none
+    | .error issue => some (q.owner, issue)
+  if !unknown.isEmpty || !extra.isEmpty || qualified.any (reportCategoryOpen f) then
+    if qualified.any (fun q => hasReportableProperty q && !reportCategoryOpen f q &&
+        !unknown.any (fun owner => owner.1 == q.owner)) then
+      let issue := unknown.head?.map Prod.snd |>.getD compoundReport
+      return ← partialIssuanceStatements x qualified f extra issue denominator
   return {toStatementSet351 := ← actualStatements x result f [] denominator}
 
 private def filingForIssuance (physical : Exchange) (result : FormationResult) (f : ReportingFacts)
     (denominator : Nat := 1) :
     Except FormationReview Filing351 := do
+  if let [t] := physical.founderTransfers then
+    if let some a := t.serviceFacts.bind (·.restrictedIssuerAward) then
+      if let some e := a.priceExchange then
+        if !e.independentClosingAfterFounderIssuance then
+          let assessed := founderIssuanceResult result
+          let rows := match assessed with
+            | .qualified qs => qs.flatMap Settlement.founderServices
+            | .mixed qs ts => qs.flatMap Settlement.founderServices ++ ts.flatMap TaxableSettlement.founderServices
+            | .taxable _ ts => ts.flatMap TaxableSettlement.founderServices
+            | _ => []
+          if let some posted := rows.findSome? (fun r =>
+              if r.transferIndex == 0 then r.restrictedAward.bind (·.priceSection351) else none) then
+            let some holdings := e.postAwardTaxHoldings | throw compoundReport
+            let extra := if posted then [awardPriceReportProperty t.recipient a denominator] else []
+            let atIssue := {physical with holdings, founderTransfers := []}
+            return {toStatementSet351 := ← actualStatements atIssue assessed f [] denominator extra}
   let x ← preparePreferred physical
   let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
   let result ← match result with
@@ -660,16 +765,12 @@ private def qualifiedPriceStatement (x : Exchange) (index owner : Nat)
   let records ← separateAwardRecords f (if x.awardPropertySubscription.isSome then
     f.awardPriceProperty else f.awardProperty)
   if award.priceProperties.isEmpty then throw orphanAwardFiling
-  let netLoss := awardPriceNetLoss award.priceProperties
-  let (totals, amount) := award.priceProperties.foldl (fun (totals, aggregate) parcel =>
-    let amount : ReportAmount := ⟨parcel.marketValue,parcel.employeeBasis⟩
-    (totals.add (reportLot amount false (netLoss > 0 && parcel.marketValue < parcel.employeeBasis) false),
-      aggregate.add amount)) (({} : ReportTotals), ({} : ReportAmount))
+  let row := awardPriceReportProperty owner award 1
   let exchange : Exchange := {
     date := x.date
     holdings := holdings
-    parties := [{id := owner, lots := [], stockValue := amount.marketValue}]}
-  statementSet exchange {toIssueStatementFacts := records} [⟨owner,totals,amount⟩]
+    parties := [{id := owner, lots := [], stockValue := row.aggregate.marketValue}]}
+  statementSet exchange {toIssueStatementFacts := records} [row]
 
 /-- The filing determination for one separate award-related exchange. -/
 private structure AwardFiling where
@@ -713,8 +814,11 @@ private def combineAwardFiling (a b : AwardFiling) : AwardFiling :=
 private def servicePriceFiling (x : Exchange) (f : ReportingFacts)
     (qs : List Settlement) (ts : List TaxableSettlement) : AwardFiling :=
   let rows := qs.flatMap Settlement.founderServices ++ ts.flatMap TaxableSettlement.founderServices
-  let services := rows.filter fun row => row.restrictedAward.any (fun a =>
-    a.priceSection351.isSome || a.priceHoldingPeriodReview.isSome)
+  let services := rows.filter fun row =>
+    !(x.founderTransfers[row.transferIndex]?.bind (fun t =>
+      t.serviceFacts.bind (·.restrictedIssuerAward) |>.bind (·.priceExchange))).any
+      (!·.independentClosingAfterFounderIssuance) &&
+    row.restrictedAward.any (fun a => a.priceSection351.isSome || a.priceHoldingPeriodReview.isSome)
   services.foldl (fun filing row =>
     combineAwardFiling filing (AwardFiling.ofResult (employeePriceStatement x row f))) {}
 
@@ -923,9 +1027,12 @@ private def incompleteActualFiling (why : FormationReview) (known : Except Forma
     toStatementSet351 := withoutCorporateStatement filed.toStatementSet351
     actualReview := some why}
 
-private def validateReportedOwners (x : Exchange) (f : ReportingFacts) : Except FormationReview Unit := do
-  if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
-    throw reportIdentityIssue
+/-- Uncertain zero-value owners can leave the whole corporate filing fixed
+when their parcels have no basis and no possible significant taxpayer entry. -/
+private def invariantZeroOwnerTotals (x : Exchange) (f : ReportingFacts) (owners : List Nat) : Bool :=
+  (validateReportClasses x f).isOk && owners.all fun owner =>
+    (x.parties.find? (·.id == owner)).any (fun p => p.lots.all (fun l => l.value == 0 && l.basis == 0)) &&
+    (match reportingTaxpayer x f owner with | .ok none => true | _ => false)
 
 private def excludingReportedOwners (x : Exchange) (f : ReportingFacts) (owners : List Nat) : Exchange × ReportingFacts :=
   ({x with parties := x.parties.filter (fun p => !owners.contains p.id)},
@@ -998,21 +1105,27 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     agreeFiling compoundReport (formationFilingCore x first f denominator) (formationFilingCore x second f denominator)
   | .pendingZeroOwners owners issue first alternative =>
     validateReportedOwners x f
-    let (remaining, facts) := excludingReportedOwners x {f with completeAttachmentsOn := []} owners
+    let invariant := invariantZeroOwnerTotals x f owners
+    let records := if invariant then f else {f with completeAttachmentsOn := []}
+    let (remaining, facts) := excludingReportedOwners x records owners
     let primary := formationFilingCore remaining first facts denominator
     let known := match alternative with
       | none => primary
       | some other => agreeFiling issue primary (formationFilingCore remaining other facts denominator)
-    incompleteActualFiling issue known
+    if invariant then known else incompleteActualFiling issue known
   | .pendingZeroControlViews owners _ _ _ issue views =>
     validateReportedOwners x f
-    let (remaining, facts) := excludingReportedOwners x {f with completeAttachmentsOn := []} owners
+    let invariant := invariantZeroOwnerTotals x f owners
+    let records := if invariant then f else {f with completeAttachmentsOn := []}
+    let (remaining, facts) := excludingReportedOwners x records owners
     let filings := views.attach.map fun ⟨(_, _, _, other), mem⟩ =>
       have := List.sizeOf_lt_of_mem mem
       formationFilingCore remaining other facts denominator
     match filings with
     | [] => throw issue
-    | first :: others => incompleteActualFiling issue (others.foldl (agreeFiling issue) first)
+    | first :: others =>
+      let known := others.foldl (agreeFiling issue) first
+      if invariant then known else incompleteActualFiling issue known
   | .pendingMarketDiscount bonds issue companion =>
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
       throw reportIdentityIssue

@@ -5,7 +5,7 @@ import LegalProofs.USTax.Corporate.FormationReporting
 namespace Legal.USTax.Corporate
 open Lean
 
-deriving instance FromJson, ToJson for CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
+deriving instance FromJson, ToJson for CourtAttributeKind, CourtAttribute, CourtBasisClass, CourtBasisLot, CourtSecurityChange, CourtLienHistory, CourtSecuredBasisOrder, CourtBasisRegister, CourtSuccessorParcel, CourtSuccessorRegister, CourtTaxYear
 deriving instance ToJson for CourtAttributeCut, CourtDebtBalance, CourtLotCut, CourtSuccessorBasis, CourtCreditCut, CourtAttributeRange, CourtParcelRange
 
 deriving instance FromJson, ToJson for SurrenderParcel, RetainedParcel, SurrenderFinding, SurrenderHolder, ShareSurrender

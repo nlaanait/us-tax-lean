@@ -239,8 +239,8 @@ structure AwardPricePortfolio where
   otherAssetsValue : Nat
   deriving Repr, BEq
 
-/-- Separately priced property shares in an independently contracted
-employee award. The issuer receives unencumbered parcels under the payment
+/-- Identified property shares within a mixed employee award. The issuer
+receives unencumbered parcels under the payment
 rule of Reg. §1.83-6(d)(1) before immediately distributing it to the founder.
 The share count identifies the property price within the mixed award. -/
 structure AwardPriceExchange where
@@ -252,24 +252,35 @@ structure AwardPriceExchange where
   /-- Tax ownership immediately after the identified award closing. -/
   postAwardTaxHoldings : Option (List Holding) := none
   portfolioBeforePayment : Option AwardPricePortfolio := none
+  /-- Documented qualifying investment assets among the portfolio's other
+  assets, measured immediately before payment and retained through closing. -/
+  retainedInvestmentAssetsValue : Option Nat := none
   /-- Joint §362(e)(2)(C) election for this separate award exchange. -/
   reduceStock : Option Bool := none
   /-- Established diversification under Reg. §1.351-1(c), including indirect
   diversification and any plan of subsequent diversification. -/
   diversifiesInterests : Option Bool := none
+  /-- The employee tendered relatively small property in comparison with
+  already-owned stock and shares received for services. -/
+  linkedRelativelySmallProperty : Option Bool := none
+  /-- The primary purpose of the employee's tender was to qualify other
+  transferors' exchanges. Relevant only to relatively small property. -/
+  linkedPrimaryPurposeQualifiesOthers : Option Bool := none
   deriving Repr, BEq
 
-/-- Portfolio classification is relevant to §351(e) only if the independent
-property transferor satisfies the necessary §351(a) control condition.
-The result is unknown, rather than false, if control holds and the supplied
-operating-asset lower bound cannot exclude the investment-company exception. -/
+/-- For the separate award, determine §351 from ownership and the investment
+company test. Conservative asset bounds resolve either end; the middle
+requires further evidence on the portfolio. -/
 def AwardPriceExchange.controlAndPortfolio (e : AwardPriceExchange)
     (employee parcelValue : Nat) (portfolio : AwardPricePortfolio) : Option Bool := do
   let tax ← e.postAwardTaxHoldings
   if !controls [employee] tax then return false
   if e.diversifiesInterests == some false then return true
-  if parcelValue + portfolio.otherAssetsValue > 4 * portfolio.operatingAssetsValue then none
-  else some true
+  if parcelValue + portfolio.otherAssetsValue ≤ 4 * portfolio.operatingAssetsValue then return true
+  if e.diversifiesInterests == some true && e.retainedInvestmentAssetsValue.any (fun assets =>
+      5 * assets > 4 * (portfolio.operatingAssetsValue + portfolio.otherAssetsValue + parcelValue)) then
+    return false
+  none
 
 theorem AwardPriceExchange.failed_control_independent_of_portfolio
     (e : AwardPriceExchange) (employee parcelValue : Nat) (portfolio : AwardPricePortfolio)
@@ -444,6 +455,7 @@ def FounderServiceFacts.scale (f : FounderServiceFacts) (k : Nat) : FounderServi
       amountPaidToPayingFounder := k*a.amountPaidToPayingFounder
       priceProperties := a.priceProperties.map fun p => {p with marketValue := k*p.marketValue, employeeBasis := k*p.employeeBasis}
       priceExchange := a.priceExchange.map fun e => {e with
+        retainedInvestmentAssetsValue := e.retainedInvestmentAssetsValue.map (k * ·)
         portfolioBeforePayment := e.portfolioBeforePayment.map fun p => {p with
           operatingAssetsValue := k*p.operatingAssetsValue
           otherAssetsValue := k*p.otherAssetsValue}}
@@ -476,6 +488,8 @@ structure FounderServicePosting where
   payingFounderDeduction : Option Nat
   issuerRecognizedOnOwnStock : Nat
   contributedBasis : Option Nat
+  contributedGainBasis : Option Nat := none
+  contributedLossBasis : Option Nat := none
   retainedBasisAdditions : List (FounderBasisBlock × Option Nat)
   basisReview : Option FormationReview
   subsidiary : Option SubsidiaryServicePosting := none
@@ -559,17 +573,33 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
     throw (review .invalid "founderServiceExpense" "Reg. §1.83-6(a)"
       "the deduction cannot exceed compensation included for the covered transfer")
   let singleBasis := basis.bind fun (g,l) => if g == l then some g else none
+  -- A positively priced deemed redemption can absorb the whole contributed
+  -- block when it is the payer's entire interest and §302 exchange treatment
+  -- is established. For dual basis use the §1015 basis for the realized result.
+  let completeRedemption := retained.isEmpty && f.restrictedIssuerAward.any fun a =>
+    a.totalPrice > 0 && a.payerCashFacts.any (fun c =>
+      c.ownership.any (fun o => !o.ownsAnyStockAfter && o.exchange == some true))
   let payerDistribution := f.restrictedIssuerAward.bind fun a =>
     if a.totalPrice == 0 && a.priceProperties.isEmpty then none
-    else some ((a.payerCashFacts.getD {}).post a.totalPrice)
-  let unspentBasis := singleBasis.bind fun b => match payerDistribution with
+    else
+      let ordinary := (a.payerCashFacts.getD {}).post a.totalPrice
+      some (if completeRedemption then
+        let used := basis.map fun (g,l) => max l (min a.totalPrice g)
+        {ordinary with
+          basisUsed := used
+          exchangeRealization := used.map fun b => (a.totalPrice : Int) - b}
+        else ordinary)
+  let unspentBasis := if completeRedemption && basis.isSome then some 0 else
+    singleBasis.bind fun b => match payerDistribution with
     | none => some b
     | some cash => cash.basisUsed.map (b - ·)
   let current := if employee.any (!·.employeeOwnsAtClosing) then some 0 else allowed
   let mut restricted := none
   if let some a := f.restrictedIssuerAward then
     let forfeit := a.firstEvent.any fun | .forfeiture _ => true | _ => false
-    if !(a.priceProperties.map FounderPriceProperty.asset).Nodup ||
+    if (completeRedemption && a.payerCashFacts.any (fun c =>
+        c.basisFromContributedBlock.any (fun n => basis.any (fun (g,l) => n != g || g != l)))) ||
+        !(a.priceProperties.map FounderPriceProperty.asset).Nodup ||
         (a.priceLossDisallowed267.isSome && a.priceProperties.isEmpty) ||
         a.priceProperties.any (fun p => p.holdingPeriodStartsAfter.any (fun d => !calendarDate d || d > closing)) ||
         (a.totalPrice == 0 && a.priceProperties.isEmpty && a.payerCashFacts.isSome) ||
@@ -663,13 +693,19 @@ def FounderServiceFacts.post (f : FounderServiceFacts) (index payer provider val
   let why := if payerDistribution.any (·.basisUsed.isNone) then
       some (review .missing "payerCashRedemption" "§§301, 302, 316, Reg. §1.83-6(d)(1)"
         "establish section 302 character, available earnings and profits or the basis trace for the deemed distribution to the shareholder")
-    else if basis.any (fun (g,l) => g != l) || (retained.isEmpty && budget.any (· > 0)) then
+    else if !completeRedemption &&
+        (basis.any (fun (g,l) => g != l) || (retained.isEmpty && budget.any (· > 0))) then
       some (review .gap "founderServiceCarryover" "Reg. §1.83-6(d), §§1015, 1016"
         "resolve the deemed contribution of dual-basis shares or a positive basis when the payer retains no issuer stock")
     else if budget.isNone || additions.any (·.2.isNone) then
       some (review .missing "founderServiceAllocation" "Reg. §1.83-6(d)"
         "identify the transferred basis and its documented allocation among the paying shareholder's retained stock")
     else none
-  return {row with contributedBasis := singleBasis, retainedBasisAdditions := additions, basisReview := why}
+  return {row with
+    contributedBasis := singleBasis
+    contributedGainBasis := basis.map Prod.fst
+    contributedLossBasis := basis.map Prod.snd
+    retainedBasisAdditions := additions
+    basisReview := why}
 
 end Legal.USTax.Corporate

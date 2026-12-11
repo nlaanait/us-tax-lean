@@ -3189,7 +3189,8 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
     (issuerBootReviews : List (Nat × FormationReview) := [])
     (poolScenario : Option (Nat × Option NoncorporatePoolTreatment) := none)
     (ordinary355Decision : Option (Nat × Bool) := none) (reviewCourtLosses := false)
-    (unsettledForeignOwner : Option Nat := none) (separateMergerCompanions := false) :
+    (unsettledForeignOwner : Option Nat := none) (separateMergerCompanions := false)
+    (linkedAwardControl : Option (List Holding) := none) :
     Except FormationReview FormationResult := do
   validateExchangeContext x priorCashSale
   if x.bankruptcyStockForDebt then
@@ -3250,7 +3251,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let control := fun id => match views with
     | some (distributor,ordinary) =>
       (⟨owners,if id == distributor then table else ordinary,id == distributor⟩ : Section351Control)
-    | none => ⟨owners,table,x.qualified355ControlTable.isSome⟩
+    | none => ⟨owners,linkedAwardControl.getD table,x.qualified355ControlTable.isSome⟩
   let audit := fun route (p : Transferor) => if x.auditSection351 == some true &&
       ordinary355Decision.all (fun (distributor,_) => p.id == distributor) then
     some (section351Trace (control p.id) route p) else none
@@ -3847,8 +3848,60 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       let n ← originalCount finalShares p.id c.stockClass transfers
       if n > 0 then issue := issue ++ [⟨c.stockClass,n,← allocate c.value n c.shares⟩]
     original := original ++ [{p with stockValue := (issue.map IssuedClass.value).sum, issuedClasses := issue}]
+  let invalid := review .invalid "awardPriceShareEvidence" "§351(a),(d), Reg. §§1.351-1(a), 1.83-6(d)"
+    "reconcile the identified common shares and distinct property and service prices with the contemporaneous tax register"
+  let linkedIssue := review .gap "awardPriceLinkedClosing" "§351(a),(d), Reg. §§1.351-1(a), 1.83-6(d)"
+    "determine the original issues and each stock award under the documented common closing"
+  let singleAwardClosing := x.founderTransfers.length == 1 &&
+    x.integration == .independent && x.distributions.isEmpty &&
+    x.relatedAcquisition.isNone && x.stockSaleSeries.isNone &&
+    !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.qualified355ControlTable.isNone
+  let mut linked : Option (List Holding × List Nat × Bool) := none
+  for (t,cls) in transfers do
+    if let some a := t.serviceFacts.bind (·.restrictedIssuerAward) then
+      if let some e := a.priceExchange then
+        if !e.independentClosingAfterFounderIssuance then
+          let some tax := e.postAwardTaxHoldings | throw linkedIssue
+          let originals := contributingOwners original
+          let plain := fun (p : Transferor) =>
+            p.cash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred +
+              p.services + p.nonsecurityClaim + p.accruedInterest == 0 &&
+            p.preferredIssues.isEmpty && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
+            p.datedSecurity.isNone && rightsValue p == 0 && !p.nominalForQualification &&
+            p.lots.all (fun l => l.basis ≤ l.value && match l.exposure with
+              | .operating _ => l.value > 0
+              | _ => false)
+          if !singleAwardClosing || classes.length != 1 || x.holdings.any (·.stockClass != cls) ||
+              !a.validElection ||
+              a.firstEvent.any (fun | .forfeiture .. => true | _ => false) ||
+              !e.domesticOperatingIssuer || !e.noBindingStockDisposition ||
+              e.diversifiesInterests != some false ||
+              x.foreignParty || x.international.isSome ||
+              x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome ||
+              x.investment.ricOrReit || x.investment.plannedCompany.isSome ||
+              x.investment.laterDiversification || x.postLookThrough.isSome ||
+              !x.cashUnderwritings.isEmpty || !x.existingAssets.isEmpty ||
+              !otherContributions.isEmpty || !original.all plain ||
+              a.priceProperties.isEmpty || a.priceProperties.any (fun p => p.employeeBasis > p.marketValue) then
+            throw linkedIssue
+          let alreadyHeld := ((before.filter fun h =>
+            h.owner == t.recipient && h.stockClass == cls).map (·.shares)).sum
+          let comparableOrGreater := e.propertyShares ≥ alreadyHeld + t.shares - e.propertyShares
+          if tax.length != x.holdings.length || !x.holdings.all tax.contains ||
+              !tax.all x.holdings.contains || e.propertyShares == 0 || e.propertyShares ≥ t.shares ||
+              (comparableOrGreater && e.linkedRelativelySmallProperty == some true) then
+            throw invalid
+          let nominal ← if originals.contains t.recipient ||
+              e.linkedPrimaryPurposeQualifiesOthers == some false ||
+              e.linkedRelativelySmallProperty == some false || comparableOrGreater then pure false
+            else if e.linkedRelativelySmallProperty == some true &&
+                e.linkedPrimaryPurposeQualifiesOthers == some true then pure true
+            else throw linkedIssue
+          let otherOwners := if nominal || originals.contains t.recipient then [] else [t.recipient]
+          linked := some (tax,otherOwners,!nominal && controls (otherOwners ++ originals) tax)
   let first ← formProportionate {x with parties := original, holdings := before, founderTransfers := []}
-    otherContributions
+    otherContributions (linked.elim [] fun (_,owners,_) => owners)
+    (linkedAwardControl := linked.map Prod.fst)
   let (qualified,taxable) := founderIssuanceRows first
   if qualified.isEmpty && taxable.isEmpty then return first
   let mut blocks : List FounderBlock := []
@@ -3940,27 +3993,22 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
         if issue.code != awardPriceExchangeEvidence.code then throw issue
       if let some a := facts.restrictedIssuerAward then
         if let some e := a.priceExchange then
-          let invalid := review .invalid "awardPriceShareEvidence" "§351(a),(d), Reg. §§1.351-1(a), 1.83-6(d)"
-            "reconcile the identified common shares and distinct property and service prices with the contemporaneous tax register"
           let some parcel := a.priceProperties.head? | throw invalid
           if facts.serviceRecipient != .issuer || !calendarDate x.date ||
               e.propertyShares == 0 || e.propertyShares ≥ t.shares || a.amountPaidToPayingFounder != 0 ||
               a.totalPrice * c.shares != e.propertyShares * c.value ||
               a.priceProperties.any (fun p => p.marketValue == 0 ||
                 (x.parties.flatMap (·.lots)).any (·.id == p.asset)) then throw invalid
-          if !e.independentClosingAfterFounderIssuance || x.founderTransfers.length != 1 ||
-              x.integration != .independent || !x.distributions.isEmpty ||
-              x.relatedAcquisition.isSome || x.stockSaleSeries.isSome ||
-              x.bankruptcyStockForDebt || x.reorganizationPlan || x.qualified355ControlTable.isSome then
-            throw (review .gap "awardPriceLinkedClosing" "§351(a),(d), Reg. §1.83-6(d)"
-              "determine who subscribed, when the award becomes effective, and which stock and property belong to the linked formation")
+          if !singleAwardClosing then throw linkedIssue
           let scope := review .gap "awardPriceCompanionScope" "§§83, 351, 358, 362, 1223"
             "determine the independent award when the issuer portfolio, binding disposition, companion regime or qualified-share forfeiture affects the result"
           if e.postAwardTaxHoldings.any (fun tax =>
               !(tax.map (fun h => (h.owner,h.stockClass))).Nodup ||
               tax.any (fun h => h.shares == 0 || !x.holdings.any (fun existing =>
                 existing.stockClass == h.stockClass && existing.votesPerShare == h.votesPerShare))) ||
-              e.portfolioBeforePayment.any (·.closing != x.date) then throw invalid
+              e.portfolioBeforePayment.any (·.closing != x.date) ||
+              e.retainedInvestmentAssetsValue.any (fun v =>
+                e.portfolioBeforePayment.all (·.otherAssetsValue < v)) then throw invalid
           let qualifiedForfeiture := a.validElection &&
             a.firstEvent.any (fun | .forfeiture .. => true | _ => false) &&
             e.postAwardTaxHoldings.any (controls [t.recipient])
@@ -3982,13 +4030,14 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             return .pendingIndependentAward index t.payer t.recipient parcel.asset
               (review .missing "awardPriceTaxOwnership" "§83(b), §351(a), Reg. §1.83-1(a)"
                 "supply the actual post-award tax register") first
-          let qualifies := controls [t.recipient] tax
-          if qualifies && e.diversifiesInterests != some false && e.portfolioBeforePayment.isNone then
+          let hasControl := linked.elim (controls [t.recipient] tax) fun (_,_,q) => q
+          if hasControl && e.diversifiesInterests != some false && e.portfolioBeforePayment.isNone then
             return .pendingIndependentAward index t.payer t.recipient parcel.asset
               (review .missing "awardPriceClosingPortfolio" "§351(e), Reg. §1.351-1(c)"
                 "establish the operating and other assets present immediately before payment for these shares") first
-          if e.portfolioBeforePayment.any (fun portfolio =>
-              (e.controlAndPortfolio t.recipient a.totalPrice portfolio).isNone) then
+          let classification := if linked.isSome then some hasControl else
+            e.portfolioBeforePayment.elim (some hasControl) (e.controlAndPortfolio t.recipient a.totalPrice)
+          let some qualifies := classification |
             return .pendingIndependentAward index t.payer t.recipient parcel.asset scope first
           if a.priceProperties.any (fun p => p.separateTaxableDisposition.any (· == qualifies)) then throw invalid
           if qualifies && awardPriceNetLoss a.priceProperties > 0 && e.reduceStock.isNone then

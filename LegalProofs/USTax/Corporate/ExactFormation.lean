@@ -259,10 +259,13 @@ def allocationRetryBudget (x : Exchange) : Nat :=
     3 * ((f.owners.flatMap (·.lots)).filter (·.debtFinancedBefore.isSome)).length
   let mergerSites := x.assetPlan.elim 0 fun m => (m.shareholders.map (fun h => h.blocks.length)).sum
   let earnoutSites := (x.parties.flatMap (fun p => p.earnouts.getD [])).foldl (fun n e => n + 2*e.years.length+1) 0
+  -- A documented shared-collateral order can make each claim allocate
+  -- once against each parcel in its single secured tier.
   let annualSites := (x.courtTaxYears.getD []).length * ((x.courtPayments.getD []).length + 1) +
     ((x.courtTaxYears.getD []).map fun y => 2*y.successorRegister.elim 0 (fun sr => sr.parcels.length) + y.additionalDischarges.length + y.attributes.length +
       y.ordinaryBasisRegister.elim 0 (fun r => (2 ^ ((r.securityHistory.getD []).filter (fun h => h.changes.any (·.principalBasisPurpose.isNone))).length) *
-        (6*(r.property.length + y.successorRegister.elim 0 (fun sr => sr.parcels.length)) + r.foreignCredits.length + 2))).sum
+        ((6+r.securedBasisOrder.elim 0 (·.claims.length)) *
+          (r.property.length + y.successorRegister.elim 0 (fun sr => sr.parcels.length)) + r.foreignCredits.length + 2))).sum
   contractSites + annualSites + priorSites + conditionalSites + earnoutSites + mergerSites +
     importationSites + royaltySites + receiptSites + expenseSites + noteSites + awardPriceSites + redemptionSites +
     courtSites + partySites + reconstruction + 8*x.cashUnderwritings.length + 3*x.founderTransfers.length
