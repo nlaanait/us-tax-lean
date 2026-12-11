@@ -176,7 +176,8 @@ def capture_fixtures(executable):
                 if suite is check_cli.check_founder_blocks and not data.get("foreignAssetTransfer"):
                     return output
                 if suite is check_cli.check_assumed_expenses and not (data.get("cashDebtPurchase") or
-                        data.get("cashNoncorporateInterestPurchase") or output.get("status") == "pendingStocklessDisposition"):
+                        data.get("cashNoncorporateInterestPurchase") or data.get("cashNoncorporateInterestPurchases")
+                        or output.get("status") == "pendingStocklessDisposition"):
                     return output
                 fixtures.setdefault((suite.__name__, json.dumps(data, sort_keys=True)), (data, output))
             return output
@@ -207,6 +208,7 @@ def variants(exchange, outcome, original_filings):
     orders = {}
     parties = exchange["parties"]
     holdings = exchange["holdings"]
+    purchases = exchange.get("cashNoncorporateInterestPurchases") or []
     if outcome.get("kind") != "invalid":
         if (len({party["id"] for party in parties}) == len(parties) > 1
                 and exchange.get("integration") in (None, "independent")
@@ -220,6 +222,10 @@ def variants(exchange, outcome, original_filings):
                 orders["rotatedHoldings"] = dict(holdings=holdings[1:] + holdings[:1])
         if "parties" in orders and "holdings" in orders:
             orders["both"] = orders["parties"] | orders["holdings"]
+        if len({record["seller"] for record in purchases}) == len(purchases) > 1:
+            orders["cashPurchaseRegister"] = {"cashNoncorporateInterestPurchases": purchases[::-1]}
+            orders["formationAndPurchases"] = (
+                orders.get("parties", {}) | orders.get("holdings", {}) | orders["cashPurchaseRegister"])
 
     yield "baseline", exchange
     for name, change in orders.items():
@@ -229,6 +235,16 @@ def variants(exchange, outcome, original_filings):
     yield "missingReturn", exchange | missing
     if orders:
         yield "filingAndOrder", exchange | next(reversed(orders.values())) | missing
+    if purchases and outcome.get("kind") != "invalid":
+        pure_sellers = {r["seller"] for r in purchases if any(
+            p["id"] == r["seller"] and p["stockValue"] == 0 and len(p["lots"]) == 1
+            and p["lots"][0]["id"] == r["lot"]
+            for p in parties)}
+        sparse = filing_record(exchange)
+        sparse["transferors"] = [r for r in sparse["transferors"] if r["owner"] not in pure_sellers]
+        yield "sparseCashPurchaseFiling", exchange | {"reporting": sparse}
+        if "formationAndPurchases" in orders:
+            yield "sparseFilingAndCashRegister", exchange | orders["formationAndPurchases"] | {"reporting": sparse}
     for index, filing in enumerate(original_filings):
         yield f"originalFiling-{index}", exchange | {"reporting": filing}
 
@@ -270,7 +286,8 @@ def check_v1_stability(executable: Path) -> None:
                 continue
             baseline = baselines[index]
             changed_units = result.get("amountDenominator") != baseline.get("amountDenominator")
-            if changed_units and (name in ("filing", "missingReturn") or name.startswith("originalFiling-")):
+            if changed_units and (name in ("filing", "missingReturn", "sparseCashPurchaseFiling")
+                                  or name.startswith("originalFiling-")):
                 raise AssertionError(f"{suite} case {index} {name} changed the economic denominator on filing alone")
             denominator_changes += changed_units
             if "reporting" in transaction:
