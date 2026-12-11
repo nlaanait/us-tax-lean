@@ -222,7 +222,7 @@ def authority_reviews(plan):
         rows[clause] = status
     if rows.keys() != delegated:
         raise SystemExit(f"missing authority dispositions: {sorted(delegated - rows.keys())}")
-    return sorted(clause for clause, status in rows.items() if status == "open")
+    return rows
 
 
 def result_witnesses(plan, formation):
@@ -437,9 +437,15 @@ def main() -> None:
     print(f"{sum(map(len,input_pairs.values()))} input distinctions have paired output oracles; {len(pending_pairs)} open")
     witnesses = result_witnesses(plan, root / "Formation.lean")
     print(f"{sum(map(len, witnesses.values()))} public result constructors have distinct witnesses and named suites")
-    authority_open = authority_reviews(plan)
-    print(f"{len(suites)} decisions link to {len(PUBLIC_SUITES)} public suites; "
-          f"{len(authority_open)} explicitly await authority review")
+    delegated_reviews = authority_reviews(plan)
+    authority_open = sorted(clause for clause, status in delegated_reviews.items() if status == "open")
+    delegated_status = (f"Delegated investment-company authority: {len(authority_open)} of "
+                        f"{len(delegated_reviews)} §351(e)(1) decisions open")
+    if authority_open:
+        delegated_status += f" ({', '.join(authority_open)})"
+    full_review = "See G7 and the plan's family-specific authority notes for full-scope legal sign-off"
+    print(f"{len(suites)} decisions link to {len(PUBLIC_SUITES)} public suites")
+    print(f"{delegated_status}. {full_review}.")
     kinds = "invalid|missing|gap|scope|invariant"
     rows = re.findall(rf"^\| `(\w+)` \| ({kinds}|retired) \| ([^|]+?) \|", plan, re.M)
     documented = {code: (kind, authority) for code, kind, authority in rows if kind != "retired"}
@@ -595,7 +601,8 @@ def main() -> None:
         if gaps or gates or open_referrals or authority_open or pending_pairs:
             raise SystemExit(f"release blocked; implementation gaps: {', '.join(gaps)}; open gates: {', '.join(gates)}; "
                              f"open input distinctions: {', '.join(sorted(pending_pairs)) or 'none'}; "
-                             f"unresolved otherTreatment exits: {len(open_referrals)}; authority dispositions: {', '.join(authority_open)}")
+                             f"unresolved otherTreatment exits: {len(open_referrals)}. "
+                             f"{delegated_status}. {full_review}.")
         if not args.verify:
             verify_implementation(root, args.lake, witnesses, input_pairs, gap_suites, referral_suites, actual, expected_diagnostics, args.mutation_jobs, plan)
 
