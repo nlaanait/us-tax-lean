@@ -11,6 +11,8 @@ structure CouponAccrual where
 
 inductive BondPrincipal where
   | outstanding
+  /-- Adjusted issue price immediately before the principal surrender. An
+  earlier documented payment is already reflected in this balance. -/
   | surrendered (stockValue adjustedIssuePrice : Nat) (recapitalization : Bool)
   deriving Repr, BEq, Inhabited
 
@@ -29,6 +31,7 @@ the stated interest that accrued while the creditor held it. -/
 inductive BondArrearsTreatment where
   | integratedSurrender
   | taxableContinuingRetirement (partialPrincipalFor1276 : Bool)
+  | taxableRetirementBeforeSurrender (partialPrincipalFor1276 : Bool)
   deriving Repr, BEq
 
 structure BondArrearsEvidence where
@@ -86,12 +89,18 @@ def DatedIssuerSecurity.principalStock (s : DatedIssuerSecurity) : Nat :=
   match s.principal with | .outstanding => 0 | .surrendered v _ _ => v
 
 
+def DatedIssuerSecurity.hasEarlierArrearsRetirement (s : DatedIssuerSecurity) : Bool :=
+  s.arrearsEvidence.any (fun e => match e.treatment with
+    | .taxableRetirementBeforeSurrender _ => true
+    | _ => false)
+
 /-- Stock established as exchanged for the security. The separately paid
 claim on an outstanding bond needs its own characterization. -/
 def DatedIssuerSecurity.propertyStock (s : DatedIssuerSecurity) : Nat :=
   match s.principal with
   | .outstanding => 0
-  | .surrendered principal _ _ => principal + s.purchasedArrears
+  | .surrendered principal _ _ =>
+    if s.hasEarlierArrearsRetirement then principal else principal + s.purchasedArrears
 
 def DatedIssuerSecurity.unincludedMarketDiscount (s : DatedIssuerSecurity) : Option Nat :=
   match s.marketDiscount with
@@ -158,7 +167,10 @@ theorem postPurchasedArrearsRetirement_conserves (payment opening discount : Nat
 
 def DatedIssuerSecurity.purchasedArrearsRetirement (s : DatedIssuerSecurity) :
     Option PurchasedArrearsRetirementPosting := do
-  let isPartial ← s.continuingTaxableRetirement
+  let evidence ← s.arrearsEvidence
+  let isPartial ← match evidence.treatment with
+    | .integratedSurrender => none
+    | .taxableContinuingRetirement flag | .taxableRetirementBeforeSurrender flag => some flag
   let discount := s.unincludedMarketDiscount
   if isPartial && discount.isNone then none else
     some (postPurchasedArrearsRetirement s.purchasedArrears s.openingBasis discount isPartial
@@ -209,13 +221,14 @@ def DatedIssuerSecurity.post (s : DatedIssuerSecurity) (qualifies351 : Bool)
   let row : BondPosting := ⟨s.instrument,.principalOutstanding,0,pre,post,income,property,
     0,0,0,some 0,retirement.elim s.openingBasis (·.remainingBondBasis),0,retirement⟩
   let .surrendered principal adjusted recap := s.principal | return row
-  let gain := (property : Int) - s.openingBasis
+  let principalBasis := retirement.elim s.openingBasis (·.remainingBondBasis)
+  let gain := (property : Int) - principalBasis
   let rule := if recap then BondTreatment.section354 else if qualifies351 then .section351 else .taxable
   let recognized := if rule != .taxable then some 0 else if gain ≥ 0 then some gain else
     s.currentLossAllowed.map fun allowed => if allowed then gain else 0
   return {row with
-    treatment := rule, principalStockValue := principal, propertyBasisBefore := s.openingBasis
-    propertyStockBasis := if rule == .taxable then property else s.openingBasis
+    treatment := rule, principalStockValue := principal, propertyBasisBefore := principalBasis
+    propertyStockBasis := if rule == .taxable then property else principalBasis
     realizedOnProperty := gain, recognizedOnProperty := recognized, remainingBondBasis := 0
     issuerGrossCancellation := adjusted-principal}
 

@@ -1893,6 +1893,9 @@ structure PendingMarketDiscount where
   excludedInterestStock : Nat
   currentInterest : Option Nat
   surrender : Option BondSurrenderBounds := none
+  /-- Combined realization stays fixed when the earlier basis recovery
+  changes the later principal basis by the same amount. -/
+  combinedCreditorRealized : Option Int := none
   deriving Repr, BEq
 
 structure StocklessOperatingTransfer where
@@ -2105,13 +2108,14 @@ private def DatedIssuerSecurity.marketDiscountInteraction (s : DatedIssuerSecuri
   | _, some (.excluded _) | _, none => false
   | .outstanding, some _ => false
   | .surrendered .., some (.marketDiscount ..) =>
-    s.purchasedArrears > s.openingBasis && !s.integratedArrearsSurrender
+    s.purchasedArrears > s.openingBasis && !s.integratedArrearsSurrender &&
+      s.purchasedArrearsRetirement.isNone
 
 private def DatedIssuerSecurity.needsMarketDiscountReview (s : DatedIssuerSecurity) : Bool :=
   match s.principal, s.marketDiscount with
   | _, some (.excluded _) => false
   | .outstanding, _ => false
-  | .surrendered .., none => s.propertyStock > s.openingBasis
+  | .surrendered .., none => s.hasEarlierArrearsRetirement || s.propertyStock > s.openingBasis
   | .surrendered .., some _ => s.marketDiscountInteraction || s.unincludedMarketDiscount.isNone
 
 /-- Ordinary property consideration stated independently from the principal
@@ -2143,7 +2147,9 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
       "reconcile the purchased bond, dated interest earned or acquired in arrears, separately paid shares and principal")
   if let some evidence := s.arrearsEvidence then
     let matchesPrincipal := match evidence.treatment, s.principal with
-      | .integratedSurrender, .surrendered .. | .taxableContinuingRetirement _, .outstanding => true
+      | .integratedSurrender, .surrendered .. |
+        .taxableRetirementBeforeSurrender _, .surrendered .. |
+        .taxableContinuingRetirement _, .outstanding => true
       | _, _ => false
     if evidence.instrument != s.instrument || evidence.asOf != x.date || s.purchasedArrears == 0 ||
         evidence.settlementReference.trimAscii.isEmpty || evidence.federalTreatmentReference.trimAscii.isEmpty ||
@@ -2238,17 +2244,18 @@ private def issuerDebtPosting (p : Transferor) (qualifies351 : Bool) : Except Fo
     -- A documented whole-bond surrender applies §1276(a)(1) to the
     -- aggregate property gain. A separate taxable retirement of purchased
     -- accruals uses its own disposition or partial-principal calculation.
-    let current := posted.purchasedArrearsRetirement.elim
-      (if posted.treatment == .section354 || posted.treatment == .principalOutstanding
-        then 0 else min accrued posted.realizedOnProperty.toNat)
+    let earlyOrdinary := posted.purchasedArrearsRetirement.elim 0
       (fun retirement => retirement.marketDiscountOrdinary.getD 0)
+    let principalOrdinary := if posted.treatment == .section354 || posted.treatment == .principalOutstanding
+      then 0 else min (accrued - earlyOrdinary) posted.realizedOnProperty.toNat
+    let current := earlyOrdinary + principalOrdinary
     let recap := posted.treatment == .section354
     -- A complete issuer surrender extinguishes the market-discount bond,
     -- so §1276(c)(1)'s transferred-basis bond rule has no transferee.
     -- The residual accrual follows the exchanged-basis §358 stock under
     -- §1276(c)(2)(B) and does not increase the stock's opening basis.
     let qualifies := posted.treatment == .section351
-    let deferred := if recap then accrued else if qualifies then accrued - current else 0
+    let deferred := if recap || qualifies then accrued - current else 0
     let authority := if recap then
       some "§1276(d)(1)(B), (c)(2)(B): statutory §1245(b)(3) analogy, implementing regulation unverified"
       else if qualifies && deferred > 0 then
@@ -2257,8 +2264,10 @@ private def issuerDebtPosting (p : Transferor) (qualifies351 : Bool) : Except Fo
     some (⟨accrued,current,some deferred,authority⟩ : MarketDiscountPosting)
   let bond := initialBond.map fun posted => match market with
     | some m => if posted.treatment == .section351 then
-        {posted with recognizedOnProperty := some (Int.ofNat m.ordinaryInterestRecognized)
-                     propertyStockBasis := posted.propertyStockBasis + m.ordinaryInterestRecognized}
+        let early := posted.purchasedArrearsRetirement.elim 0 (fun r => r.marketDiscountOrdinary.getD 0)
+        let principalOrdinary := m.ordinaryInterestRecognized - early
+        {posted with recognizedOnProperty := some (Int.ofNat principalOrdinary)
+                     propertyStockBasis := posted.propertyStockBasis + principalOrdinary}
       else posted
     | none => posted
   let hasClaim := p.nonsecurityClaim > 0 || f.adjustedIssuePrice.isSome || f.creditorBasis.isSome
@@ -2267,7 +2276,11 @@ private def issuerDebtPosting (p : Transferor) (qualifies351 : Bool) : Except Fo
     throw issuerDebtExclusion
   let taxable := gross.bind fun g => if g == 0 then some 0 else f.excludedCancellation.map (g - ·)
   let gain := if hasClaim then f.creditorBasis.map (fun b => (p.nonsecurityClaim : Int) - b) else some 0
-  return some ⟨p.nonsecurityClaim,interest,bond.elim gain (fun b => some b.realizedOnProperty),current,gross,taxable,bond,none,market⟩
+  let creditorRealized := bond.elim gain fun b =>
+    let earlyGain := if b.treatment == .principalOutstanding then 0 else
+      b.purchasedArrearsRetirement.elim 0 (·.totalRecognized)
+    some (b.realizedOnProperty + earlyGain)
+  return some ⟨p.nonsecurityClaim,interest,creditorRealized,current,gross,taxable,bond,none,market⟩
 
 private def rightsValue (t : Transferor) := t.issuerPurchaseRights.elim 0 IssuerPurchaseRights.value
 
@@ -3039,7 +3052,10 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
           (controlledSales.map (·.sellerRightBasis)).sum + amounts.sum)
     let issuer ← issuerDebtPosting p false
     let bond := issuer.bind (·.security)
-    let couponStockBasis := bond.elim p.accruedInterest (fun b => b.propertyStockBasis + b.excludedInterestStock)
+    let couponStockBasis := bond.elim p.accruedInterest fun b =>
+      let earlyBasis := if b.treatment == .principalOutstanding then 0 else
+        b.purchasedArrearsRetirement.elim 0 (·.stockBasis)
+      b.propertyStockBasis + b.excludedInterestStock + earlyBasis
     let realized := if owner.isNone && p.expenseSchedule.isNone && p.deductibleDebt == 0 &&
         p.stockValue+p.cash+p.otherBoot+p.nonqualifiedPreferred+p.debt == (p.lots.map (·.value)).sum then
       p.lots.filterMap fun l => do
@@ -9502,12 +9518,17 @@ private def assessPendingMarketDiscount (x : Exchange) (holders : List Transfero
         else p.issuerDebtFacts.bind (·.interestPreviouslyIncluded)
       let interest := s.excludedInterest
       if included.any (· > interest) then throw issuerInterestInclusion
-      let (realized,gross) := match s.principal with
-        | .outstanding => (none,0)
-        | .surrendered v a _ => (some ((s.propertyStock : Int)-s.openingBasis),a-v)
-      if p.issuerDebtFacts.any (fun f => f.excludedCancellation.any (· > gross)) then throw issuerDebtExclusion
+      let amounts : Option Int × Nat × Option Int := match s.principal with
+        | .outstanding => (none,0,none)
+        | .surrendered v a _ =>
+          if s.hasEarlierArrearsRetirement then
+            let later := s.purchasedArrearsRetirement.map (fun (prior : PurchasedArrearsRetirementPosting) => (v : Int)-prior.remainingBondBasis)
+            (later,a-v,some ((v : Int)+s.purchasedArrears-s.openingBasis))
+          else (some ((s.propertyStock : Int)-s.openingBasis),a-v,none)
+      let (realized,gross,combined) := amounts
+      if p.issuerDebtFacts.any (fun (f : IssuerDebtFacts) => f.excludedCancellation.any (· > gross)) then throw issuerDebtExclusion
       return (⟨p.id,s.instrument,s.principalStock,realized,gross,interest,
-        if interest == 0 then some 0 else included.map (interest-·), none⟩ : PendingMarketDiscount)
+        if interest == 0 then some 0 else included.map (interest-·), none,combined⟩ : PendingMarketDiscount)
   let issue := if holders.any (fun p => p.couponSecurities.any DatedIssuerSecurity.marketDiscountInteraction)
     then marketDiscountIssue else marketDiscountEvidence
   let pending := FormationResult.pendingMarketDiscount bonds issue

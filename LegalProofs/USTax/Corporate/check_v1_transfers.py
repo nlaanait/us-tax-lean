@@ -2247,6 +2247,87 @@ def check_v1_transfers(executable: Path):
 
     excess_arrears = dict(borrower,issuerDebtFacts=dict(
         datedSecurity=dict(mixed_bond,openingBasis=39),interestPreviouslyIncluded=5))
+    # The original $40 purchased arrears/$39 basis witness has two
+    # lawful treatments when the same-day settlement order is supplied.
+    # The prior retirement can be a §1276(a)(3) partial principal payment
+    # or a §1271 taxable retirement applying §1276(a)(1) to its gain.
+    for vote, status in product((78,79),("integrated","priorPartial","priorRetirement")):
+        cap = [holding(0,vote),holding(1,1),holding(3,99-vote)]
+        treatment = "integratedSurrender" if status == "integrated" else {
+            "taxableRetirementBeforeSurrender": dict(partialPrincipalFor1276=status=="priorPartial")}
+        known_terms = dict(mixed_bond,openingBasis=39,arrearsEvidence=dict(
+            evidence,treatment=treatment,residualCapitalAsset=True))
+        participant = dict(excess_arrears,issuerDebtFacts=dict(
+            excess_arrears["issuerDebtFacts"],datedSecurity=known_terms))
+        closed = run([founder,participant],cap,audit=True,reporting=filing)
+        statement = closed.pop("reporting")
+        assert closed == run([founder,participant],cap,audit=True)
+        assert gain(closed,0) == (0 if vote==79 else 60), closed
+        settled = next(row for row in closed["postings"] if row["owner"]==1)
+        credit = settled["issuerDebt"]
+        bond = credit["security"]
+        assert credit["creditorRealized"] == 101,credit
+        if vote == 78:
+            assert settled["stockCost"] == 160,settled
+        assert credit["currentInterestIncome"] == 15 and bond["remainingBondBasis"] == 0,credit
+        assert credit["marketDiscount"]["ordinaryInterestRecognized"] == 30,credit
+        if status == "integrated":
+            assert (bond["propertyStockValue"],bond["propertyBasisBefore"],bond["recognizedOnProperty"],
+                    bond["propertyStockBasis"]) == (140,39,30 if vote==79 else 101,69 if vote==79 else 140),bond
+            assert "purchasedArrearsRetirement" not in bond,bond
+        else:
+            prior = bond["purchasedArrearsRetirement"]
+            assert prior["totalRecognized"] == (30 if status=="priorPartial" else 1),prior
+            assert prior["stockBasis"] == 40,prior
+            assert (bond["propertyStockValue"],bond["propertyBasisBefore"],bond["recognizedOnProperty"],
+                    bond["propertyStockBasis"]) == (
+                       100,29 if status=="priorPartial" else 0,
+                       (0 if status=="priorPartial" else 29) if vote==79 else (71 if status=="priorPartial" else 100),
+                       29 if vote==79 else 100),bond
+        if vote==79:
+            categories = statement["corporationStatement"]["property"]
+            if status=="integrated":
+                assert categories["recognized"] == dict(marketValue=140,adjustedBasis=39),categories
+            elif status=="priorPartial":
+                assert categories["other"] == dict(marketValue=200,adjustedBasis=69),categories
+            else:
+                assert categories["recognized"] == dict(marketValue=100,adjustedBasis=0),categories
+        else:
+            assert statement["corporationStatement"] is None,statement
+        lacking = dict(known_terms,marketDiscount=None)
+        unresolved_discount = run([founder,dict(participant,issuerDebtFacts=dict(
+            participant["issuerDebtFacts"],datedSecurity=lacking))],cap,audit=True)
+        assert unresolved_discount["review"]["code"] == "marketDiscountEvidence",unresolved_discount
+        pending_bond, = unresolved_discount["bonds"]
+        assert pending_bond["currentInterest"] == 15,pending_bond
+        if status == "integrated":
+            assert pending_bond["realizedOnProperty"] == 101,pending_bond
+            assert "combinedCreditorRealized" not in pending_bond,pending_bond
+        else:
+            assert pending_bond["combinedCreditorRealized"] == 101,pending_bond
+            assert pending_bond["realizedOnProperty"] == (
+                None if status == "priorPartial" else 100),pending_bond
+        if status == "priorPartial":
+            # Read the issue-price balance immediately before the later
+            # surrender. The earlier $40 payment is already reflected.
+            ending = dict(known_terms,principal=dict(surrendered=dict(
+                stockValue=100,adjustedIssuePrice=115,recapitalization=False)))
+            same_register = [holding(0,16*vote),holding(1,16),holding(3,16*(99-vote))]
+            # At $10 per share the holder has 4 earlier, 10 later and
+            # 2 earned-coupon shares. The 16 are counted once.
+            holder_terms = dict(participant,issuerDebtFacts=dict(
+                participant["issuerDebtFacts"],datedSecurity=ending,excludedCancellation=5))
+            timed = run([founder,holder_terms],same_register,audit=True)
+            settled = next(p for p in timed["postings"] if p["owner"]==1)
+            issuer = settled["issuerDebt"]
+            assert (issuer["issuerGrossCancellation"],issuer["issuerTaxableCancellation"]) == (15,10),issuer
+            assert issuer["marketDiscount"]["ordinaryInterestRecognized"] == 30,issuer
+            control = settled["section351Trace"]["control"]
+            assert control["passes"] == (vote==79),control
+            assert control["holdings"] == same_register and set(control["countedOwners"]) == {0,1},control
+            if vote==78:
+                assert settled["stockCost"] == 160,settled
+
     missing_arrears_discount = dict(borrower,issuerDebtFacts=dict(
         datedSecurity=dict(mixed_bond,marketDiscount={"marketDiscount":dict(discount_record,accrued=None)}),
         interestPreviouslyIncluded=5))

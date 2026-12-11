@@ -499,7 +499,10 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       | some result, none => [("companion",formationJson x result)]
       | _, _ => [])
   | .pendingMarketDiscount bonds issue companion =>
-    Json.mkObj [("status",toJson "pendingMarketDiscount"),("bonds",toJson bonds),("review",reviewJson issue),
+    let posted := bonds.map fun bond =>
+      if bond.combinedCreditorRealized.isNone then withoutKey "combinedCreditorRealized" (toJson bond)
+      else toJson bond
+    Json.mkObj [("status",toJson "pendingMarketDiscount"),("bonds",toJson posted),("review",reviewJson issue),
       ("companion",match companion with | some value => formationJson x value | none => Json.null)]
   | .stockConduitRedemption r separate companion distribution =>
     let direct := if r.character == .separateSteps then Json.null else
