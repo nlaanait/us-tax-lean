@@ -986,6 +986,15 @@ structure InKindObligationPosting where
   obligationReview : Option FormationReview := none
   deriving Repr, BEq
 
+structure DirectPurchaseObligationPosting where
+  shareholder : Nat
+  issuer : Nat
+  paymentDate : Nat
+  payment : InKindObligationPosting
+  /-- Section 1012 cost of the old block before any §301(c)(2) adjustment. -/
+  unadjustedPurchasedStockCost : Option Nat := none
+  deriving Repr, BEq
+
 /-- The allocation of a §302(d) distribution after its character is established.
 The applicable stock basis can differ from the surrendered block's former basis. -/
 structure InKindDistributionPosting where
@@ -1021,6 +1030,10 @@ structure InKindRedemption where
   personalPurchaseObligation : Bool
   equalizingCash : Nat
   purchaseTerms : Option InKindPurchaseTerms := none
+  /-- Closing records trace this part of the cash paid to the seller to the
+  issuer's independent funds in discharge of the contributor's duty. This
+  funding does not decide the tax characterization of the identified stock. -/
+  issuerCashForPurchaseDuty : Option Nat := none
   /-- True means the shareholder exchanging for the departed block, or the
   issuer redeeming it, pays the documented cash. False means the departing
   holder pays cash in a separately established exchange. -/
@@ -2002,7 +2015,7 @@ inductive FormationResult where
       (distribution : Option ConduitDistributionPosting)
   | inKindRedemption (character : RedemptionCharacter) (shareholderExchange separateSteps : Option RedemptionOutcome)
       (formalIssuance directCompanion : Option FormationResult) (directReview separateReview : Option FormationReview)
-      (directObligation : Option (Nat × Nat × Nat × InKindObligationPosting))
+      (directObligation : Option DirectPurchaseObligationPosting)
   | foreignBranchTransfer (formationBeforeBranchAdjustments : FormationResult) (branches : List BranchPosting)
   | pendingOutboundBasis (owners : List PendingOutboundBasis) (qualified : List Settlement)
       (taxable : List TaxableSettlement)
@@ -8702,12 +8715,22 @@ private def inKindDistribution (amount : Nat) (earnings availableBasis : Option 
 private def obligationAtRedemption (r : InKindRedemption) : Except FormationReview (Option InKindObligationPosting) := do
   let inconsistent := review .invalid "inKindObligationFacts" "§§301, 316; Wall, 164 F.2d 462"
     "reconcile the unexercised purchase option or discharged primary duty to the contributor's obligation and the full property payment"
+  let tracedCash := r.issuerCashForPurchaseDuty
+  if tracedCash.any (fun n => n == 0 || n > r.equalizingCash || r.cashPaidToDeparting != some true ||
+      !(r.purchaseTerms.any fun
+        | .dischargedPrimaryObligation price _ => price == n
+        | .declinedPurchaseOption => false)) then
+    throw inconsistent
   match r.purchaseTerms with
   | some .declinedPurchaseOption =>
     if r.personalPurchaseObligation then throw inconsistent
     return none
   | some (.dischargedPrimaryObligation price availableEP) =>
-    if !r.personalPurchaseObligation || price == 0 || price != r.propertyValueAtRedemption then throw inconsistent
+    let matchesPaidPrice := match tracedCash with
+      | some n => price == n
+      | none => price == r.propertyValueAtRedemption ||
+          (r.cashPaidToDeparting == some true && price ≤ r.equalizingCash)
+    if !r.personalPurchaseObligation || price == 0 || !matchesPaidPrice then throw inconsistent
     let some earnings := availableEP | return some {
       distributionAmount := some price
       obligationReview := some (review .missing "inKindObligationEarnings" "§§301(c)(1), 316"
@@ -8844,16 +8867,23 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
   let directHoldings := inKindSwapHoldings x r c.shares
   let oldStockValue := r.propertyValueAtRedemption+cashToDeparting-cashFromDeparting
   let departingGain := (oldStockValue : Int)-r.redeemedBasis
+  let adjustedPurchaseBasis := if r.issuerCashForPurchaseDuty.isSome &&
+      duty.any (·.nondividendAmount != some 0) then none else some oldStockValue
   let swap := {direct with
-    contributorStockBasis := some oldStockValue, departingRealized := some departingGain,
+    contributorStockBasis := adjustedPurchaseBasis, departingRealized := some departingGain,
     departingRecognized := redemptionLoss departingGain r.departingLossAllowed, finalHoldings := directHoldings}
-  -- Wall and §301 independently characterize actual payment of the primary
-  -- obligation. The missing consideration trace affects the direct stock
-  -- exchange, without changing the paid amount or its established E&P.
+  -- Wall and §301 characterize the cash independently supplied by the issuer.
+  -- Under §§1001 and 1012 the seller receives that cash as part of the old
+  -- block's price. The buyer also pays over the identified stock lot and any
+  -- buyer-funded cash. The independently supplied cash and the cash paid toward
+  -- the new basis offset when computing gain on the buyer's delivered stock.
+  -- None of this attributes a separate corporate benefit to conduit-only stock.
   let directObligation := if r.character != .separateSteps then
-    (duty.filter (·.distributionAmount.isSome)).map fun d => (r.contributor,r.acquirer,r.redemptionDate,d)
+    (duty.filter (·.distributionAmount.isSome)).map fun d =>
+      (⟨r.contributor,r.acquirer,r.redemptionDate,d,
+        r.issuerCashForPurchaseDuty.map fun _ => oldStockValue⟩ : DirectPurchaseObligationPosting)
     else none
-  let directReview := if duty.any (·.distributionAmount.isSome) then
+  let directReview := if duty.any (·.distributionAmount.isSome) && r.issuerCashForPurchaseDuty.isNone then
     some (review .gap "integratedRedemptionDuty" "§§1001, 301; Wall, 164 F.2d 462"
       "trace which property and cash satisfy the old-stock price and which property remains in the direct exchange after the issuer paid the primary obligation")
     else if r.equalizingCash > 0 && r.cashPaidToDeparting.isNone then some redemptionCashReview

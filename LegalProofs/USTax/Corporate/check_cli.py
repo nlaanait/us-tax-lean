@@ -3583,6 +3583,37 @@ def check_authorities(executable: Path) -> None:
                 if character == "unresolved":
                     monetary = {k:v for k,v in known.items() if k not in ("shareholder","issuer","paymentDate")}
                     assert integrated_duty["separateSteps"]["purchaseObligation"] == monetary, integrated_duty
+        for character, duty_cash, ep in product(("unresolved", "shareholderExchange"), (7, 15), (None, 5, 20)):
+            funding = dict(equalizingCash=15, cashPaidToDeparting=True, personalPurchaseObligation=True,
+                           issuerCashForPurchaseDuty=duty_cash,
+                           purchaseTerms={"dischargedPrimaryObligation":dict(price=duty_cash,availableEP=ep)})
+            integrated = assess(character, **funding)
+            direct = integrated["shareholderExchange"]
+            assert "directReview" not in integrated, integrated
+            assert direct["contributorStockBasis"] == (135 if ep is not None and ep >= duty_cash else None), direct
+            assert direct["contributorRecognized"] == 100, direct
+            assert direct["departingRecognized"] == 85 and direct["departingPropertyBasis"] == 120, direct
+            assert direct["corporateGain"] == 0, direct
+            duty = integrated["directPurchaseObligation"]
+            assert duty["unadjustedPurchasedStockCost"] == 135 and duty["distributionAmount"] == duty_cash, duty
+            assert duty["dividend"] == (None if ep is None else min(ep, duty_cash)), duty
+            if character == "unresolved":
+                separate = assess("separateSteps", **funding)
+                assert separate["separateSteps"] == integrated["separateSteps"], (separate, integrated)
+                assert separate["shareholderExchange"] is None, separate
+                assert "directPurchaseObligation" not in separate, separate
+                posting = separate["separateSteps"]
+                assert posting["corporateGain"] == 100 and posting["departingRecognized"] == 85, posting
+                assert posting["purchaseObligation"]["distributionAmount"] == duty_cash, posting
+            without_source = assess(character, **(funding | dict(issuerCashForPurchaseDuty=None)))
+            assert without_source["directPurchaseObligation"] == {
+                k:v for k,v in duty.items() if k != "unadjustedPurchasedStockCost"}, without_source
+            assert without_source["directReview"]["code"] == "integratedRedemptionDuty", without_source
+            assert without_source["shareholderExchange"] is None, without_source
+            for bad in (dict(cashPaidToDeparting=False), dict(equalizingCash=duty_cash-1),
+                        dict(issuerCashForPurchaseDuty=duty_cash-1), dict(purchaseTerms=None)):
+                assert assess(character, **(funding | bad))["code"] == "inKindObligationFacts", bad
+
         for terms in (dict(purchaseTerms="declinedPurchaseOption"), dict(personalPurchaseObligation=True)):
             no_payment = assess("unresolved", **terms)
             assert "directPurchaseObligation" not in no_payment, no_payment

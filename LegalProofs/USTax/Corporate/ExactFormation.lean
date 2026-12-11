@@ -124,6 +124,7 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           inKindRedemption := x.inKindRedemption.map fun r => {r with
             redeemedBasis := k*r.redeemedBasis, propertyValueAtRedemption := k*r.propertyValueAtRedemption,
             equalizingCash := k*r.equalizingCash,
+            issuerCashForPurchaseDuty := r.issuerCashForPurchaseDuty.map (k*·),
             departingAvailableEP := r.departingAvailableEP.map (k*·),
             stockBasisAvailable301 := r.stockBasisAvailable301.map (k*·),
             purchaseTerms := r.purchaseTerms.map fun

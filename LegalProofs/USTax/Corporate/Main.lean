@@ -519,9 +519,11 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     Json.mkObj ([("status",toJson "inKindRedemption"),("character",toJson character),
       ("shareholderExchange",redemptionOutcomeJson direct),("separateSteps",redemptionOutcomeJson separate)] ++
       (match companion with | some case => [("directCompanion",formationJson x case)] | none => []) ++
-      (directObligation.toList.map fun (shareholder,issuer,date,obligation) =>
-        let json := (toJson obligation).setObjVal! "shareholder" (toJson shareholder)
-        let json := (json.setObjVal! "issuer" (toJson issuer)).setObjVal! "paymentDate" (toJson date)
+      (directObligation.toList.map fun p =>
+        let json := (toJson p.payment).setObjVal! "shareholder" (toJson p.shareholder)
+        let json := (json.setObjVal! "issuer" (toJson p.issuer)).setObjVal! "paymentDate" (toJson p.paymentDate)
+        let json := p.unadjustedPurchasedStockCost.elim json
+          (fun amount => json.setObjVal! "unadjustedPurchasedStockCost" (toJson amount))
         ("directPurchaseObligation",json)) ++
       (match directReview with | some why => [("directReview",reviewJson why)] | none => []) ++
       (match separateReview with | some why => [("separateReview",reviewJson why)] | none => []) ++
