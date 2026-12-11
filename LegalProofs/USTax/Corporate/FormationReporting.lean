@@ -844,7 +844,7 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
   let x ← preparePreferred physical
   let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
   match result with
-  | .inKindRedemption character direct _ formal companion _ separateReview =>
+  | .inKindRedemption character direct _ formal companion _ separateReview _ =>
     validateReportedOwners x f
     let directFacts := x.inKindRedemption
     let swapped := direct.map (·.finalHoldings) |>.getD (directFacts.elim x.holdings fun r =>

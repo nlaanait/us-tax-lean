@@ -3446,9 +3446,24 @@ def check_authorities(executable: Path) -> None:
             dict(personalPurchaseObligation=True,purchaseTerms={
                 "dischargedPrimaryObligation":dict(price=119,availableEP=120)})):
             assert assess("separateSteps",**updates)["code"] == "inKindObligationFacts", updates
-        integrated_duty = assess("unresolved",personalPurchaseObligation=True,purchaseTerms=distribution(120))
-        assert integrated_duty["directReview"]["code"] == "integratedRedemptionDuty", integrated_duty
-        assert integrated_duty["separateSteps"]["purchaseObligation"]["dividend"] == 120, integrated_duty
+        for character in ("unresolved","shareholderExchange"):
+            for ep in (None, 75, 120):
+                integrated_duty = assess(character, personalPurchaseObligation=True,
+                                         purchaseTerms=distribution(ep))
+                assert integrated_duty["directReview"]["code"] == "integratedRedemptionDuty", integrated_duty
+                assert integrated_duty["shareholderExchange"] is None, integrated_duty
+                known = integrated_duty["directPurchaseObligation"]
+                assert {k: known[k] for k in ("shareholder","issuer","paymentDate")} == dict(
+                    shareholder=facts["contributor"],issuer=facts["acquirer"],paymentDate=facts["redemptionDate"]), known
+                assert known["distributionAmount"] == 120, known
+                assert known["dividend"] == ep, known
+                assert known["nondividendAmount"] == (None if ep is None else 120-ep), known
+                if character == "unresolved":
+                    monetary = {k:v for k,v in known.items() if k not in ("shareholder","issuer","paymentDate")}
+                    assert integrated_duty["separateSteps"]["purchaseObligation"] == monetary, integrated_duty
+        for terms in (dict(purchaseTerms="declinedPurchaseOption"), dict(personalPurchaseObligation=True)):
+            no_payment = assess("unresolved", **terms)
+            assert "directPurchaseObligation" not in no_payment, no_payment
         pending = run([p],[5,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
         assert pending["actualReview"]["code"] == "compoundReporting",pending
         assert pending["redemptionAlternatives"]["shareholderExchange"]["statements"]["corporationStatement"] is None, pending

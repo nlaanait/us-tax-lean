@@ -1985,6 +1985,7 @@ inductive FormationResult where
       (distribution : Option ConduitDistributionPosting)
   | inKindRedemption (character : RedemptionCharacter) (shareholderExchange separateSteps : Option RedemptionOutcome)
       (formalIssuance directCompanion : Option FormationResult) (directReview separateReview : Option FormationReview)
+      (directObligation : Option (Nat × Nat × Nat × InKindObligationPosting))
   | foreignBranchTransfer (formationBeforeBranchAdjustments : FormationResult) (branches : List BranchPosting)
   | pendingOutboundBasis (owners : List PendingOutboundBasis) (qualified : List Settlement)
       (taxable : List TaxableSettlement)
@@ -8698,9 +8699,15 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
   let swap := {direct with
     contributorStockBasis := some oldStockValue, departingRealized := some departingGain,
     departingRecognized := redemptionLoss departingGain r.departingLossAllowed, finalHoldings := directHoldings}
+  -- Wall and §301 independently characterize actual payment of the primary
+  -- obligation. The missing consideration trace affects the direct stock
+  -- exchange, without changing the paid amount or its established E&P.
+  let directObligation := if r.character != .separateSteps then
+    (duty.filter (·.distributionAmount.isSome)).map fun d => (r.contributor,r.acquirer,r.redemptionDate,d)
+    else none
   let directReview := if duty.any (·.distributionAmount.isSome) then
     some (review .gap "integratedRedemptionDuty" "§§1001, 301; Wall, 164 F.2d 462"
-      "identify the substituted consideration and the shareholder benefit if the corporate discharge forms part of the direct stock exchange")
+      "trace which property and cash satisfy the old-stock price and which property remains in the direct exchange after the issuer paid the primary obligation")
     else if r.equalizingCash > 0 && r.cashPaidToDeparting.isNone then some redemptionCashReview
     else none
   let others := x.parties.filter (·.id != r.contributor)
@@ -8714,7 +8721,7 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       holdings := directHoldings})
   if r.character == .shareholderExchange then
     return .inKindRedemption r.character (if directReview.isNone then some swap else none) none none
-      directCompanion directReview none
+      directCompanion directReview none directObligation
   let formal ← captureLeg (assessIndividualFormation {x with inKindRedemption := none})
   let rows := founderIssuanceRows formal
   let posted : Option (Nat × Nat × Nat × Int) := (do
@@ -8739,11 +8746,11 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       purchaseObligation := duty}
     return .inKindRedemption r.character (if keepDirect then some swap else none)
       (some (settleInKindDistribution r partlyKnown none)) (some formal)
-      directCompanion (if r.character == .unresolved then directReview else none) (some why)
+      directCompanion (if r.character == .unresolved then directReview else none) (some why) directObligation
   let independent := direct.afterSeparateIssue basis stockBasis acquired ((l.value : Int) - l.basis) gain
   let independent := settleInKindDistribution r {independent with purchaseObligation := duty} (some basis)
   return .inKindRedemption r.character (if keepDirect then some swap else none) (some independent)
-    (some formal) directCompanion (if r.character == .unresolved then directReview else none) none
+    (some formal) directCompanion (if r.character == .unresolved then directReview else none) none directObligation
 
 private def validateProprietaryGroup (x : Exchange) (a : RelatedAcquisition) (g : ProprietaryGroup304) :
     Except FormationReview Unit := do
