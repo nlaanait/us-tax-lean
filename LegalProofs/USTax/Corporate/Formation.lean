@@ -4763,8 +4763,10 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
   let dates := x.founderTransfers.map closingDate
   if !dates.Pairwise (· ≤ ·) || x.founderTransfers.any (fun t =>
       (awardClosing t).any (fun e =>
-        e.portfolioBeforePayment.any (·.closing != closingDate t) ||
-        e.retainedInvestmentAssetsValue.any (fun value => e.portfolioBeforePayment.all (·.otherAssetsValue < value)) ||
+        (!e.independentClosingAfterFounderIssuance &&
+          (e.portfolioBeforePayment.any (·.closing != closingDate t) ||
+            e.retainedInvestmentAssetsValue.any (fun value =>
+              e.portfolioBeforePayment.all (·.otherAssetsValue < value)))) ||
         e.closing.any (fun date =>
           !calendarDate date || date < x.date || (!e.independentClosingAfterFounderIssuance && date != x.date)))) then
     throw invalid
