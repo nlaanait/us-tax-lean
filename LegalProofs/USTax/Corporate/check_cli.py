@@ -10506,7 +10506,85 @@ def check_investment_instruments(executable: Path) -> None:
         assert amounts == expected,result
         assert result["reporting"]["actualReview"]["code"] == "successiveIssueInteraction",result
         assert result["reporting"]["corporationStatement"] is None and "successorFiling" not in result["reporting"]
+        controls = result["controlFindings"]
+        first_fails = key == "successiveMixedFirstControl"
+        assert controls == dict(originalContributors=not first_fails,successorContributors=first_fails,
+                                successorDirectTargetControl=not first_fails),result
+        condition = result["reporting"]["ifSeparateSteps"]
+        if first_fails:
+            assert "directly to the successor" in result["qualificationReview"]["reason"],result
+            assert condition["originalFiling"]["corporationStatement"] is None,result
+            successor_report = condition["successorFiling"]
+            assert successor_report["corporationStatement"]["property"]["other"] == dict(
+                marketValue=151*successor_report["amountDenominator"],
+                adjustedBasis=121*successor_report["amountDenominator"]),result
+        else:
+            assert "historic target business" in result["qualificationReview"]["reason"],result
+            original_report = condition["originalFiling"]
+            assert original_report["corporationStatement"]["property"]["other"] == dict(
+                marketValue=81*original_report["amountDenominator"],
+                adjustedBasis=original_report["amountDenominator"]),result
+            assert condition["successorFiling"]["corporationStatement"] is None,result
         observed_input_pairs[key] = [[int(v) for v in amounts],at_eighty]
+    def position(owner,stock_class,count,votes=1):
+        return dict(owner=owner,stockClass=stock_class,shares=int(count*share_multiple),votesPerShare=votes)
+
+    def issued(stock_class,count):
+        return dict(stockClass=stock_class,shares=count*share_multiple,value=count)
+
+    def two_class_filing(facts):
+        return dict(facts,classes=[*facts["classes"],dict(facts["classes"][0],stockClass=1)])
+
+    fractional_second = deepcopy(first_below)
+    later = fractional_second["successiveIssue"]
+    later["parties"][2]["issuedClasses"] = [issued(0,19),issued(1,31)]
+    later["holdings"] = [position(0,0,100),position(1,0,1),position(2,0,19),position(3,0,30),
+                         position(2,1,31,2),position(3,1,Fraction(31,4),2)]
+    later["reporting"] = two_class_filing(later["reporting"])
+
+    fractional_first = deepcopy(second_below)
+    founder = fractional_first["parties"][0]
+    founder["issuedClasses"] = [issued(0,50),issued(1,50)]
+    founder["investmentContractPrice"] = dict(classValues=[[0,40],[1,41]])
+    fractional_first["holdings"] = [
+        position(0,0,50),position(1,0,1),position(4,0,Fraction(27,2)),
+        position(0,1,50,3),position(4,1,Fraction(49,4),3)]
+    fractional_first["reporting"] = two_class_filing(fractional_first["reporting"])
+    later = fractional_first["successiveIssue"]
+    stock = later["parties"][0]["lots"][0]
+    blocks = [(0,"historical",10,40),(0,"current",11,10),(1,"historical",14,41),(1,"current",15,9)]
+    later["parties"][0]["lots"] = [dict(stock,id=lot,value=value,exposure=dict(security=dict(issuer=20,issue=c)))
+                                   for c,_,lot,value in blocks]
+    later["stockDeliveries"] = [dict(owner=0,stockClass=c,sourceContract=source,lot=lot,shares=value*share_multiple)
+                                 for c,source,lot,value in blocks]+[delivery[-1]]
+
+    for scenario,denominator,leg,name,return_id,owners,value,basis in (
+            (fractional_second,5,"successorFiling","Successor",21,{0,2},151,121),
+            (fractional_first,81,"originalFiling","Issuer",9,{0},81,1)):
+        for mode in ((),("--v1",)):
+            out = cli_json([executable,*mode],input=json.dumps(scenario),text=True)
+            assert out["amountDenominator"] == denominator and out["treatment"] == "ifSeparateSteps",out
+            original_controls = leg == "originalFiling"
+            assert out["controlFindings"] == dict(originalContributors=original_controls,
+                successorContributors=not original_controls,successorDirectTargetControl=original_controls),out
+            report = out["reporting"]
+            assert report["corporationStatement"] is None and report["actualReview"]["code"] == "successiveIssueInteraction",out
+            assert "successorFiling" not in report,out
+            terms = report["ifSeparateSteps"][leg]
+            assert terms["amountDenominator"] == denominator,out
+            corp = terms["corporationStatement"]
+            assert (corp["subject"]["name"],corp["attachToReturns"]) == (name,[return_id]),out
+            assert corp["property"]["other"] == dict(marketValue=value*denominator,adjustedBasis=basis*denominator),out
+            assert {(r["subject"]["name"],tuple(r["attachToReturns"])) for r in terms["transferorStatements"]} == {
+                (str(owner),(owner,)) for owner in owners},out
+            bare = dict(scenario,reporting=None,successiveIssue=dict(scenario["successiveIssue"],reporting=None))
+            assert cli_json([executable,*mode],input=json.dumps(bare),text=True) == {
+                k:v for k,v in out.items() if k != "reporting"},out
+
+    issuer_block = [*first_below["holdings"][:-1], dict(first_below["holdings"][-1],owner=21)]
+    acquired_control = cli_json([executable],input=json.dumps(dict(first_below,holdings=issuer_block)),text=True)
+    assert acquired_control["controlFindings"] == dict(originalContributors=False,successorContributors=True,
+                                                       successorDirectTargetControl=True),acquired_control
     for invalid,issue in (
             (dict(linked_steps,successiveIssue=None),"successiveContractControl"),
             (dict(linked_steps,integration="unresolved",successiveIssue=None),"integratedOwnership"),

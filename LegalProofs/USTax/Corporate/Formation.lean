@@ -10685,8 +10685,11 @@ private def assessCashNoncorporatePurchases (x : Exchange) (terms : List CashNon
   -- The deepest companion uses the common retained portfolio.
   return attach companion
 
-private def successiveScope := review .gap "successiveIssueInteraction" "§351(a), §368(c), Rev. Rul. 2003-51"
+private def successiveScopeMessage :=
   "determine the steps as a whole with other regimes, nonstock consideration, or a later transfer outside section 351"
+
+private def successiveScope := review .gap "successiveIssueInteraction" "§351(a), §368(c), Rev. Rul. 2003-51"
+  successiveScopeMessage
 
 private def badSuccessiveIssue := review .invalid "successiveIssueRecord" "§351(a), §368(c), Rev. Rul. 2003-51"
   "reconcile actual control snapshots, successor share lots, and the dated stock-for-property issues"
@@ -10721,6 +10724,18 @@ def successiveExchange (issue : SuccessiveIssue) (carried : List SuccessiveCarry
     reporting := issue.reporting
     auditSection351 := audit
   }
+
+/-- Target control uses the original issuer's share register, including
+any block already held by the successor. It is a different stock population
+from the successor's own §351 control test. The tender record is validated
+before either register is reported as a fact. -/
+def successiveTargetControl (x : Exchange) (issue : SuccessiveIssue) : Bool :=
+  let retained := x.holdings.filter fun h => !issue.stockDeliveries.any (fun d =>
+    d.owner == h.owner && d.stockClass == h.stockClass)
+  let acquired := issue.stockDeliveries.filterMap fun d =>
+    (x.holdings.find? (fun h => h.owner == d.owner && h.stockClass == d.stockClass)).map fun h =>
+      {h with owner := issue.secondIssuer, shares := d.shares}
+  controls [issue.secondIssuer] (retained ++ acquired)
 
 private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
     Except FormationReview FormationResult := do
@@ -10826,7 +10841,15 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
     | .qualified rows => s.parties.all (fun p => rows.any (·.owner == p.id))
     | _ => false
   if !firstControl || qs.isEmpty || !secondControl then
-    return .successiveIssue carried (some successiveScope) first second
+    let successorContributorsControl := controls (s.parties.map (·.id)) s.holdings
+    let why := if !firstControl then
+      "the original contributors fail the first issuer’s recorded control test. Identify whether the plan transfers their property directly to the successor, any downstream property disposition, and the original issuer’s actual retained property and stock"
+      else if !successorContributorsControl && successiveTargetControl x s then
+        "the successor contributors fail §351 control but the successor acquires control of the original issuer. Establish the historic target business, its continuation, the solely-voting-stock plan and which assets and stock remain substantive under Rev. Rul. 70-140 before applying §354 or a direct asset disposition"
+      else if !successorContributorsControl then
+        "the successor contributors and the disclosed target stock acquisition both fail their separate control tests. Identify other planned target shares or asset transfers, allocation and any applicable reorganization before selecting the whole transaction treatment"
+      else successiveScopeMessage
+    return .successiveIssue carried (some {successiveScope with message := why}) first second
   return .successiveIssue carried none first second
 
 private def assessFormationAtKnownValues (x : Exchange) : Except FormationReview FormationResult := do

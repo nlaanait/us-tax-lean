@@ -408,12 +408,18 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   match result with
   | .successiveIssue carried qualificationReview first second =>
     let issue := x.successiveIssue.getD default
-    Json.mkObj [("status","successiveIssue"),("authority","Rev. Rul. 2003-51; §§351, 358, 362, 368(c)"),
+    let controlFindings := Json.mkObj [
+      ("originalContributors",toJson (controls (x.parties.map (·.id)) x.holdings)),
+      ("successorContributors",toJson (controls (issue.parties.map (·.id)) issue.holdings)),
+      ("successorDirectTargetControl",toJson (successiveTargetControl x issue))]
+    let fields : List (String × Json) := [
+      ("status","successiveIssue"),("authority","Rev. Rul. 2003-51; §§351, 358, 362, 368(c)"),
       ("firstIssuer",toJson issue.firstIssuer),("secondIssuer",toJson issue.secondIssuer),("secondDate",toJson issue.secondDate),
       ("treatment",toJson (if qualificationReview.isSome then "ifSeparateSteps" else "determined")),
       ("qualificationReview",qualificationReview.elim Json.null reviewJson),
       ("originalFormation",formationJson x first),
       ("successorFormation",formationJson (successiveExchange issue carried x.auditSection351) second)]
+    Json.mkObj (if qualificationReview.isSome then fields ++ [("controlFindings",controlFindings)] else fields)
   | .noncorporatePoolAlternatives values withoutPartial interimPartial =>
     let exactValue (n : Rat) :=
       Json.mkObj [("numerator", toJson n.num), ("denominator", toJson n.den)]
@@ -792,15 +798,25 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
       match formationFiling x exact.result facts exact.denominator with
       | .ok r => filingJson r
       | .error issue => reviewJson issue
-    let report := match exact.result, (scaleExchange exact.denominator x).successiveIssue with
-      | .successiveIssue carried none _ second, some issue => match issue.reporting with
-        | none => report
-        | some facts =>
-          let successor := successiveExchange issue carried x.auditSection351
-          let later := match formationFiling successor second facts exact.denominator 1 with
-            | .ok r => filingJson {r with amountDenominator := exact.denominator}
-            | .error issue => reviewJson issue
-          some ((report.getD (Json.mkObj [])).setObjVal! "successorFiling" later)
+    let assessmentInputs := scaleExchange exact.denominator x
+    let report := match exact.result, assessmentInputs.successiveIssue with
+      | .successiveIssue carried qualification first second, some issue =>
+        let assessmentFiling (physical : Exchange) (result : FormationResult) (facts : ReportingFacts) :=
+          match formationFiling physical result facts exact.denominator 1 with
+          | .ok r => filingJson {r with amountDenominator := exact.denominator}
+          | .error problem => reviewJson problem
+        let successor := successiveExchange issue carried x.auditSection351
+        let later := issue.reporting.map (assessmentFiling successor second)
+        if qualification.isSome then
+          let originalIssue := {assessmentInputs with integration := .independent, successiveIssue := none}
+          let original := filing.map (assessmentFiling originalIssue first)
+          let separate := (original.map (fun r => ("originalFiling",r))).toList ++
+            (later.map (fun r => ("successorFiling",r))).toList
+          if separate.isEmpty then report else
+            some ((report.getD (Json.mkObj [])).setObjVal! "ifSeparateSteps" (Json.mkObj separate))
+        else match later with
+          | some r => some ((report.getD (Json.mkObj [])).setObjVal! "successorFiling" r)
+          | none => report
       | _, _ => report
     ⟨j, report⟩
 
