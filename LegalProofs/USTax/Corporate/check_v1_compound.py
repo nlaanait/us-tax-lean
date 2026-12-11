@@ -1565,16 +1565,133 @@ def check_v1_compound(executable: Path) -> None:
                         result = filed(records)
                         report = result.pop("reporting")
                         assert result == unfiled, result
+                        def check_actual(report):
+                            forms = {t["subject"]["name"]:t for t in report["transferorStatements"]}
+                            operator = forms["Operating"]
+                            assert operator["attachToReturns"] == [0], operator
+                            assert operator["property"]["other"] == dict(marketValue=100,adjustedBasis=40), operator
+                            if route == "A":
+                                assert set(forms) == {"Operating"}, forms
+                                assert report["actualReview"]["code"] == "compoundReporting", report
+                                assert report["corporationStatement"] is None,report
+                            else:
+                                assert report["actualReview"] is None,report
+                                assert set(forms) == {"Operating","Merger target"},forms
+                                assert forms["Merger target"]["property"]["other"] == dict(
+                                    marketValue=gross,adjustedBasis=40), forms
+                                assert report["corporationStatement"]["property"]["other"] == dict(
+                                    marketValue=gross+100,adjustedBasis=80),report
+                        check_actual(report)
+                        if route == "C" and common_control == 49:
+                            # Rev. Rul. 2007-8 Situation 2. B holds all 27 old survivor shares, receives 25
+                            # additional shares, and owns 52% of final Y.
+                            # The merger target transfers all its net assets
+                            # for 48% of the same voting stock.
+                            exact_plan = dict(traced_plan,targetPreDistributionHoldings=[
+                                holding(1,issued),holding(0,100-issued)])
+                            exact = dict(tx_debt,assetPlan=exact_plan,holdings=[
+                                holding(0,100-issued),holding(2,issued)],
+                                reporting=dict(records,transferors=records["transferors"][:2]))
+                            reconstruction = cli_json([executable,*mode],input=json.dumps(exact),text=True)
+                            assert reconstruction["merger"]["reorganizationType"] == "C", reconstruction
+                            assert reconstruction["merger"]["targetExchangeGain"] == 0,reconstruction
+                            check_actual(reconstruction["reporting"])
+                        if route in ("C","D") and common_control == 49:
+                            # Only the documented pre-distribution register
+                            # controls an otherwise complete §351 filing.
+                            target_shares = 40 if route == "C" else 50
+                            target_value = target_shares*per_share
+                            listed = dict(records,classes=[dict(classes[0],venue="registeredExchange")])
+                            target_part = dict(indebted,stockValue=target_value,
+                                issuedClasses=[issue(target_shares,target_value)],lots=[
+                                    dict(acquired_lots[0],value=target_value+80)])
+                            def operator_part(id_, count):
+                                value = count*per_share
+                                return dict(other,id=id_,stockValue=value,issuedClasses=[issue(count,value)],
+                                    lots=[dict(other["lots"][0],id=0 if id_==0 else 44,value=value,basis=value//2)])
+                            for original_shares in (4,5):
+                                second = 100-target_shares-original_shares
+                                finding = dict(traced_plan["acquisitiveTransfer"],
+                                    targetGroupAfter=ownership(target_shares+original_shares))
+                                charter = dict(traced_plan,acquisitiveTransfer=finding,shareholders=[
+                                    dict(owner,owner=0,sharesReceived=36,blocks=[
+                                        dict(block=1,value=36*per_share,basis=40)]),
+                                    dict(owner,sharesReceived=target_shares-36,blocks=[
+                                        dict(block=2,value=(target_shares-36)*per_share,basis=10)])],
+                                    targetPreDistributionHoldings=[
+                                        holding(1,target_shares),holding(0,original_shares),holding(4,second)])
+                                # At four per cent, owner 0 needs no record
+                                # even though it owns 40% after distribution.
+                                owners = [f for f in listed["transferors"][:2] if f["owner"]!=0 or original_shares==5]
+                                facts = dict(listed,transferors=owners+[dict(owner=4,
+                                    taxpayer=dict(name="Companion",ownReturn=4))])
+                                tx = dict(tx_debt,assetPlan=charter,reporting=facts,holdings=[
+                                    holding(0,36+original_shares),holding(2,target_shares-36),holding(4,second)],
+                                    parties=[target_part,operator_part(0,original_shares),operator_part(4,second)])
+                                timed = cli_json([executable,*mode],input=json.dumps(tx),text=True)
+                                assert timed["merger"]["reorganizationType"] == route,timed
+                                reported = timed["reporting"]
+                                assert reported["actualReview"] is None,reported
+                                assert reported["corporationStatement"] is not None,reported
+                                expected = {1,4} if original_shares==4 else {0,1,4}
+                                assert {f["attachToReturns"][0] for f in reported["transferorStatements"]} == expected,reported
                         if common_control == 49:
-                            assert report["code"]=="compoundReporting",report
                             bad = filed(dict(records,deemed304=deemed))["reporting"]
                             assert bad["code"]=="unexpectedDeemedReport",bad
+                            if route == "A":
+                                # Owner 0 receives merger stock as a shareholder
+                                # as well as stock for its own operating property.
+                                # Its Form 351 obligation must agree across both registers.
+                                source_operator = next(p for p in parties if p["id"] == 0)
+                                original_recipient, = with_purchase["assetPlan"]["shareholders"]
+                                split_plan = dict(with_purchase["assetPlan"],shareholders=[
+                                    dict(original_recipient,owner=0,sharesReceived=36,
+                                         blocks=[dict(block=1,value=360,basis=135)]),
+                                    dict(original_recipient,sharesReceived=4,
+                                         blocks=[dict(block=2,value=40,basis=15)])])
+                                listed = dict(records,classes=[dict(classes[0],venue="registeredExchange")],
+                                    transferors=records["transferors"]+[dict(owner=4,
+                                        taxpayer=dict(name="Companion",ownReturn=4))])
+                                for shares in (4,5):
+                                    def operating(owner,count):
+                                        lot, = source_operator["lots"]
+                                        return dict(source_operator,id=owner,stockValue=10*count,
+                                            lots=[dict(lot,id=lot["id"] if owner==0 else 44,
+                                                       value=10*count,basis=4*count)],
+                                            issuedClasses=[dict(stockClass=0,shares=count,value=10*count)])
+                                    changed = dict(with_purchase,assetPlan=split_plan,reporting=listed,
+                                        holdings=[holding(0,36+shares),holding(2,4),holding(4,40-shares),holding(8,20)],
+                                        parties=[p for p in parties if p["id"]!=0]+[operating(0,shares),operating(4,40-shares)])
+                                    both = cli_json([executable,*mode],input=json.dumps(changed),text=True)["reporting"]
+                                    expected = {4} if shares == 4 else {0,4}
+                                    assert {t["attachToReturns"][0] for t in both["transferorStatements"]} == expected,both
+                                    assert both["corporationStatement"] is None,both
+                                    if shares == 5:
+                                        def file_with(facts):
+                                            tx = dict(changed,reporting=facts)
+                                            return cli_json([executable,*mode],input=json.dumps(tx),text=True)["reporting"]
+                                        for label in ("missing", "malformed", "mixed"):
+                                            owners = list(listed["transferors"])
+                                            if label == "missing":
+                                                owners = [p for p in owners if p["owner"] != 0]
+                                            elif label == "malformed":
+                                                owners[0] = dict(owners[0],taxpayer=dict(name="  ",ownReturn=0))
+                                            else:
+                                                owners[0] = dict(owners[0],mixedListingRule="publicThreshold")
+                                            checked = file_with(dict(listed,transferors=owners))
+                                            assert checked["actualReview"]["code"] == (
+                                                "reportMixedRule" if label == "mixed" else "reportIdentity"), checked
+                                            assert [r["attachToReturns"] for r in checked["transferorStatements"]] == [[4]],checked
+                                        for claimed in ([9,9],[0]):
+                                            checked = file_with(dict(listed,completeAttachmentsOn=claimed))
+                                            assert checked["actualReview"]["code"] == "reportAttachment",checked
+                                            assert len(checked["transferorStatements"]) == 2,checked
+                                            assert checked["corporationExceptionReturns"] == [],checked
                         else:
-                            assert report["actualReview"]["code"]=="compoundReporting",report
                             assert report["deemedReview"]["code"]=="deemedIssueRecords",report
                             formed = filed(dict(records,deemed304=deemed))["reporting"]
-                            assert formed["actualReview"]["code"]=="compoundReporting",formed
-                            assert formed["corporationStatement"] is None and formed["deemedReview"] is None,formed
+                            check_actual(formed)
+                            assert formed["deemedReview"] is None,formed
                             stock_statement = formed["deemedContribution"]["corporationStatement"]
                             assert stock_statement["property"]["other"]==dict(marketValue=100,adjustedBasis=40),stock_statement
                             assert [t["name"] for t in stock_statement["counterparties"]]==["Stock seller"],stock_statement

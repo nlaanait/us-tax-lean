@@ -184,6 +184,9 @@ private def makeStatement (transferor : Bool) (p : ReportTaxpayer) (returns : Li
     else "STATEMENT PURSUANT TO § 1.351-3(b) BY " ++ id ++ ", A TRANSFEREE CORPORATION"
   ⟨title,p,returns,others,[date],if historical.isSome then none else some totals,historical,rulings⟩
 
+private def reportAttachmentIssue := review .invalid "reportAttachment" "Reg. §1.351-3(c)"
+  "a complete attached significant-transferor statement must be on this corporation or shareholder return for the same exchange"
+
 private def statementSet (x : Exchange) (f : ReportingFacts) (transfers : List OwnerReportProperty) :
     Except FormationReview StatementSet351 := do
   if f.grandfatheredAgreement && x.agreementDate.any (· ≥ 20160328) then
@@ -206,7 +209,7 @@ private def statementSet (x : Exchange) (f : ReportingFacts) (transfers : List O
   let companyReturns := f.acquirer.returns
   if !f.completeAttachmentsOn.Nodup || !f.completeAttachmentsOn.all (fun id =>
       companyReturns.contains id && statements.any (fun s => s.attachToReturns.contains id)) then
-    throw (review .invalid "reportAttachment" "Reg. §1.351-3(c)" "a complete attached significant-transferor statement must be on this corporation or shareholder return for the same exchange")
+    throw reportAttachmentIssue
   let outstanding := companyReturns.filter (fun id => !f.completeAttachmentsOn.contains id)
   let full := makeStatement false f.acquirer companyReturns (statements.map (·.subject)) x.date totals
     (if f.grandfatheredAgreement then some aggregate else none) f.rulings
@@ -478,6 +481,73 @@ private def deemedSellerParcels (x : Exchange) (owner : Nat) (posting : RelatedP
   let some lot := transferor.lots.find? (·.id == posting.lot) | throw compoundReport
   return [(owner,lot,categories)]
 
+/-- Rev. Rul. 2007-8, Situation 2 treats the target and the companion
+property contributor as one §351 exchange despite the target's §361 treatment.
+For a traced domestic stock-only target, use the documented issue register
+before liquidation and include its pre-transfer property under §1.351-3(b)(3).
+When a complete statement still depends on timing, retain owner forms common
+to the physical and reconstructed issue registers. -/
+private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
+    (qualified : List Settlement) (f : ReportingFacts) (units : Nat) :
+    Except FormationReview Filing351 := do
+  let some plan := x.assetPlan | throw compoundReport
+  validateReportedOwners x f
+  let issueHoldings ← directMergerIssueHoldings x posting.target plan.stockClass posting.shareholders
+  -- An open corporate aggregate cannot support the attachment exception.
+  -- Still surface invalid claims and retain established owner statements.
+  let attachmentIssue := if !f.completeAttachmentsOn.Nodup ||
+    !f.completeAttachmentsOn.all f.acquirer.returns.contains then some reportAttachmentIssue else none
+  let records := {f with completeAttachmentsOn := []}
+  let screen := fun (register : Exchange) owner =>
+    let supplied := f.transferors.find? (·.owner == owner)
+    if supplied.any (fun t => !validTaxpayer t.taxpayer) then .error reportIdentityIssue
+    else reportingTaxpayer register f owner
+  let statementsAt := fun (register : Exchange) (additional : List OwnerReportProperty) => do
+    let rows := (qualified.filter hasReportableProperty).map fun q => (q, screen register q.owner)
+    let added := additional.map fun q => (q, screen register q.owner)
+    let known := (rows.filter fun (_,outcome) => outcome.isOk).map Prod.fst
+    let knownAdditional := (added.filter fun (_,outcome) => outcome.isOk).map Prod.fst
+    let issues := (rows.map Prod.snd ++ added.map Prod.snd).filterMap fun result => match result with
+      | .ok _ => none
+      | .error issue => some issue
+    return (← actualStatements register (.qualified known) records [] units knownAdditional, issues)
+  let chooseIssue := fun (issues : List FormationReview) => (attachmentIssue.orElse
+    (fun _ => issues.find? (·.kind == .invalid))).orElse (fun _ => issues.head?)
+  let atIssue := {x with holdings := issueHoldings}
+  let key := fun (h : Holding) => (h.owner,h.stockClass)
+  let sameRegister := plan.targetPreDistributionHoldings.any fun supplied =>
+    supplied.length == issueHoldings.length &&
+      supplied.all (fun h => issueHoldings.any (fun k => key h == key k && h == k))
+  let owners := posting.target :: qualified.map (·.owner)
+  let targetProperty : Option OwnerReportProperty := do
+    let t ← x.parties.find? (·.id == posting.target)
+    if x.foreignParty || x.international.isSome || !sameRegister ||
+        !(posting.reorganizationType == "C" || posting.reorganizationType == "D") ||
+        plan.targetDivisiveDistribution.any (·.jointlyQualifies) ||
+        posting.targetExchangeGain != some 0 || !controls owners issueHoldings ||
+        !issueHoldings.any (fun h => h.owner == posting.target && h.stockClass == plan.stockClass &&
+          h.votesPerShare > 0) || t.stockValue == 0 || t.cash + t.otherBoot != 0 ||
+        (t.lots.map (·.value)).sum ≤ t.debt ||
+        t.lots.any (fun l => l.basis > l.value) then none else
+    let original := t.lots.foldl (fun (totals : ReportAmount) l =>
+      totals.add ⟨l.value*units,l.basis*units⟩) {}
+    some ⟨t.id,reportLot original false false false,original⟩
+  if let some target := targetProperty then
+    let (supported,reportIssues) ← statementsAt atIssue [target]
+    let known := withoutCorporateStatement supported
+    if let some issue := chooseIssue reportIssues then
+      return {toStatementSet351 := known, actualReview := some issue}
+    match actualStatements atIssue (.qualified qualified) f [] units [target] with
+    | .ok complete => return {toStatementSet351 := complete}
+    | .error why => return {toStatementSet351 := known, actualReview := some why}
+  let (physical,physicalIssues) ← statementsAt x []
+  let (issued,issuedIssues) ← statementsAt atIssue []
+  let established := physical.transferorStatements.filter issued.transferorStatements.contains
+  let known := withoutCorporateStatement {physical with transferorStatements := established}
+  let unresolved := {compoundReport with message :=
+    "establish whether the merger target also belongs on the transferee statement and reconcile any change in significant transferor status across the merger share distribution"}
+  return {toStatementSet351 := known, actualReview := some ((chooseIssue (physicalIssues ++ issuedIssues)).getD unresolved)}
+
 private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companion : Option FormationResult)
     (f : ReportingFacts) (denominator : Nat) : Except FormationReview Filing351 := do
   if let .relatedRedemption r := purchase then
@@ -508,12 +578,17 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
   -- The undetermined cash seller remains an identified transaction party.
   -- The companion postings govern whose property enters actual statements.
   let actualSource := if x.relatedAcquisition.isNone then {rest with parties := x.parties} else rest
-  let actual := if rest.parties.isEmpty then .ok emptyStatements else
-    companion.elim (.ok emptyStatements) fun c => match c with
-      | .undeterminedLeg issue => .error issue
-      | _ => actualStatements actualSource c f [] (parcelUnits rest denominator)
+  let actual : Except FormationReview Filing351 := do
+    if rest.parties.isEmpty then return {toStatementSet351 := emptyStatements}
+    let some c := companion | return {toStatementSet351 := emptyStatements}
+    let units := parcelUnits rest denominator
+    match c with
+    | .undeterminedLeg issue => throw issue
+    | .directReorganization posting (some (.qualified qualified)) =>
+      mergerCompanionFiling actualSource posting qualified f units
+    | _ => return {toStatementSet351 := ← actualStatements actualSource c f [] units}
   let base : Filing351 := match actual with
-    | .ok report => {toStatementSet351 := report}
+    | .ok report => report
     | .error issue => {toStatementSet351 := emptyStatements, actualReview := some issue}
   match purchase with
   | .relatedRedemption r =>
@@ -532,7 +607,7 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
   | .undeterminedLeg issue => return {base with deemedReview := some issue}
   | _ => throw compoundReport
   if f.deemed304.isSome then throw unexpectedIssue
-  return {toStatementSet351 := ← actual}
+  return ← actual
 
 /-- Use the original debtor lot IDs to exclude only the portions exchanged for
 creditor shares. The same computation applies after an earlier §304 purchase. -/
@@ -939,6 +1014,8 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       let basisReview := if let [row] := pending then row.basisIssue else compoundReport
       if qualified.isEmpty then throw compoundReport
       partialIssuanceStatements x qualified f (pending.map (·.owner)) basisReview units
+    | .directReorganization posting (some (.qualified qualified)) =>
+      mergerCompanionFiling x posting qualified f units
     | _ => directIssuanceStatements x result f units
 
 private def separateAwardRecords (f : ReportingFacts) (records : Option IssueStatementFacts)

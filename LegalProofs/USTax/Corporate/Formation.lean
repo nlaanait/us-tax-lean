@@ -3072,6 +3072,14 @@ private def controlTable (x : Exchange) : Except FormationReview (List Holding) 
     if !alreadyHeld then table := {held with owner := d.corporateTransferor, shares := d.shares} :: table
   return table.filter (fun h => h.shares > 0)
 
+/-- At the companion issue the target holds the new merger shares.
+Reconstruct that view using only the plan's identified distributions. -/
+def directMergerIssueHoldings (x : Exchange) (target stockClass : Nat)
+    (holders : List MergerHolderPosting) : Except FormationReview (List Holding) := do
+  let dists := (holders.filter (·.sharesReceived > 0)).map fun h =>
+    (⟨target,h.owner,stockClass,h.sharesReceived,none⟩ : ShareDistribution)
+  controlTable {x with distributions := dists}
+
 private def checkTransferorIds (x : Exchange) : Except FormationReview Unit := do
   if x.parties.isEmpty || !(x.parties.map (·.id)).Nodup then throw (review .invalid "transferorIdentity" "§351(a)" "invalid or duplicate transferor")
   if !(x.parties.flatMap (fun p => p.lots.map (·.id))).Nodup then throw (review .invalid "lotIdentity" "§351(a)" "repeated asset lot")
@@ -6559,11 +6567,10 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       h.stockValue*shares != t.stockValue*h.sharesReceived) ||
       (!t.issuedClasses.isEmpty && t.issuedClasses != [⟨m.stockClass,shares,t.stockValue⟩]) then
     throw (review .invalid "mergerStockTrace" "§354, §358" "reconcile all shareholder consideration to one issued common class with a consistent per-share value")
-  let dists := (holders.filter (·.sharesReceived > 0)).map fun h => (⟨t.id,h.owner,m.stockClass,h.sharesReceived,none⟩ : ShareDistribution)
   if x.holdings.any (fun h => h.shares == 0 || x.holdings.any (fun k =>
       h.stockClass == k.stockClass && h.votesPerShare != k.votesPerShare)) then
     throw (review .invalid "mergerCapTable" "§351(c)(1)" "reconcile positive outstanding shares and consistent class voting rights")
-  let table ← controlTable {x with distributions := dists}
+  let table ← directMergerIssueHoldings x t.id m.stockClass holders
   if let some snapshot := m.targetPreDistributionHoldings then
     let targetBlock := fun (rows : List Holding) => rows.filter (·.owner == t.id)
     if !(snapshot.map (fun h => (h.owner,h.stockClass))).Nodup ||
