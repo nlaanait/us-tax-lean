@@ -6741,9 +6741,12 @@ private def assessMergerAndStockPurchase (x : Exchange) (m : DirectAssetPlan) :
   let purchase ← if x.relatedAcquisition.isSome then captureLeg (assessSingleAcquisition sale) else do
     let .stocklessReferral .. ← formProportionate sale | throw mergerGap
     pure (.undeterminedLeg stockPurchaseOwnership)
-  let plan ← assessMerger {x with
+  let remaining := {x with
     relatedAcquisition := none, parties := x.parties.filter (·.id != seller.id),
-    existingAssets := x.existingAssets ++ [⟨m.acquirer,stock.exposure,stock.value⟩]} m
+    existingAssets := x.existingAssets ++ [⟨m.acquirer,stock.exposure,stock.value⟩]}
+  let plan ← match purchase with
+    | .undeterminedLeg _ => assessMerger remaining m
+    | _ => captureLeg (assessMerger remaining m)
   return .stockPurchaseWithFormation purchase plan
 
 /-- Carry the retained property-issue blocks into the final founder register.

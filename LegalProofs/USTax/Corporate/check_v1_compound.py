@@ -1894,6 +1894,28 @@ def check_v1_compound(executable: Path) -> None:
     complete_purchase = dict(purchase,redemption=redemption())
     source = dict(tx_debt,parties=[*tx_debt["parties"],cash_stock_seller],
                   relatedAcquisition=complete_purchase)
+    complete = run(source)
+    assert complete["status"] == "stockPurchaseWithFormation", complete
+    separate_sale = complete["stockPurchase"]
+    filing = dict(acquirer=dict(name="Survivor",ownReturn=9),
+                  transferors=[dict(owner=o,taxpayer=dict(name=str(o),ownReturn=o)) for o in (0,1,7)],
+                  classes=[dict(stockClass=0,valuePerShare=per_share,venue="neither")],
+                  rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    for changes, expected in ((dict(commonRequirements=False), "reorganization"),
+                              (dict(commonRequirements=None), "mergerFindings")):
+        pending_plan = dict(source, assetPlan=dict(source["assetPlan"], **changes))
+        for mode in ([], ["--v1"]):
+            compound = cli_json([executable,*mode],input=json.dumps(pending_plan),text=True)
+            assert compound["status"] == "stockPurchaseWithFormation", compound
+            assert compound["stockPurchase"] == separate_sale, compound
+            assert compound["formation"]["code"] == expected, compound
+            filed = cli_json([executable,*mode],input=json.dumps(dict(pending_plan,reporting=filing)),text=True)
+            report = filed.pop("reporting")
+            assert filed == compound, filed
+            assert report["actualReview"]["code"] == expected, report
+    # A rejected merger register is still an input error even when the sale is complete.
+    bad_target = run(dict(source, assetPlan=dict(source["assetPlan"], target=999)))
+    assert (bad_target["kind"], bad_target["code"]) == ("invalid", "mergerTarget"), bad_target
     malformed_price = dict(source,parties=[*tx_debt["parties"],dict(cash_stock_seller,cash=99)])
     malformed_owner = dict(source,parties=[*source["parties"],dict(cash_stock_seller,
         lots=[dict(selling_lot,id=36)])])
