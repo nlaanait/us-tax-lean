@@ -440,21 +440,30 @@ private def withZeroValueHistory (j : Json) (history : List (Nat × ZeroValueFac
 private def issuanceZeroValueHistory (x : Exchange) : List (Nat × ZeroValueFact) :=
   x.parties.flatMap fun p => (p.zeroValueFacts.getD []).map (fun f => (p.id,f))
 
+private def unpricedShareAllotmentsJson (issues : List (Nat × List (Nat × Nat))) : Json :=
+  toJson (issues.map fun (issue : Nat × List (Nat × Nat)) =>
+    let classes := issue.2.map fun (row : Nat × Nat) =>
+      Json.mkObj [("stockClass",toJson row.1),("shares",toJson row.2)]
+    Json.mkObj [("owner",toJson issue.1),("classes",toJson classes)])
+
 private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   match result with
   | .separateContractClosings first second =>
     let evidence := x.separateContractClosings.getD default
-    let (early,late) := (separateContractExchanges x evidence).toOption.getD (.ok x,.ok x)
+    let (early,late,unpriced) := (separateContractExchanges x evidence).toOption.getD (.ok x,.ok x,[])
     let firstView := match early with
       | .ok view => withZeroValueHistory (formationJson view first) (issuanceZeroValueHistory view)
       | .error _ => formationJson x first
     let secondView := match late with
       | .ok view => withZeroValueHistory (formationJson view second) (issuanceZeroValueHistory view)
       | .error _ => formationJson x second
+    let secondFields := [("date",toJson x.date),("assessment",secondView)]
+    let secondFields := if unpriced.isEmpty then secondFields else
+      secondFields ++ [("unpricedShareAllotments",unpricedShareAllotmentsJson unpriced)]
     Json.mkObj [
       ("status","separateContractClosings"),
       ("firstClosing",Json.mkObj [("date",toJson evidence.firstDate),("assessment",firstView)]),
-      ("secondClosing",Json.mkObj [("date",toJson x.date),("assessment",secondView)])]
+      ("secondClosing",Json.mkObj secondFields)]
   | .successiveIssue carried qualificationReview first second =>
     let issue := x.successiveIssue.getD default
     let controlFindings := Json.mkObj [
@@ -886,7 +895,7 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
       | .separateContractClosings first second, some evidence =>
         match separateContractExchanges assessmentInputs evidence with
         | .error issue => some (reviewJson issue)
-        | .ok (early,late) =>
+        | .ok (early,late,_) =>
           let closing (view : Exchange) (result : FormationResult) (facts : ReportingFacts) :=
             match formationFiling view result facts exact.denominator 1 with
             | .ok r => filingJson {r with amountDenominator := exact.denominator}

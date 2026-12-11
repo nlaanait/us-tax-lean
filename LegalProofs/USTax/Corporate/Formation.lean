@@ -11400,6 +11400,29 @@ private def matchesContractIssue (before after : List Holding) (parties : List T
       h.shares > 0 && h.shares == old + issued &&
         !after.any (fun k => k.stockClass == h.stockClass && k.votesPerShare != h.votesPerShare)
 
+/-- With no interim share movements, subtract the opening shares and any
+already identified allotment from the actual post-issue class count. A
+sole remaining class takes the separately known issue value. Multiple
+classes still need a price breakdown, but their physical counts reconcile
+the register before that price question is reported. -/
+private def inferContractCompanionIssue (before after : List Holding)
+    (p : Transferor) : Transferor × Bool :=
+  if p.stockValue == 0 || !p.issuedClasses.isEmpty then (p,false)
+  else
+    let candidates := after.filterMap fun h =>
+      if h.owner != p.id then none else
+        let prior := (before.find? (fun k => k.owner == p.id && k.stockClass == h.stockClass)).elim 0 (·.shares)
+        let traced := (p.propertyIssueClasses.find? (·.stockClass == h.stockClass)).elim 0 (·.shares)
+        let remaining := h.shares-prior-traced
+        if remaining == 0 then none else some (⟨h.stockClass,remaining,0⟩ : IssuedClass)
+    match candidates with
+    | [one] =>
+      if p.preferredIssues.isEmpty && p.nonqualifiedPreferred == 0 && p.issuerDebtFacts.isNone &&
+          p.restrictedServiceAwards.all List.isEmpty then
+        ({p with issuedClasses := [{one with value := p.stockValue}]},false)
+      else ({p with issuedClasses := candidates},true)
+    | _ => ({p with issuedClasses := candidates},true)
+
 /-- With no alternate portfolio, omitted operating parcels can only
 increase the denominator. Do not infer an asset percentage from a supplied
 potential owner whose stock or cash is partitioned by a different regime. -/
@@ -11457,7 +11480,8 @@ private def splitDatedZeroContract (p : Transferor) (historicalFirst : Bool) (da
 
 /-- Both output and filing paths use the same actual transaction ledger. -/
 def separateContractExchanges (x : Exchange) (e : SeparateContractClosings) :
-    Except FormationReview (Except FormationReview Exchange × Except FormationReview Exchange) := do
+    Except FormationReview
+      (Except FormationReview Exchange × Except FormationReview Exchange × List (Nat × List (Nat × Nat))) := do
   validateExchangeContext x
   if e.independentClosingsReference.trimAscii.isEmpty || !calendarDate e.firstDate || e.firstDate >= x.date then
     throw invalidContractClosingRegister
@@ -11484,9 +11508,6 @@ def separateContractExchanges (x : Exchange) (e : SeparateContractClosings) :
     review .missing "contractClosingControl" "§351(a), §368(c)"
       "supply the actual legal ownership registers immediately before and after the first independently dated issue")
   checkTransferorIds x
-  if x.parties.any (fun q => q.id != e.owner && q.stockValue > 0 && q.issuedClasses.isEmpty) then
-    throw (review .missing "contractClosingShares" "§351(a), §368(c)"
-      "identify the actual stock allotments of each companion transferor at the later closing")
   let some p := x.parties.find? (·.id == e.owner) | throw invalidContractClosingRegister
   if !p.zeroContractPriceScope then throw worthlessLotIssue
   if p.investmentContractPrice.any (fun c =>
@@ -11508,11 +11529,13 @@ def separateContractExchanges (x : Exchange) (e : SeparateContractClosings) :
     date := e.firstDate, agreementDate := none, parties := [early], holdings := firstHoldings,
     investment := e.firstInvestment.getD {}, existingAssets := e.firstExistingAssets.getD [],
     postLookThrough := e.firstPostLookThrough, reporting := none, separateContractClosings := none}
+  let laterIssues := x.parties.map fun q =>
+    if q.id == p.id then (late,false) else inferContractCompanionIssue first.holdings x.holdings q
   let second : Exchange := {x with
-    parties := x.parties.map (fun q => if q.id == p.id then late else q),
-    separateContractClosings := none, reporting := none}
+    parties := laterIssues.map Prod.fst, separateContractClosings := none, reporting := none}
   if early.lots.any (fun l => !calendarDate l.acquired || l.acquired > first.date) ||
       !matchesContractIssue opening first.holdings first.parties ||
+      laterIssues.any (fun (q,unpriced) => unpriced && q.issuedClasses.isEmpty) ||
       !matchesContractIssue first.holdings second.holdings second.parties then
     throw invalidContractClosingRegister
   let earlyView := if (e.firstExistingAssets.isNone || e.firstInvestment.isNone) &&
@@ -11520,22 +11543,28 @@ def separateContractExchanges (x : Exchange) (e : SeparateContractClosings) :
     .error (review .missing "firstContractClosingPortfolio" "§351(e)(1), Reg. §1.351-1(c)"
       "establish the earlier investment facts and the other assets present immediately after the first issuance")
     else .ok first
+  if e.earlierLotValuesAtSecond.any (fun retained =>
+      !(retained.map Prod.fst).Nodup || retained.length != early.lots.length ||
+        !retained.all (fun (id,_) => early.lots.any (·.id == id))) then
+    throw invalidContractClosingRegister
+  let pendingClasses := laterIssues.filterMap fun (q,unpriced) =>
+    if unpriced then some (q.id,q.issuedClasses.map fun c => (c.stockClass,c.shares)) else none
+  if !pendingClasses.isEmpty then
+    return (earlyView,.error (review .missing "contractClosingShares" "§351(a), §368(c)"
+      "identify the later shares issued for the companion’s property and reconcile their issue-date value by class"),pendingClasses)
   let some retained := e.earlierLotValuesAtSecond | do
     if !controls (second.parties.map (·.id)) second.holdings ||
-        earlierPortfolioImmaterial early second then return (earlyView,.ok second)
+        earlierPortfolioImmaterial early second then return (earlyView,.ok second,[])
     return (earlyView,.error (review .missing "contractClosingPortfolio" "§351(e)(1), Reg. §1.351-1(c)"
-      "identify the earlier parcels retained or disposed of and value each retained parcel at the later closing"))
-  if !(retained.map Prod.fst).Nodup || retained.length != early.lots.length ||
-      !retained.all (fun (id,_) => early.lots.any (·.id == id)) then
-    throw invalidContractClosingRegister
+      "identify the earlier parcels retained or disposed of and value each retained parcel at the later closing"),[])
   let earlierPositions := early.lots.filterMap fun lot => do
     let value ← (retained.lookup lot.id).join
     return (⟨e.owner,lot.exposure,value⟩ : Position)
-  return (earlyView,.ok {second with existingAssets := x.existingAssets ++ earlierPositions})
+  return (earlyView,.ok {second with existingAssets := x.existingAssets ++ earlierPositions},[])
 
 private def assessFormationAtKnownValues (x : Exchange) : Except FormationReview FormationResult := do
   if let some e := x.separateContractClosings then
-    let (first,second) ← separateContractExchanges x e
+    let (first,second,_) ← separateContractExchanges x e
     let assess := fun view => do
       match assessPoolAlternatives view (assessHistoricalSurrender view) with
       | .ok result => pure result

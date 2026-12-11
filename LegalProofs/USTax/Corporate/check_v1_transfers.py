@@ -1147,8 +1147,25 @@ def check_v1_transfers(executable: Path):
     for register in ("openingHoldings","firstHoldings"):
         missing_register = run([a25,linked],final,separateContractClosings=dict(closing,**{register:None}))
         assert (missing_register["kind"],missing_register["code"]) == ("missing","contractClosingControl"),missing_register
-    missing_shares = run([dict(a25,issuedClasses=[]),linked],final,separateContractClosings=closing)
-    assert (missing_shares["kind"],missing_shares["code"]) == ("missing","contractClosingShares"),missing_shares
+    for audit in (False,True):
+        high, registered = contract_sequence(True,65)
+        explicit = run([a25,linked],high,separateContractClosings=registered,
+                       audit=audit,reporting=filing_facts)
+        recovered = run([dict(a25,issuedClasses=[]),linked],high,separateContractClosings=registered,
+                        audit=audit,reporting=filing_facts)
+        assert recovered == explicit,recovered
+        two_classes = [dict(h,shares=20) if h["owner"] == 0 else h for h in high]+[holding(0,5,stock_class=3)]
+        pending_classes = run([dict(a25,issuedClasses=[]),linked],two_classes,
+                              separateContractClosings=registered,audit=audit,reporting=filing_facts)
+        assert pending_classes["firstClosing"] == explicit["firstClosing"],pending_classes
+        assert pending_classes["reporting"]["firstClosing"] == explicit["reporting"]["firstClosing"],pending_classes
+        later = pending_classes["secondClosing"]
+        assert (later["assessment"]["kind"],later["assessment"]["code"]) == ("missing","contractClosingShares"),later
+        assert later["unpricedShareAllotments"] == [dict(owner=0,classes=[
+            dict(stockClass=0,shares=20),dict(stockClass=3,shares=5)])],later
+        absent = run([dict(a25,issuedClasses=[]),linked],[h for h in high if h["owner"] != 0],
+                     separateContractClosings=registered,audit=audit)
+        assert (absent["kind"],absent["code"]) == ("invalid","contractClosingRegister"),absent
     missing_portfolio = run([a25,linked],final,separateContractClosings=dict(
         closing,earlierLotValuesAtSecond=None))
     assert missing_portfolio["firstClosing"]["assessment"]["status"] == "taxable",missing_portfolio
