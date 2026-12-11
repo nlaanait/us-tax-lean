@@ -706,20 +706,51 @@ def check_v1_transfers(executable: Path):
     definitely_below = run([a25,b20],sold_out,**binding)
     assert definitely_below["status"] == "pendingZeroOwners", definitely_below
     assert gain(definitely_below["companions"],0) == 60, definitely_below
-    # Even if the disputed owner's operating assets never enter the asset
-    # denominator, $400 of securities with $100 of established operating
-    # assets is only 80%. If control fails for everyone, even $401 cannot
-    # affect the independent founder. Check both reporting interfaces.
-    for invested,register,audit in product((30,400,401),(settled_register,sold_out),(False,True)):
+    # The $100 of conveyed operating property is in the closing portfolio
+    # in both control views. Investing $800 is exactly 80% of $1,000.
+    for invested,register,audit in product((30,400,401,800,801),(settled_register,sold_out),(False,True)):
         portfolio = run([a25,b20],register,audit=audit,**binding,
             existingAssets=[dict(owner=9,value=invested,exposure={"security":dict(issuer=10,issue=0)})])
+        assert portfolio["status"] == "pendingZeroOwners" and portfolio["review"]["code"] == "bindingZeroStockDelivery"
         if register == sold_out:
-            assert portfolio["status"] == "pendingZeroOwners" and gain(portfolio["companions"],0) == 60,portfolio
-        elif invested <= 400:
-            assert portfolio["review"]["code"] == "bindingZeroStockDelivery",portfolio
+            assert gain(portfolio["companions"],0) == 60,portfolio
+        elif invested <= 800:
             assert [gain(portfolio[key],0) for key in ("ifNoneQualify","ifAllEligibleQualify")] == [60,0],portfolio
         else:
-            assert (portfolio["kind"],portfolio["code"]) == ("gap","worthlessLot"),portfolio
+            assert gain(portfolio["ifNoneQualify"],0) == 60,portfolio
+            assert portfolio["ifAllEligibleQualify"]["code"] == "poolExposureChange",portfolio
+            for diversifies in (False,True):
+                established = run([a25,b20],register,audit=audit,**binding,
+                    investment=dict(example["investment"],existingPoolDiversifies=diversifies),
+                    existingAssets=[dict(owner=9,value=invested,exposure={"security":dict(issuer=10,issue=0)})])
+                assert gain(established["ifAllEligibleQualify"],0) == (60 if diversifies else 0),established
+
+    outside_barter = party(8,[dict(lot(81,100,40),exposure={"operating":dict(identity=81)})],
+        cash=30,otherBoot=70,distributedAssets=[dict(lot=82,value=70,basis=20)],
+        propertyBarters=[dict(surrenderedLot=81,receivedLot=82,surrenderedKind="equipment",receivedKind="equipment")])
+    for reversed_parties, sold in product((False,True),(3,4)):
+        cap = [holding(0,25),holding(1,24-sold),holding(1,2,stock_class=1),
+               holding(2,9),holding(3,sold)]
+        people = [outside_barter,a25,b20]
+        if reversed_parties:
+            people.reverse()
+        compound = run(people,cap,audit=True,**binding,
+                       bindingOldShareSale=dict(approval,shares=sold,cashPaidToSeller=4*sold))
+        assert compound["status"] == "propertyBarters",compound
+        settled = compound["companion"]
+        units = compound["amountDenominator"]
+        assert Fraction(gain(settled,0),units) == (0 if sold==3 else 60),settled
+        barter_row, = compound["barters"]
+        assert (barter_row["owner"],barter_row["surrenderedLot"],barter_row["receivedLot"]) == (8,81,82)
+        assert Fraction(barter_row["transferor"]["recognized"],units) == 60
+        assert Fraction(barter_row["corporation"]["recognized"],units) == 50
+
+    # This separately traced zero allotment also carries a preferred
+    # component; its ordinary pooled-price election has not been established.
+    preferred = dict(b20,stockValue=75,nonqualifiedPreferred=5,
+                     issuedClasses=[dict(b20["issuedClasses"][0],value=75)])
+    pending_preferred = run([a25,preferred],settled_register)
+    assert (pending_preferred["kind"],pending_preferred["code"]) == ("gap","worthlessLot"),pending_preferred
 
     # A sale of the entire newly issued nonvoting block can leave the
     # contributor with only its old nonvoting holdings for §368(c).
@@ -771,6 +802,13 @@ def check_v1_transfers(executable: Path):
             assert Fraction(priced["bindingNewShareSale"]["cashPaidToSeller"],units) == 79, priced
             if qualifies:
                 assert Fraction(gain(priced,1),units) == 20, priced
+        if nonvoting in (79,80):
+            combined = run([*people,outside_barter],final_register,audit=True,
+                           bindingNewShareSale=record,**binding)
+            assert combined["status"] == "propertyBarters",combined
+            units = combined["amountDenominator"]
+            assert Fraction(gain(combined["companion"],0),units) == (0 if qualifies else 60),combined
+            assert Fraction(combined["barters"][0]["transferor"]["recognized"],units) == 60
         if nonvoting in (79,80):
             facts = dict(acquirer=dict(name="Issuer",ownReturn=9),transferors=[
                 dict(owner=0,taxpayer=dict(name="Contributor",ownReturn=8)),

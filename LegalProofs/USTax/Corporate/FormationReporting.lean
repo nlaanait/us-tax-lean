@@ -73,9 +73,8 @@ private def validateReportedOwners (x : Exchange) (f : ReportingFacts) : Except 
 
 private def validateReportClasses (x : Exchange) (f : ReportingFacts) : Except FormationReview Unit := do
   let classes := f.classes.map (·.stockClass)
-  if !classes.Nodup || !f.classes.any (·.valuePerShare > 0) ||
-      !classes.all (fun c => x.holdings.any (·.stockClass == c)) then
-    throw (review .invalid "reportClasses" "Reg. §1.351-3(d)" "identify every reported outstanding class once and supply a positive value for at least one class")
+  if !classes.Nodup || !classes.all (fun c => x.holdings.any (·.stockClass == c)) then
+    throw (review .invalid "reportClasses" "Reg. §1.351-3(d)" "identify each reported outstanding stock class only once")
 
 private def reportClassEvidence := review .missing "reportClassEvidence" "Reg. §1.351-3(d)"
   "supply the unresolved listing venue or value per share when the ownership threshold can change"
@@ -109,7 +108,9 @@ private def incompleteClassSignificance (x : Exchange) (f : ReportingFacts) (own
   let unpricedShares := fun (hs : List Holding) c => ((hs.filter (·.stockClass == c)).map (·.shares)).sum
   let test := fun pct =>
     if reportThreshold pct (votes held) (votes x.holdings) 0 0 then some true
-    else if priced x.holdings == 0 then none
+    else if priced x.holdings == 0 then
+      if unknown.all (fun c => unpricedShares x.holdings c == 0 ||
+          100*unpricedShares held c < pct*unpricedShares x.holdings c) then some false else none
     else if pct*priced x.holdings ≤ 100*priced held && unknown.all (fun c =>
         pct*unpricedShares x.holdings c ≤ 100*unpricedShares held c) then some true
     else if 100*priced held < pct*priced x.holdings && unknown.all (fun c =>

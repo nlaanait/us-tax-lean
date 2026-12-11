@@ -23,6 +23,47 @@ def StockTransfer367.exempt (s : StockTransfer367) : Bool :=
   ((belowFive s.investorAfter.votes && belowFive s.investorAfter.value) || s.effectiveFiveYearAgreement) &&
     s.domesticTarget.all (fun t => half t.usReceived && half t.controlGroup && t.activeBusinessTest && t.reportingMet)
 
+def StockTransfer367.reliesOnAgreement (s : StockTransfer367) : Bool :=
+  s.exempt && !({s with effectiveFiveYearAgreement := false} : StockTransfer367).exempt
+
+/-- The first event under the original calendar-year transferor's GRA is a
+complete, directly taxable sale of the transferred target shares. The record
+establishes that no exception, prior reduction or substituted agreement applies. -/
+structure CompleteGRASale where
+  date : Nat
+  electEventYear : Bool
+  afterInitialTransferOnSameDay : Option Bool := none
+  deriving Repr, BEq
+
+structure GRASalePosting where
+  dispositionDate : Nat
+  expirationYear : Nat
+  gainRecognized : Nat
+  recognitionYear : Option Nat
+  amendInitialReturn : Bool
+  describeInInitialAgreement : Bool
+  basisAdjustmentDate : Option Nat
+  acquirerStockBasisIncrease : Nat
+  transferredStockBasisIncrease : Nat
+  deriving Repr, BEq
+
+/-- Reg. §1.367(a)-8(c)(1), (c)(4), (j)(1). The §1001 gain of the later
+seller and the transferor's GRA income are separate computations. -/
+def CompleteGRASale.post (s : CompleteGRASale) (initialDate deferred : Nat) : GRASalePosting :=
+  let initialYear := initialDate / 10000
+  let eventYear := s.date / 10000
+  let expires := initialYear + 5
+  let gain := if eventYear ≤ expires then deferred else 0
+  ⟨s.date, expires, gain,
+    (if gain == 0 then none else some (if s.electEventYear then eventYear else initialYear)),
+    gain > 0 && !s.electEventYear && eventYear != initialYear, eventYear == initialYear,
+    (if gain == 0 then none else some initialDate), gain, gain⟩
+
+theorem CompleteGRASale.post_basis (s : CompleteGRASale) (initialDate deferred : Nat) :
+    (s.post initialDate deferred).acquirerStockBasisIncrease = (s.post initialDate deferred).gainRecognized ∧
+    (s.post initialDate deferred).transferredStockBasisIncrease = (s.post initialDate deferred).gainRecognized :=
+  ⟨rfl,rfl⟩
+
 inductive ForeignAssetRule where
   | noOutboundTransfer
   | tangible
@@ -60,6 +101,7 @@ structure InternationalLot where
   /-- When present, subjectBefore means the *entire* hypothetical sale is taxable.
   subjectAfter records a uniform determination for the transferee. -/
   debtFinancedBefore : Option DispositionDebt514 := none
+  completeGRASale : Option CompleteGRASale := none
   deriving Repr, BEq
 
 /-- Exact proportional allocation of the tentative importation portion. -/
@@ -147,6 +189,8 @@ structure InternationalPosting where
   subjectTo367d : Bool
   deemedRoyalties : Option (List RoyaltyPosting)
   ipDisposition : Option IPReturnPosting := none
+  graSale : Option GRASalePosting := none
+  graSaleReview : Option FormationReview := none
   deriving Repr, BEq
 
 /-- Known components of an outbound posting when general §367(d) basis at

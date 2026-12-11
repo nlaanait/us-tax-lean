@@ -215,7 +215,7 @@ def soleOwnerProperty : Exchange := {
   date := 20250801
   parties := [{id := 0, stockValue := 0, lots := [⟨7,.operating 7,99,30,true,20250301⟩]}]
   holdings := [⟨0,0,10,1⟩]
-  soleOwnerContribution := some ⟨0,0,true,some [⟨3,10,1,1,20250101⟩],none,none⟩}
+  soleOwnerContribution := some ⟨0,0,true,some [⟨3,10,1,1,20250101⟩],none,none,none⟩}
 
 def soleOwnerTracedDebt : Option (List Nat) := do
   let debtor : Transferor := {
@@ -1852,8 +1852,8 @@ def domesticAndInboundNote : Exchange :=
     holdings := [⟨0,0,80,1⟩, ⟨1,0,20,1⟩]
     international := some {
       foreignAcquirer := false, additionalRegime := false
-      owners := [⟨0,true,[⟨0,true,true,.noOutboundTransfer,none,none⟩],false⟩,
-                 ⟨1,false,[⟨1,false,true,.noOutboundTransfer,none,none⟩],false⟩]}}
+      owners := [⟨0,true,[⟨0,true,true,.noOutboundTransfer,none,none,none⟩],false⟩,
+                 ⟨1,false,[⟨1,false,true,.noOutboundTransfer,none,none,none⟩],false⟩]}}
 #guard match assessFormation domesticAndInboundNote with
   | .ok (.qualified [d,f]) => d.installment.any (fun n => n.closingGain == 4000) &&
       d.lots.map (·.corporateBasis) == [8000] && f.lots.map (·.corporateBasis) == [25] &&
@@ -1887,8 +1887,8 @@ def importedExchange : Exchange := {
   holdings := [⟨0,0,90,1⟩,⟨1,0,10,1⟩]
   international := some {
     foreignAcquirer := false, additionalRegime := false
-    owners := [⟨0,false,[⟨0,false,true,.noOutboundTransfer,none,none⟩,⟨1,true,true,.noOutboundTransfer,none,none⟩],false⟩,
-               ⟨1,false,[⟨2,false,true,.noOutboundTransfer,none,none⟩],false⟩]}}
+    owners := [⟨0,false,[⟨0,false,true,.noOutboundTransfer,none,none,none⟩,⟨1,true,true,.noOutboundTransfer,none,none,none⟩],false⟩,
+               ⟨1,false,[⟨2,false,true,.noOutboundTransfer,none,none,none⟩],false⟩]}}
 
 #guard match assessFormation importedExchange with
   | .ok (.qualified [a,b]) => a.aggregateStockBasis == 70 && b.aggregateStockBasis == 140 &&
@@ -2191,7 +2191,7 @@ def returnedIP (former foreignBasis : Nat) : Exchange :=
   {caseOf [{founder 6 100 foreignBasis with cash := 50, stockValue := 50}]
     [⟨6,0,80,1⟩,⟨19,0,20,1⟩] with foreignParty := true, international := some {
       foreignAcquirer := false, additionalRegime := false,
-      owners := [⟨6,false,[⟨6,true,true,rule,some true,none⟩],false⟩]}}
+      owners := [⟨6,false,[⟨6,true,true,rule,some true,none,none⟩],false⟩]}}
 
 def returnAmounts (former foreignBasis : Nat) : Option (Nat × Nat × Nat × Nat) := do
   let .qualified [p] ← (assessFormation (returnedIP former foreignBasis)).toOption | none
@@ -2226,7 +2226,7 @@ def returnWithMachineDebt (debt : Nat) :=
     lots := p.lots ++ [⟨7,.operating 7,130,30,true,20200101⟩],
     stockValue := 230-debt, cash := 0, debt, debtAllocation := [(6,0),(7,debt)]}
   let international := x.international.map fun f => {f with owners := f.owners.map fun o =>
-    {o with lots := o.lots ++ [⟨7,true,true,.noOutboundTransfer,some true,none⟩]}}
+    {o with lots := o.lots ++ [⟨7,true,true,.noOutboundTransfer,some true,none,none⟩]}}
   {x with parties, international}
 
 def machineDebtBoundary : Bool :=
@@ -2247,7 +2247,7 @@ def foreignBranchExchange (legacy : Nat) : Exchange :=
     shareholderPFIC := false, controlledForeignCorporation := true, years := some years,
     recapture904 := some 10, overlap904 := some 10, legacyRecapture := some legacy}
   {caseOf [founder 0 100 55] with foreignParty := true, international := some {
-    foreignAcquirer := true, owners := [⟨0,true,[⟨0,true,false,.tangible,none,none⟩],false⟩],
+    foreignAcquirer := true, owners := [⟨0,true,[⟨0,true,false,.tangible,none,none,none⟩],false⟩],
     additionalRegime := false, branchTransfers := some [b]}}
 
 def branchAmounts (legacy : Nat) : Option (Nat × Nat × Nat) := do

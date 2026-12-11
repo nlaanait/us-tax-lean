@@ -31,15 +31,16 @@ instance : ToJson StatementSet351 where
     ("amountDenominator",toJson report.amountDenominator)]
 deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
 deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio, AwardPriceExchange, RestrictedFounderAward
-deriving instance FromJson, ToJson for DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
+deriving instance FromJson, ToJson for CompleteGRASale, DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
 deriving instance ToJson for BranchYearPosting, BranchScheduleI, BranchAssetDisclosure, Branch926, BranchPosting
-deriving instance ToJson for ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
+deriving instance ToJson for ReviewKind, FormationReview
+deriving instance ToJson for GRASalePosting, ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
 deriving instance FromJson, ToJson for NoteReceipt, InstallmentMethod, RelatedBuyer453, FinancedLot, PurchaseNote
 deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledContingentFacts, Earnout
 deriving instance ToJson for EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
 deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, BlockRecovery304, ForeignRedemptionPosting, ParentBasisRange
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
-deriving instance ToJson for ReviewKind, FormationReview, TargetPurchaseAmount304, DeemedTargetBlock304
+deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
 deriving instance ToJson for RestrictedFounderPosting
 deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, StockConduitRedemption
@@ -357,7 +358,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       ("owner",toJson q.owner),("corporateLots",toJson q.lots),("stockBasisIncrease",toJson q.aggregateStockBasis),
       ("classes",toJson classes)]) q.section351Trace
   | .soleOwnerAddition q blocks =>
-    let unresolvedAllocation := x.holdings.length > 1
+    let unresolvedAllocation := x.holdings.length > 1 && blocks.isNone
     withSection351Trace (Json.mkObj [("status","soleOwnerContribution"),("authority","26 USC 351(a), 358, 362, 1223; Lessinger"),
       ("owner",toJson q.owner),("corporateLots",toJson q.lots),
       ("stockBasisIncrease",if unresolvedAllocation then Json.null else toJson q.aggregateStockBasis),

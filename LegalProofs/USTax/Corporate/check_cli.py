@@ -506,11 +506,11 @@ def check_father_and_son(executable: Path) -> None:
             for records, code in [
                 (first, "awardPropertyFiling"),
                 (dict(first, awardProperty=dict(later, acquirer=dict(issuer, taxId="other"))), "reportIdentity"),
-                (dict(first, awardProperty=dict(later, classes=[])), "reportClasses"),
+                (dict(first, awardProperty=dict(later, classes=later["classes"]*2)), "reportClasses"),
             ]:
                 partial = statements(records)
                 assert partial["corporationStatement"] == before and partial["awardPropertyReview"]["code"] == code
-            bad_original = statements(dict(first, classes=[], awardProperty=later))
+            bad_original = statements(dict(first, classes=first["classes"]*2, awardProperty=later))
             assert bad_original["actualReview"]["code"] == "reportClasses" and bad_original["awardProperty"] == after
             assert statements(dict(first, awardProperty=later), subscription=None)["code"] == "orphanAwardFiling"
 
@@ -917,12 +917,12 @@ def check_father_and_son(executable: Path) -> None:
             for incomplete, code in (
                     (filing,"awardPropertyFiling"),
                     (dict(filing,awardProperty=dict(separate,acquirer=dict(acquirer,taxId="OTHER"))),"reportIdentity"),
-                    (dict(filing,awardProperty=dict(separate,classes=[])),"reportClasses")):
+                    (dict(filing,awardProperty=dict(separate,classes=separate["classes"]*2)),"reportClasses")):
                 candidate["reporting"] = incomplete
                 bad = candidate_result()["reporting"]
                 assert bad["actualReview"] is None and bad["corporationStatement"]==reporting["corporationStatement"],bad
                 assert bad["awardPropertyReview"]["code"]==code,bad
-            candidate["reporting"] = dict(filing,classes=[],awardProperty=separate)
+            candidate["reporting"] = dict(filing,classes=filing["classes"]*2,awardProperty=separate)
             bad_first = candidate_result()["reporting"]
             assert bad_first["actualReview"]["code"]=="reportClasses" and bad_first["awardProperty"]==second,bad_first
         candidate.pop("reporting")
@@ -2479,6 +2479,32 @@ def check_sole_owner(executable: Path) -> None:
     assert run(party,dict(profile,solventBefore=False))["kind"]=="gap"
     classes = [dict(owner=0,shares=n,stockClass=i,votesPerShare=1) for i,n in ((0,2),(1,1))]
     assert run(party,holdings=classes)["code"]=="soleOwnerRegime"
+    # Where class labels leave the economics identical, every old share
+    # takes its per-share portion of both the basis and each added period.
+    regs = [[0,[dict(block=11,shares=2,value=10,basis=8,acquired=20220101)]],
+            [1,[dict(block=12,shares=1,value=5,basis=6,acquired=20240301)]]]
+    finding = dict(owner=0,stockClass=0,solventBefore=True,commonIssueEconomicallyUnchanged=True)
+    for rows in (regs,regs[::-1]):
+        exact = run(party,dict(finding,equalRightsClassBlocks=rows),holdings=classes)
+        den = exact["amountDenominator"]
+        assert exact["status"] == "soleOwnerContribution" and exact["stockBasisAllocationReview"] is None,exact
+        assert exact["stockBasisIncrease"] == exact["aggregateStockBasisIncrease"] == 75*den
+        posted = {b["stockClass"]:b for b in exact["priorBlocksAfter"]}
+        for cls, shares, book in ((0,2,8),(1,1,6)):
+            row = posted[cls]
+            assert row["basisIncrease"] == 25*shares*den
+            assert row["finalBasis"] == (book+25*shares)*den
+            assert {a["lot"]:(a["value"],a["acquired"]) for a in row["addedPeriods"]} == {
+                7:(Fraction(82*shares,3)*den,20250301),8:(Fraction(31*shares,3)*den,20250801)}
+    unresolved = run(party,finding,holdings=classes)
+    assert unresolved["stockBasisAllocationReview"]["code"] == "soleOwnerClassBasis"
+    assert sum(r["recognized"] for r in exact["corporateLots"]) == sum(r["recognized"] for r in unresolved["corporateLots"]) == 0
+    for bad_register in ([regs[0],regs[0]],
+                         [regs[0],[2,regs[1][1]]],
+                         [[0,[dict(regs[0][1][0],shares=1)]],regs[1]],
+                         [regs[0],[1,[dict(regs[1][1][0],value=6)]]]):
+        rejected = run(party,dict(finding,equalRightsClassBlocks=bad_register),holdings=classes)
+        assert rejected["code"] == "soleOwnerClassRegister", rejected
     # FSA 200028004, issue 2. The senior liquidation claim is fixed per share.
     # Apply its class-rights analysis separately from the economic waterfall.
     def check_fixed_senior():
@@ -2752,6 +2778,19 @@ def check_property_barters(executable: Path) -> None:
     seller_record = dict(owner=0,taxpayer=dict(name="A",ownReturn=3))
     repeated = dict(filing,transferors=[*filing["transferors"],seller_record,seller_record])
     assert run([a,b],reporting=repeated)["reporting"]["code"] == "reportIdentity"
+    machines = dict(a,lots=[lot(1,100,40),lot(6,200,80)],cash=30,otherBoot=240,debt=30,
+        distributedAssets=[dict(lot=8,value=60,basis=20),dict(lot=9,value=180,basis=70)],
+        debtAllocation=[[1,10],[6,20]],propertyBarters=[
+            dict(first_terms,surrenderedKind="equipment",receivedKind="equipment"),
+            dict(first_terms,surrenderedLot=6,receivedLot=9,surrenderedKind="equipment",receivedKind="equipment")])
+    for contracts in (machines["propertyBarters"],machines["propertyBarters"][::-1]):
+        result = run([dict(machines,propertyBarters=contracts),b])
+        assert result["status"] == "propertyBarters" and result["companion"]["status"] == "qualified",result
+        one,two = sorted(result["barters"],key=lambda r:r["surrenderedLot"])
+        assert [(r["cashToOwner"],r["liabilityAssumed"],r["transferor"]["recognized"],
+                 r["corporation"]["recognized"],r["corporation"]["replacementBasis"]) for r in (one,two)] == [
+                    (30,10,60,40,100),(0,20,120,110,200)],result
+    assert run([dict(machines,debtAllocation=[[1,10],[1,20]]),b])["code"] == "barterTrace"
     assert run([dict(a,propertyBarters=[first_terms],debt=2),b])["code"]=="barterInteraction"
     print("72 two-party barter amounts, source classifications, control, filing, untraced and separate contracts passed")
 
@@ -6186,6 +6225,29 @@ def check_reporting(executable: Path) -> None:
         f["classes"].append(conflict)
         assert run()["reporting"]["code"] == "reportClasses"
         f["classes"].pop()
+    # No valuation can raise a 0.5% share fraction in every class to
+    # either threshold. The other founder clears even 5% by votes alone.
+    x["holdings"] = [holding(0,0,1),holding(1,0,199),holding(0,1,1,0),holding(1,1,199,0)]
+    f["classes"] = []
+    f["transferors"] = full_records[1:]
+    wholly_unpriced = run()["reporting"]
+    assert wholly_unpriced["actualReview"] is None, wholly_unpriced
+    assert [r["subject"]["name"] for r in wholly_unpriced["transferorStatements"]] == ["Large holder"], wholly_unpriced
+    assert wholly_unpriced["corporationStatement"]["property"] == dict(
+        importation=amt(0,0),lossDuplication=amt(90,120),recognized=amt(100,80),other=amt(0,0)), wholly_unpriced
+    for prices in ((0,0),(1,10000),(10000,1)):
+        f["classes"] = [share_class(c,price,"neither") for c,price in enumerate(prices)]
+        assert run()["reporting"] == wholly_unpriced
+    # Exactly 1% in a nonvoting class can matter if that class has positive
+    # value and the company-wide value comes from that class.
+    x["holdings"] = [holding(1,0,100),holding(0,1,1,0),holding(1,1,99,0)]
+    f["classes"] = []
+    f["transferors"] = full_records
+    at_threshold = run()["reporting"]
+    assert at_threshold["actualReview"]["code"] == "reportClassEvidence", at_threshold
+    for price,count in ((0,1),(1,2)):
+        f["classes"] = [share_class(0,0,"neither"),share_class(1,price,"neither")]
+        assert len(run()["reporting"]["transferorStatements"]) == count
     # One percent by value is sufficient for a private nonvoting holding even when
     # vote is below 1%. Both owners together control every class.
     x["holdings"] = [holding(1,0,100), holding(0,1,1,0), holding(1,1,99,0)]
@@ -6232,7 +6294,7 @@ def check_reporting(executable: Path) -> None:
     assert out["amountDenominator"] > 1 and r["amountDenominator"] == 1
     prop = r["corporationStatement"]["property"]
     assert prop["recognized"] == amt(50,10) and prop["other"] == amt(50,70)
-    f["classes"] = []
+    f["classes"] = f["classes"]*2
     assert run()["reporting"]["code"] == "reportClasses"
     x["holdings"] = [holding(0,0,79),holding(1,0,21)]
     x["parties"][0]["allowableLossLots"] = [2]
@@ -8237,9 +8299,28 @@ def check_investment_instruments(executable: Path) -> None:
     # uses current law. A warrant in the price still needs a contract allocation.
     warrant = dict(stockValue=99,otherBoot=0,issuerPurchaseRights=dict(stockRights=0,warrants=1))
     assert split_contract(metals,[0],party=warrant)["code"]=="contractPriceTrace"
-    # Preferred-only boot still needs its own allocation between these contracts.
+    # Current-law preferred terms give boot even when separately priced on
+    # the property covered by the §351(e) transition agreement.
     preferred = dict(stockValue=99,nonqualifiedPreferred=1)
-    assert split_contract(metals,[0],party=preferred)["code"]=="partialInvestmentContract"
+    assert split_contract(metals,[0],party=preferred)["code"]=="contractPriceTrace"
+    for covered in (0,1):
+        direct = split_contract(metals,[0],party=dict(preferred,investmentContractPrice=dict(
+            coveredNonqualifiedPreferred=covered)))
+        assert direct["status"] == "mixed",direct
+        q, = direct["qualifiedPostings"]
+        t, = direct["taxablePostings"]
+        assert q["lots"][0]["recognized"] == covered,direct
+        assert q["lots"][0]["corporateBasis"] == 1+covered,direct
+        assert t["stockCost"] == 19 and t["assetResults"][0]["lot"] == 1,direct
+    for invalid in (dict(coveredNonqualifiedPreferred=2),
+                    dict(coveredNonqualifiedPreferred=1,independentPreferred=True)):
+        assert split_contract(metals,[0],party=dict(preferred,investmentContractPrice=invalid))["code"] == "contractPrice"
+    obligation = dict(id=41,price=1,expense=1,previouslyDeducted=0,sellerPrice="closing",
+                      sellerMethod={"cash":dict(paidThroughPrice=False)},buyerMethod="cashPayment",
+                      payment="afterReport",expresslyAssumed=True,businessExpense=True)
+    expense = dict(stockValue=99,deductibleDebt=1,expenseSchedule=dict(throughDate=template["date"],
+        tradeOrBusiness=False,avoidanceDetermination=False,allocation="relativeValues",obligations=[obligation]))
+    assert split_contract(metals,[0],party=expense)["code"] == "partialInvestmentContract"
     # Both contracts deliver a single owner's indexed preferred class. Only
     # the shares promised in the continuous June 8 agreement escape §351(g).
     def preference(n, total=2, *, indexed=True, owner=0, price_override=None):
@@ -10335,6 +10416,55 @@ def check_international(executable: Path) -> None:
         assert q["aggregateStockBasis"] == (40 if exempt else 100)
         assert q["internationalLots"][0]["contingentGraGain"] == (60 if exempt and (votes==5 or value==5) else None)
         cases += 1
+    # Reg. §1.367(a)-8. Track the complete sale of the stock that was
+    # transferred to the foreign corporation, with the original calendar-year GRA.
+    for sale_date, elect in product((20250101,20250630,20260630,20301231,20310101),(False,True)):
+        terms = dict(investorAfter=control(5,5),effectiveFiveYearAgreement=True)
+        event = dict(date=sale_date,electEventYear=elect)
+        if sale_date == 20250101:
+            event["afterInitialTransferOnSameDay"] = True
+        row = lot(0,True,False,{"stock":{"facts":terms}},completeGRASale=event)
+        rs = [person(0,True,[row]),person(1,False,[lot(1,False,False)])]
+        out = run([s,co],rs,True,[(0,5),(1,75),(9,20)],date=20250101)
+        q, companion = out["postings"]
+        assert q["lots"][0]["recognized"] == 0 and q["aggregateStockBasis"] == 40
+        assert bases(q) == {0:40} and bases(companion) == {1:70}
+        cross, = q["internationalLots"]
+        assert cross["contingentGraGain"] == 60
+        triggered = sale_date < 20310000
+        same_year = sale_date//10000 == 2025
+        sale = cross["graSale"]
+        assert cross["graSaleReview"] is None
+        assert sale == dict(dispositionDate=sale_date,expirationYear=2030,
+                            gainRecognized=60 if triggered else 0,
+                            recognitionYear=(sale_date//10000 if elect else 2025) if triggered else None,
+                            amendInitialReturn=triggered and not elect and not same_year,
+                            describeInInitialAgreement=same_year,
+                            basisAdjustmentDate=20250101 if triggered else None,
+                            transferredStockBasisIncrease=60 if triggered else 0,
+                            acquirerStockBasisIncrease=60 if triggered else 0)
+    wrong = dict(row,completeGRASale=dict(event,date=20241130))
+    os = [person(0,True,[wrong]),rs[1]]
+    assert run([s,co],os,True,[(0,5),(1,75),(9,20)],date=20250101)["code"] == "graCompleteSaleFacts"
+    unknown_order = dict(row,completeGRASale=dict(event,date=20250101))
+    os = [person(0,True,[unknown_order]),rs[1]]
+    q = run([s,co],os,True,[(0,5),(1,75),(9,20)],date=20250101)["postings"][0]
+    cross, = q["internationalLots"]
+    assert q["lots"][0]["recognized"] == 0 and q["aggregateStockBasis"] == 40
+    assert cross["contingentGraGain"] == 60 and cross["graSale"] is None
+    assert cross["graSaleReview"]["code"] == "graCompleteSaleSequence"
+    unknown_order["completeGRASale"]["afterInitialTransferOnSameDay"] = False
+    assert run([s,co],os,True,[(0,5),(1,75),(9,20)],date=20250101)["code"] == "graCompleteSaleFacts"
+    # The $50 gain and two $50 increases in Reg. §1.367(a)-8(q)(2)(ii).
+    regulatory = dict(s,lots=[dict(s["lots"][0],basis=50)])
+    for elect in (False,True):
+        event = dict(date=20280701,electEventYear=elect)
+        sale_record = dict(row,completeGRASale=event)
+        os = [person(0,True,[sale_record]),rs[1]]
+        q = run([regulatory,co],os,True,[(0,5),(1,75),(9,20)],date=20250101)["postings"][0]
+        sale = q["internationalLots"][0]["graSale"]
+        assert sale["gainRecognized"] == sale["transferredStockBasisIncrease"] == sale["acquirerStockBasisIncrease"] == 50
+        assert sale["recognitionYear"] == (2028 if elect else 2025)
     # Domestic target: voting and value limits are independent for both groups.
     # Even a valid agreement does not cure a failed group, business or reporting test.
     for receive,insiders,active,reported in product((49,50,51),(49,50,51),(False,True),(False,True)):

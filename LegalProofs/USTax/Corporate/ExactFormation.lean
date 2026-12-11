@@ -9,6 +9,7 @@ private def scaleParty (k : Nat) (p : Transferor) : Transferor :=
           operatingPurchaseDebt := p.operatingPurchaseDebt.map fun d => {d with recourseAssumed := k*d.recourseAssumed, nonrecourseSubjectTo := k*d.nonrecourseSubjectTo}
           investmentContractPrice := p.investmentContractPrice.map fun c => {c with
             coveredRights := c.coveredRights.map fun r => ⟨k*r.stockRights,k*r.warrants⟩
+            coveredNonqualifiedPreferred := c.coveredNonqualifiedPreferred.map (k*·)
             cash := c.cash.map (k*·), classValues := c.classValues.map fun rows => rows.map fun (id,v) => (id,k*v)}
           restrictedServiceAwards := p.restrictedServiceAwards.map fun awards => awards.map fun a =>
             {a with grantValue := k*a.grantValue, firstEvent := a.firstEvent.map (·.scale k)}
@@ -107,6 +108,8 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
             commonComponentByLot := s.commonComponentByLot.map fun rows => rows.map fun (id,v) => (id,k*v)}
           soleOwnerContribution := x.soleOwnerContribution.map fun f => {f with
             equityByLot := f.equityByLot.map fun rows => rows.map fun (id,n) => (id,k*n),
+            equalRightsClassBlocks := f.equalRightsClassBlocks.map fun rows =>
+              rows.map fun (cls,bs) => (cls,bs.map fun b => {b with value := k*b.value, basis := k*b.basis}),
             priorBlocks := f.priorBlocks.map fun bs => bs.map fun b => {b with value := k*b.value, basis := k*b.basis}}
           assetPlan := x.assetPlan.map (·.scale k), parties := x.parties.map (scaleParty k), international := x.international.map (·.scale k)
           awardPropertySubscription := x.awardPropertySubscription.map fun s => {s with
@@ -229,8 +232,9 @@ def allocationRetryBudget (x : Exchange) : Nat :=
   let partySites := (x.parties.map fun p => 5*p.lots.length + p.issuedClasses.length + p.preferredIssues.length + 2).sum
   let contractSites := (x.parties.map fun p => if p.investmentContractLots.isSome then
     1 + 3 * p.issuedClasses.length else 0).sum
-  let priorSites := x.soleOwnerContribution.elim 0 fun f => (f.priorBlocks.getD []).length *
-    (1 + (x.parties.flatMap (·.lots)).length)
+  let priorSites := x.soleOwnerContribution.elim 0 fun f =>
+    ((f.priorBlocks.getD []).length + (((f.equalRightsClassBlocks.getD []).map fun r => r.2.length).sum)) *
+      (2 + (x.parties.flatMap (·.lots)).length)
   let rows := x.holdings.length
   let reconstruction := 2 * rows * (x.parties.length + x.cashUnderwritings.length)
   let courtSites := 2 * (x.courtPayments.getD []).length + ((x.courtPayments.getD []).filter (·.commonWarrantAssets.isSome)).length

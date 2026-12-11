@@ -379,7 +379,13 @@ structure ContractPrice where
   /-- All already-classified §351(g) stock belongs to the independent
   transaction. The covered agreement may separately deliver old-law stock. -/
   independentPreferred : Option Bool := none
+  /-- Value of classified §351(g) stock separately priced under the covered
+  property delivery. The remaining value belongs to the current-law leg. -/
+  coveredNonqualifiedPreferred : Option Nat := none
   deriving Repr, Inhabited
+
+private def ContractPrice.preferredAllocation (c : ContractPrice) (total : Nat) : Option Nat :=
+  if total == 0 || c.independentPreferred == some true then some 0 else c.coveredNonqualifiedPreferred
 
 /-- Third-party loan consideration in a separately priced operating-asset sale.
 The buyer agreed to pay the recourse amount or took the collateral subject to
@@ -776,6 +782,10 @@ structure SoleOwnerFacts where
   equityByLot : Option (List (Nat × Nat)) := none
   /-- A new common share would leave the sole owner's economic rights unchanged. -/
   commonIssueEconomicallyUnchanged : Option Bool := none
+  /-- Complete registers for economically identical continuing shares across class
+  labels. The class-rights finding covers equal participation in the contributed
+  equity, with no distinct preference, conversion, dividend or voting premium. -/
+  equalRightsClassBlocks : Option (List (Nat × List PriorCommonBlock)) := none
   deriving Repr
 
 structure AddedHoldingPeriod where
@@ -816,6 +826,7 @@ structure ContinuingStockBlock where
   /-- Known even without a per-lot split if all increments start on one date. -/
   commonPeriodStart : Option Nat
   periodReview : Option FormationReview
+  stockClass : Option Nat := none
   deriving Repr, BEq
 
 /-- Ordinary §2503(b) annual exclusion for one donor/donee pair, without
@@ -1974,13 +1985,20 @@ private def formationLots (date : Nat) (t : Transferor) (redeemedLot : Option Na
         | .intangible ys | .intangibleHistory ys _ => if ys.isEmpty then pure none else some <$> royaltyPostings ys
         | _ => pure none
       let gra := match f.rule with
-        | .stock terms => if terms.exempt && !({terms with effectiveFiveYearAgreement := false} : StockTransfer367).exempt
-          then some (lot.value-lot.basis-domesticGain) else none
+        | .stock terms => if terms.reliesOnAgreement then some (lot.value-lot.basis-domesticGain) else none
         | _ => none
+      let disputedSequence := f.completeGRASale.any fun sale =>
+        sale.date == date && sale.afterInitialTransferOnSameDay.isNone
+      let graSale := if disputedSequence then none else
+        f.completeGRASale.bind fun sale => gra.map (sale.post date)
+      let graSaleReview := if disputedSequence then
+        some (review .missing "graCompleteSaleSequence" "Reg. §1.367(a)-8(c)(1)(i), (d)(2)(ii), (j)(1)"
+          "establish that the same-day sale occurred after the initial transfer")
+        else none
       let (weight,total) := f.importWeight
       let portion : ImportationAmounts := ⟨← allocate lot.basis weight total, ← allocate assetBasis weight total, ← allocate lot.value weight total⟩
       cross := ⟨lot.id,beforeRecapture-domesticGain,if f.rule == .inventory then some gain else none,
-                 weight > 0,portion,false,gra,(match f.rule with | .intangible _ | .intangibleHistory .. => true | _ => false),royalty,ipDisposition⟩ :: cross
+                 weight > 0,portion,false,gra,(match f.rule with | .intangible _ | .intangibleHistory .. => true | _ => false),royalty,ipDisposition,graSale,graSaleReview⟩ :: cross
     entries := (⟨lot.id, gain, assetBasis, stock, if lot.tackable && lot.exposure != .money then lot.acquired else date,
                  lot.acquired,ordinary⟩ : BasisLot) :: entries
   return (entries.reverse,cross.reverse,preInstallmentGain recognizedBoot t)
@@ -2612,6 +2630,13 @@ private def validateInternational (x : Exchange) : Except FormationReview Unit :
       let outbound := match row.rule with | .noOutboundTransfer | .returningIntangible .. => false | _ => true
       if outbound != (o.usPerson && f.foreignAcquirer) then
         throw (review .invalid "outboundDirection" "§367(a)" "classify property under an outbound rule only when transferred by a US person to a foreign corporation")
+      if let some event := row.completeGRASale then
+        let relies := match row.rule with | .stock t => t.reliesOnAgreement | _ => false
+        if !relies || !calendarDate event.date || event.date < x.date ||
+            (event.date == x.date && event.afterInitialTransferOnSameDay == some false) ||
+            x.relatedAcquisition.isSome || x.integration != .independent then
+          throw (review .invalid "graCompleteSaleFacts" "Reg. §1.367(a)-8(c), (j)(1)"
+            "reconcile the direct complete sale of the transferred stock with the original gain recognition agreement")
       match row.rule with
       | .special => throw foreignInteraction
       | .stock t =>
@@ -2721,7 +2746,9 @@ private def validateContractPrice (p : Transferor) : Except FormationReview Unit
   let some c := p.investmentContractPrice | return ()
   let some ids := p.investmentContractLots | throw contractPriceInvalid
   if p.investmentContract.isNone || ids.length ≥ p.lots.length || (c.ratableCash == some true && c.cash.isSome) ||
-      c.cash.any (· > p.cash) then throw contractPriceInvalid
+      c.cash.any (· > p.cash) ||
+      c.coveredNonqualifiedPreferred.any (fun n => n > p.nonqualifiedPreferred ||
+        (n > 0 && c.independentPreferred == some true)) then throw contractPriceInvalid
   if let some rights := c.coveredRights then
     let issued := p.issuerPurchaseRights.getD ⟨0,0⟩
     if rights.stockRights > issued.stockRights || rights.warrants > issued.warrants then throw contractPriceInvalid
@@ -2758,7 +2785,7 @@ private def validateContractPrice (p : Transferor) : Except FormationReview Unit
     | _,_ => pure none
   let known := [(p.cash,cash),(p.otherBoot,boot),(rightsValue p,c.coveredRights.map (·.value)),
                 (p.debt,debt),(p.stockValue,explicitStock),
-                (p.nonqualifiedPreferred,if c.independentPreferred == some true then some 0 else none)]
+                (p.nonqualifiedPreferred,c.preferredAllocation p.nonqualifiedPreferred)]
   if (known.filterMap Prod.snd).sum > value ||
       (known.filterMap fun (full,part) => part.map (full-·)).sum > otherValue then throw contractPriceInvalid
 
@@ -2810,8 +2837,8 @@ theorem contractStockValues_reconcile (allStock coveredValue otherValue coveredN
 private def splitContractParty (p : Transferor) :
     Except FormationReview ((Transferor × List ContractStockBlock) × (Transferor × List ContractStockBlock)) := do
   let price := p.investmentContractPrice.getD {}
-  if (p.nonqualifiedPreferred > 0 && price.independentPreferred != some true) || p.deductibleDebt > 0 || p.expenseSchedule.isSome then
-    throw contractSplitIssue
+  if p.deductibleDebt > 0 || p.expenseSchedule.isSome then throw contractSplitIssue
+  let some coveredPreferred := price.preferredAllocation p.nonqualifiedPreferred | throw contractPriceMissing
   let ids := p.investmentContractLots.getD []
   let (covered,other) := p.lots.partition (fun l => ids.contains l.id)
   let value := (covered.map (·.value)).sum
@@ -2849,8 +2876,9 @@ private def splitContractParty (p : Transferor) :
       debts.any (fun (id,_) => !p.lots.any (·.id == id))) then throw contractPriceInvalid
   let (coveredDebt,restDebt) := debts.partition (fun d => ids.contains d.1)
   let debt := (coveredDebt.map Prod.snd).sum
-  if cash+boot+debt > value || value-(cash+boot+debt) > p.stockValue then throw contractPriceInvalid
-  let (stock,otherStock) := contractStockValues p.stockValue value (cash+boot+debt)
+  let coveredNonstock := cash + boot + debt + coveredPreferred
+  if coveredNonstock > value || value-coveredNonstock > p.stockValue then throw contractPriceInvalid
+  let (stock,otherStock) := contractStockValues p.stockValue value coveredNonstock
   let (cs,rs) ← contractClasses p stock price
   let part := fun (lots : List Lot) (stockValue cash nonqualifiedPreferred : Nat) (classes : List IssuedClass)
       (debts : List (Nat × Nat)) (bootAssets : List DistributedAsset) (rights : IssuerPurchaseRights)
@@ -2865,8 +2893,9 @@ private def splitContractParty (p : Transferor) :
       issuerPurchaseRights := if rights.value == 0 then none else some rights,
       distributedAssets := p.distributedAssets.map (fun _ => bootAssets),
       bootBasisToCorporation := p.distributedAssets.map (fun _ => (bootAssets.map (·.basis)).sum)}
-  return ((part covered stock cash 0 (wholeClasses cs) coveredDebt coveredBoot coveredRights coveredNote coveredEarnouts,cs),
-          (part other otherStock (p.cash-cash) p.nonqualifiedPreferred (wholeClasses rs) restDebt restBoot otherRights restNote restEarnouts,rs))
+  return ((part covered stock cash coveredPreferred (wholeClasses cs) coveredDebt coveredBoot coveredRights coveredNote coveredEarnouts,cs),
+          (part other otherStock (p.cash-cash) (p.nonqualifiedPreferred-coveredPreferred)
+            (wholeClasses rs) restDebt restBoot otherRights restNote restEarnouts,rs))
 
 private def unmatchedDistributor := review .invalid "unmatchedDistributor" "§351(c)(2)" "distributor facts require a qualifying distribution"
 
@@ -3042,6 +3071,25 @@ theorem bindingStockDelivery_preservesClass (source : Holding) (buyer shares : N
     delivered.1.votesPerShare = delivered.2.votesPerShare := by
   exact ⟨Nat.sub_add_cancel available, rfl, rfl⟩
 
+private def ordinaryBarter (p : Transferor) : Bool :=
+  let operating := p.lots.filter (fun l => match l.exposure with | .operating _ => true | _ => false)
+  let cashPurchase := p.propertyBarters.any (fun rows => rows.any (·.surrenderedKind == .usMoney))
+  let tracedEquipmentDebt := !p.avoidance && !p.debtAllocation.isEmpty &&
+    operating.length == p.lots.length && p.propertyBarters.any (fun rows =>
+      rows.length == operating.length &&
+      rows.all (fun f => f.surrenderedKind == .equipment && f.receivedKind == .equipment))
+  (!operating.isEmpty || cashPurchase) && p.otherBoot > 0 &&
+    p.lots.all (fun l => l.value > 0 && (l.exposure == .money || operating.any (·.id == l.id))) &&
+    (p.debt == 0 || tracedEquipmentDebt) &&
+    p.stockValue+p.deductibleDebt+p.nonqualifiedPreferred+p.services+p.nonsecurityClaim+p.accruedInterest == 0 &&
+    p.issuedClasses.isEmpty && p.preferredIssues.isEmpty && p.purchaseNote.isNone && p.issuerPurchaseRights.isNone &&
+    p.issuerDebtFacts.isNone && p.expenseSchedule.isNone && (p.earnouts.getD []).isEmpty
+
+/-- A separate barter confers no issuer stock and its owner cannot be either
+party to the identified purchase of old or newly issued stock. -/
+private def independentBindingBarter (s : BindingOldShareSale) (p : Transferor) : Bool :=
+  p.id != s.seller && p.id != s.buyer && (p.propertyBarters.getD []).length > 0 && ordinaryBarter p
+
 /-- Reconcile the integrated ownership register from the prior holdings, actual
 new issue, and separately settled owner-to-owner transfer. -/
 private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
@@ -3073,7 +3121,7 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
       x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome || x.preferredTransition.isSome ||
-      x.parties.any (fun p => p.operatingPurchaseDebt.isSome || !(p.propertyBarters.getD []).isEmpty ||
+      x.parties.any (fun p => p.operatingPurchaseDebt.isSome || (p.propertyBarters.isSome && !independentBindingBarter s p) ||
         p.issuerDebtFacts.isSome || p.investmentContract.isSome || p.investmentContractLots.isSome ||
         p.datedSecurity.isSome || p.continuingCouponPayments.isSome ||
         p.investmentContractPrice.isSome || (p.zeroValueFacts.getD []).any (fun f => match f.title with
@@ -3446,6 +3494,21 @@ theorem fixedSenior_common_independent_of_liquidation (classId shares : Nat) (be
   cases commonCapitalBlocks shares prior senior.commonComponentByLot q <;>
     simp [Bind.bind, Except.bind, pure, Except.pure, Except.toOption]
 
+private def equalRightsBlocks (x : Exchange) (f : SoleOwnerFacts)
+    (rows : List (Nat × List PriorCommonBlock)) :
+    Except FormationReview (List (Option Nat × PriorCommonBlock)) := do
+  let invalid := review .invalid "soleOwnerClassRegister" "§§358, 1223; AM 2020-005"
+    "reconcile identically participating classes, equal unit values and every continuing share block"
+  if x.holdings.length ≤ 1 || x.soleOwnerFixedSenior.isSome || f.priorBlocks.isSome ||
+      f.commonIssueEconomicallyUnchanged != some true || !(rows.map Prod.fst).Nodup ||
+      rows.length != x.holdings.length then throw invalid
+  for holding in x.holdings do
+    let some blocks := rows.lookup holding.stockClass | throw invalid
+    if !validatePriorBlocks blocks holding.shares x.date then throw invalid
+  let total := (x.holdings.map (·.shares)).sum
+  if !validatePriorBlocks (rows.flatMap Prod.snd) total x.date then throw invalid
+  return rows.flatMap fun (cls, bs) => bs.map fun b => (some cls,b)
+
 /-- Lessinger, 872 F.2d at 522. Apply the existing formation rules to the
 equity increment. Every actual share remains in its original block. -/
 private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except FormationReview FormationResult := do
@@ -3494,6 +3557,7 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
     if !validatePriorBlocks bs h.shares x.date then
       throw (review .invalid "soleOwnerBlocks" "§358(a), §1223(1)"
         "reconcile prior common-stock lots, acquisition dates, equal unit values and outstanding share count")
+  let classBlocks ← f.equalRightsClassBlocks.mapM (equalRightsBlocks x f)
   let debt := if p.debtAllocation.isEmpty && p.debt > 0 then
     f.equityByLot.elim [] fun amounts => p.lots.map fun l => (l.id,l.value-(amounts.lookup l.id).getD 0)
     else p.debtAllocation
@@ -3510,23 +3574,25 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
     return .fixedSeniorAddition exchange (← postFixedSenior f.stockClass h.shares f.priorBlocks senior exchange)
   let ratable := p.debt == 0 || p.lots.length == 1 || p.lots.all (fun l =>
     (p.debtAllocation.lookup l.id).any (fun d => d*value == p.debt*l.value))
-  let priorBlocks := if x.holdings.length > 1 then none else f.priorBlocks
-  let blocks ← priorBlocks.mapM fun bs => bs.mapM fun b => do
-    let increase ← allocate exchange.aggregateStockBasis b.shares h.shares
-    let blockEquity ← allocate equity b.shares h.shares
+  let priorBlocks := classBlocks.orElse fun _ =>
+    if x.holdings.length > 1 then none else f.priorBlocks.map (·.map fun b => (none,b))
+  let shares := if classBlocks.isSome then (x.holdings.map (·.shares)).sum else h.shares
+  let blocks ← priorBlocks.mapM fun bs => bs.mapM fun (cls,b) => do
+    let increase ← allocate exchange.aggregateStockBasis b.shares shares
+    let blockEquity ← allocate equity b.shares shares
     let periodKnown := ratable || f.equityByLot.isSome
     let periods ← if !periodKnown then pure [] else (p.lots.zip exchange.lots).mapM fun (l,r) => do
       let amount ← match f.equityByLot.bind (·.lookup l.id) with
         | some v => pure v
         | none => allocate equity l.value value
-      return (⟨l.id, ← allocate amount b.shares h.shares, r.stockAcquired⟩ : AddedHoldingPeriod)
+      return (⟨l.id, ← allocate amount b.shares shares, r.stockAcquired⟩ : AddedHoldingPeriod)
     let dates := if periodKnown then (periods.filter (·.value > 0)).map (·.acquired)
       else (p.lots.zip exchange.lots).filterMap fun (l,r) => if l.value > 0 then some r.stockAcquired else none
     let commonStart := match dates.eraseDups with | [d] => some d | _ => none
     let pending := if periodKnown then none else
       some (review .missing "soleOwnerPeriodWeights" "§1223(1), AM 2020-005"
         "supply the documented equity attributable to each parcel to identify the per-lot holding-period increments")
-    return (⟨b,increase,b.basis+increase,periods,blockEquity,commonStart,pending⟩ : ContinuingStockBlock)
+    return (⟨b,increase,b.basis+increase,periods,blockEquity,commonStart,pending,cls⟩ : ContinuingStockBlock)
   return .soleOwnerAddition exchange blocks
 
 private structure FounderClass where
@@ -4848,13 +4914,9 @@ private def bareBindingZeroCompanions (x : Exchange) :
       if r.code != "missingPooledZeroValuePrice" && r.code != "zeroIssueCashTerms" then throw r
   let known := contributingOwners rest
   let possible := disputed.map (·.id)
-  let securities := ((x.existingAssets.filter (fun a => listed a.exposure)).map (·.value)).sum
-  let operatingFloor := ((x.existingAssets.filter (fun a => operating a.exposure)).map (·.value)).sum +
-    (rest.flatMap (fun p => p.lots.map (·.value))).sum
-  -- All disputed assets here are operating assets. Excluding every one
-  -- gives the largest possible investment percentage. A failed maximum
-  -- control group already fixes the answer regardless of that percentage.
-  if controls (possible ++ known) table && securities > 4 * operatingFloor then return none
+  -- Each operating parcel was delivered under the documented closing.
+  -- Whether the delivered stock qualifies affects the contributor group,
+  -- while the same operating property enters the issuer's portfolio in both views.
   let issue := review .missing "bindingZeroStockDelivery" "§351(a), §368(c)"
     "reconcile the zero and positive issue blocks to the binding delivery and document separately priced stock and other consideration"
   let positions := disputed.flatMap fun p => p.lots.map fun l => (⟨p.id,l.exposure,l.value⟩ : Position)
@@ -6281,19 +6343,6 @@ private def assessOrdinaryLeg (x : Exchange) (priorCashSale : Bool)
 
 /-- An independently priced operating parcel can be acquired by a shareholder
 or outsider for another parcel, including a separately identified cash difference. -/
-private def ordinaryBarter (p : Transferor) : Bool :=
-  let operating := p.lots.filter (fun l => match l.exposure with | .operating _ => true | _ => false)
-  let cashPurchase := p.propertyBarters.any (fun rows => rows.any (·.surrenderedKind == .usMoney))
-  let tracedEquipmentDebt := p.debtAllocation.length == 1 && !p.avoidance && operating.length == 1 &&
-    p.lots.length == 1 && p.propertyBarters.any (fun rows => rows.length == 1 &&
-      rows.all (fun f => f.surrenderedKind == .equipment && f.receivedKind == .equipment))
-  (!operating.isEmpty || cashPurchase) && p.otherBoot > 0 &&
-    p.lots.all (fun l => l.value > 0 && (l.exposure == .money || operating.any (·.id == l.id))) &&
-    (p.debt == 0 || tracedEquipmentDebt) &&
-    p.stockValue+p.deductibleDebt+p.nonqualifiedPreferred+p.services+p.nonsecurityClaim+p.accruedInterest == 0 &&
-    p.issuedClasses.isEmpty && p.preferredIssues.isEmpty && p.purchaseNote.isNone && p.issuerPurchaseRights.isNone &&
-    p.issuerDebtFacts.isNone && p.expenseSchedule.isNone && (p.earnouts.getD []).isEmpty
-
 private def zeroIssueAfterBarter (p : Transferor) (rights : List Lot) : Transferor :=
   {p with
     lots := rights
@@ -6336,7 +6385,10 @@ def barterAndZeroIssue (p : Transferor) : Option (Transferor × Transferor) := d
     if ordinaryBarter barter then some (barter,zeroIssueAfterBarter p rights) else none
 
 private def barterContext (x : Exchange) (p : Transferor) : Bool :=
-  x.integration == .independent && !x.foreignParty && x.international.isNone &&
+  (x.integration == .independent || (x.integration == .bindingSale &&
+      (x.bindingOldShareSale.orElse (fun _ => x.bindingNewShareSale.map (·.sale))).any
+        (fun s => independentBindingBarter s p))) &&
+    !x.foreignParty && x.international.isNone &&
     !x.reorganizationPlan && x.assetPlan.isNone && !x.bankruptcyStockForDebt && x.courtPayments.isNone &&
     x.inKindRedemption.isNone && x.soleOwnerContribution.isNone && x.stockSaleSeries.isNone &&
     x.cashUnderwritings.isEmpty && x.founderTransfers.isEmpty && x.distributions.isEmpty &&
@@ -6359,7 +6411,7 @@ private def postBarters (x : Exchange) (p : Transferor) :
   if p.lots.any (fun a => !calendarDate a.acquired || a.acquired > x.date) ||
       money.any (fun a => a.basis != a.value) || (p.lots.map (·.value)).sum != p.otherBoot+p.cash+p.debt ||
       (p.debt > 0 && (outgoing.map (·.value)).sum != p.otherBoot) ||
-      (p.debtAllocation.map Prod.snd).sum != p.debt ||
+      !(p.debtAllocation.map Prod.fst).Nodup || (p.debtAllocation.map Prod.snd).sum != p.debt ||
       p.debtAllocation.any (fun (id,d) => !incoming.any (fun a => a.id == id && d ≤ a.value)) then throw barterTrace
   let contracts ← match p.propertyBarters,incoming,outgoing with
     | some rows,_,_ => pure rows

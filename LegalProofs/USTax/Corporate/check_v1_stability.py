@@ -15,6 +15,7 @@ UNORDERED = {
     "postings", "qualifiedPostings", "taxablePostings", "pendingPostings",
     "cashSales", "qualifiedIssuance", "taxableIssuance", "formationPostings", "preRedemptionPostings", "acquiredAssets", "shareholders", "assetResults", "assetLossReviews", "lots", "preInstallmentRealized", "holdings", "countedOwners",
     "fixedOwners", "possibleOwners", "propertyLots", "bootPropertyLots", "noteFinancedLots", "contingentRightLots", "ordinaryOwners",
+    "internationalLots", "priorBlocksAfter", "addedPeriods",
     "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
 }
 MONEY = {
@@ -36,6 +37,9 @@ MONEY = {
     "closingCash", "postClosingPrincipal", "sellerBasisWithCosts", "saleYearPrincipalGainLower", "saleYearPrincipalGainUpper",
     "principal", "cumulativePrincipal", "principalGainLower", "principalGainUpper",
     "cumulativePrincipalGainLower", "cumulativePrincipalGainUpper", "stockFMV", "claimAdjustedBasis", "remainingBondAdjustedBasis", "realizedGain",
+    "additionalGain367a", "inventoryOrdinaryGain", "contingentGraGain",
+    "gainRecognized", "acquirerStockBasisIncrease", "transferredStockBasisIncrease",
+    "stockBasisIncrease", "aggregateStockBasisIncrease", "basisIncrease", "finalBasis", "addedEquityValue",
     "openingBasis", "basisRecovered", "remainingUnincludedDiscount", "totalRecognized", "otherRecognizedGain", "stockBasis",
 }
 MONEY_RATIOS = {"withoutPartialInvestmentValue", "interimPartialInvestmentValue"}
@@ -59,7 +63,9 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "returnedBlock", "exchangedBlocks", "constructiveDividends", "review",
     "relatedContingentCollectionYears", "recordsNeeded", "taxableDisposition", "characterReview", "asOf",
     "purchasedArrearsRetirement", "partialPrincipalFor1276", "residualCapitalAsset",
-    "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
+    "graSale", "graSaleReview", "dispositionDate", "expirationYear", "recognitionYear", "amendInitialReturn",
+    "describeInInitialAgreement", "basisAdjustmentDate", "stockBasisAllocationReview", "prior", "acquired",
+    "commonPeriodStart", "periodReview", "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
 }
 
 
