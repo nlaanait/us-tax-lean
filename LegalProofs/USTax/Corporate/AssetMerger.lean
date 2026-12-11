@@ -145,6 +145,25 @@ theorem mergerDebtAssetBasis_bounds (basis value attributedGain totalGain : Nat)
   unfold mergerDebtAssetBasis
   omega
 
+/-- Marginal bounds on one asset's basis when the aggregate liability gain
+is known and parcel attribution remains unresolved. The upper bounds on
+different assets need not be attainable together. -/
+structure LiabilityBasisRange where
+  lot : Nat
+  lower : Nat
+  upper : Nat
+  deriving Repr, BEq
+
+def LiabilityBasisRange.ofGain (lot basis value totalGain : Nat) : LiabilityBasisRange :=
+  ⟨lot,basis,mergerDebtAssetBasis basis value totalGain⟩
+
+theorem LiabilityBasisRange.sound (lot basis value attributedGain totalGain : Nat)
+    (withinTotal : attributedGain ≤ totalGain) :
+    let bounds := LiabilityBasisRange.ofGain lot basis value totalGain
+    bounds.lower ≤ mergerDebtAssetBasis basis value attributedGain ∧
+      mergerDebtAssetBasis basis value attributedGain ≤ bounds.upper := by
+  exact mergerDebtAssetBasis_bounds basis value attributedGain totalGain withinTotal
+
 structure MergerPosting where
   reorganizationType : String
   target : Nat
@@ -155,6 +174,7 @@ structure MergerPosting where
   acquiredAssets : List MergerAssetBasis
   shareholders : List MergerHolderPosting
   targetDebtReview : Option FormationReview := none
+  acquiredBasisRanges : List LiabilityBasisRange := []
   deriving Repr, BEq
 
 def mergerGap := review .gap "reorganization" "§351(f)" "determine the reorganization type and trace the consideration, parties and plan distributions"

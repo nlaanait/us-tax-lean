@@ -20,7 +20,13 @@ def find_lake(project, override=None):
     version = (project / "lean-toolchain").read_text().strip().split(":v")[-1]
     machine = platform.machine().replace("arm64", "aarch64")
     platform_name = f"lean-{version}-{platform.system().lower()}_{machine}"
-    for directory in (project, *project.parents):
+    directories = [project]
+    if project.name == "us-tax-lean" and project.parent.name == "dredd":
+        directories.append(project.parent)
+    if (project.name == "lean-proofs" and project.parent.name == "global-law" and
+            project.parent.parent.name == "dredd"):
+        directories.append(project.parent.parent)
+    for directory in directories:
         local = directory / ".toolchains" / platform_name / "bin/lake"
         if local.is_file():
             return str(local)

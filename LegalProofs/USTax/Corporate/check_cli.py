@@ -6055,6 +6055,21 @@ def check_zero_owner_control(executable: Path) -> None:
     first, second = zero_owner(1), zero_owner(2)
     def run():
         return cli_json([executable], input=json.dumps(exchange), text=True)
+    # Only newly issued shares distributed by the corporate transferor are
+    # restored to its cap table under §351(c)(1).
+    for issued, delivered, expected in [(1, 1, "taxable"), (2, 2, "qualified"), (1, 2, None)]:
+        corporate = dict(first, lots=[dict(first["lots"][0], basis=0)],
+                         zeroValueFacts=[dict(lot=1, title={"exchangedForStock": dict(stockClass=1, shares=issued)})])
+        exchange["parties"] = [owner, corporate]
+        exchange["holdings"] = [dict(owner=i, stockClass=c, votesPerShare=1, shares=n)
+                                for i, c, n in [(0, 0, 78), (2, 1, delivered), (3, 0, 22-delivered)]]
+        exchange["distributions"] = [dict(corporateTransferor=1, shareholder=2, stockClass=1, shares=delivered)]
+        out = run()
+        if expected is None:
+            assert out["kind"] == "invalid" and out["code"] == "distributedIssueShares", out
+        else:
+            assert out["status"] == expected, out
+    exchange["distributions"] = []
     for votes, nonvoting, nominal, reverse in product((76, 77, 79, 80), (76, 77, 79, 80), (False, True), (False, True)):
         first["nominalForQualification"] = nominal
         exchange["parties"] = [second, owner, first] if reverse else [owner, first, second]
@@ -6831,7 +6846,7 @@ def check_court_plan(executable: Path) -> None:
             k:v for k,v in direct.items() if k not in ("amountDenominator","reporting")}
         c, = out["creditorPayments"]
         assert c["assets"][0]["recognized"] == n-8 and c["creditorStockBasis"] == n
-        assert run(dict(txn,courtRetainedConsideration=[]))["code"] == "partialBankruptcy"
+        assert run(dict(txn,courtRetainedConsideration=[])) == out
         overlapping = dict(note,lots=[dict(funded,lot=0),dict(clear,lot=3)])
         assert run(dict(txn,parties=[dict(debtor,purchaseNote=overlapping)]))["code"] == "splitInstallmentNote"
 
@@ -7188,6 +7203,22 @@ def check_court_plan(executable: Path) -> None:
             assert rem["companion"] is None
         stmt = result["reporting"]["corporationStatement"]
         assert (stmt["property"]["other"] if stmt else None)==expected_filing
+    # A complete Type G distribution under §354(b)(1) preserves the
+    # remaining asset's carryover basis even when its assumed debt exceeds it.
+    indebted_g = deepcopy(mixed_g)
+    debtor = indebted_g["parties"][0]
+    debtor["debt"] = 40
+    debtor["lots"][0]["value"] += 40
+    indebted_g["courtRetainedConsideration"] = [0]
+    outcome = run(indebted_g)
+    assert outcome["typeG"] is True and outcome["remainingExchange"]["status"] == "assetReorganization", outcome
+    merger = outcome["remainingExchange"]["merger"]
+    assert merger["targetExchangeGain"] == 0 and merger["targetDistributionGain"] == 3, merger
+    assert merger["acquiredAssets"] == [dict(lot=0,basis=35)], merger
+    for omitted in ("substantiallyAllAssets", "distributesAllProperties"):
+        incomplete = run(dict(indebted_g,courtG=dict(indebted_g["courtG"], **{omitted: False})))
+        assert incomplete["typeG"] is None and incomplete["remainingExchange"]["code"] == "partialBankruptcy", incomplete
+
     # All three origins coexist. Newco contributes a second boot property,
     # the target distributes it unchanged to its old stockholder, and the
     # pledged land continues to pass directly to the creditor.

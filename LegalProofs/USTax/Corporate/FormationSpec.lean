@@ -29,6 +29,271 @@ theorem award_price_at_cost_amounts (p : FounderPriceProperty) (closing : Nat)
       some (0,0,some 0,p.marketValue,0,p.marketValue) := by
   simp [FounderPriceProperty.post,h,Except.toOption,Except.pure,pure]
 
+private theorem sumPriceBasis_le_sumValue_add_losses (ps : List FounderPriceProperty) :
+    (ps.map (·.employeeBasis)).sum ≤ (ps.map (·.marketValue)).sum +
+      (ps.map fun p => p.employeeBasis - p.marketValue).sum := by
+  induction ps with
+  | nil => simp
+  | cons p ps ih =>
+    simp only [List.map_cons, List.sum_cons]
+    omega
+
+private theorem successfulPostings_weightedSum {α β : Type}
+    (input : List α) (output : List β) (post : α → Except FormationReview β)
+    (basis weight : α → Nat) (inside : β → Nat) (total loss : Nat)
+    (item : ∀ a b, post a = .ok b → inside b * total + loss * weight a = basis a * total)
+    (success : input.mapM post = .ok output) :
+    (output.map inside).sum * total + loss * (input.map weight).sum =
+      (input.map basis).sum * total := by
+  induction input generalizing output with
+  | nil =>
+    have eq : [] = output := by simpa [Except.pure, pure] using success
+    subst output
+    simp
+  | cons a input ih =>
+    rw [List.mapM_cons] at success
+    cases h : post a with
+    | error issue => simp [h, Bind.bind, Except.bind] at success
+    | ok b =>
+      cases hTail : input.mapM post with
+      | error issue => simp [h, hTail, Bind.bind, Except.bind] at success
+      | ok tail =>
+        have eq : b :: tail = output := by
+          simpa [h, hTail, Bind.bind, Except.bind, Except.pure, pure] using success
+        subst output
+        have one := item a b h
+        have rest := ih tail hTail
+        simp only [List.map_cons, List.sum_cons, Nat.add_mul, Nat.mul_add]
+        omega
+
+private theorem allocateAmount_le {amount weight total part : Nat}
+    (positive : 0 < total) (le : amount ≤ total)
+    (posted : allocateAmount amount weight total = .ok part) : part ≤ weight := by
+  have eq := (allocateAmount_iff _ _ _ _ positive).mp posted
+  apply Nat.le_of_mul_le_mul_right _ positive
+  rw [← eq]
+  simpa [Nat.mul_comm weight total] using Nat.mul_le_mul_right weight le
+
+/-- On success, the production price-parcel operation preserves the aggregate
+    basis cut and allocates it only once across the two parties. -/
+theorem postQualifiedPriceProperties_conserves (ps : List FounderPriceProperty)
+    (closing : Nat) (elect : Bool) (rows : List FounderPricePropertyPosting)
+    (success : postQualifiedPriceProperties ps closing elect = .ok rows) :
+    (rows.map (·.issuerReceiptBasis)).sum =
+      (ps.map (·.employeeBasis)).sum - (if elect then 0 else awardPriceNetLoss ps) := by
+  unfold postQualifiedPriceProperties at success
+  let loss := awardPriceNetLoss ps
+  let gross := (ps.map fun p => p.employeeBasis - p.marketValue).sum
+  have maxLoss : loss ≤ gross := by
+    have conserving := sumPriceBasis_le_sumValue_add_losses ps
+    unfold loss awardPriceNetLoss gross
+    omega
+  cases elect with
+  | true =>
+    have ledger := successfulPostings_weightedSum ps rows _ FounderPriceProperty.employeeBasis
+      (fun _ => 0) FounderPricePropertyPosting.issuerReceiptBasis 1 0 (by
+        intro p row posted
+        have eq : row.issuerReceiptBasis = p.employeeBasis := by
+          simp [Bind.bind, Except.bind, Except.pure, pure] at posted
+          subst row
+          rfl
+        simp [eq]) success
+    simpa using ledger
+  | false =>
+    by_cases grossPositive : 0 < gross
+    · have ledger := successfulPostings_weightedSum ps rows _ FounderPriceProperty.employeeBasis
+        (fun p => p.employeeBasis - p.marketValue) FounderPricePropertyPosting.issuerReceiptBasis
+        gross loss (by
+          intro p row posted
+          cases hcut : allocateAmount loss (p.employeeBasis - p.marketValue) gross with
+          | error issue => simp [gross, loss, hcut, Bind.bind, Except.bind] at posted
+          | ok cut =>
+            have eq : row.issuerReceiptBasis = p.employeeBasis - cut := by
+              simp [gross, loss, hcut, Bind.bind, Except.bind, Except.pure, pure] at posted
+              subst row
+              rfl
+            have cutBasis : cut ≤ p.employeeBasis :=
+              Nat.le_trans (allocateAmount_le grossPositive maxLoss hcut) (Nat.sub_le _ _)
+            have h := (allocateAmount_iff _ _ _ _ grossPositive).mp hcut
+            rw [eq, h, ← Nat.add_mul, Nat.sub_add_cancel cutBasis]) success
+      change (rows.map (·.issuerReceiptBasis)).sum * gross + loss * gross =
+        (ps.map (·.employeeBasis)).sum * gross at ledger
+      rw [← Nat.add_mul] at ledger
+      have eq := Nat.mul_right_cancel grossPositive ledger
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      change (rows.map (·.issuerReceiptBasis)).sum = _ - loss
+      omega
+    · have zero : loss = 0 := by omega
+      have ledger := successfulPostings_weightedSum ps rows _ FounderPriceProperty.employeeBasis
+        (fun _ => 0) FounderPricePropertyPosting.issuerReceiptBasis 1 0 (by
+          intro p row posted
+          have hcut : allocateAmount loss (p.employeeBasis - p.marketValue) gross = .ok 0 := by
+            rw [zero]
+            rfl
+          have eq : row.issuerReceiptBasis = p.employeeBasis := by
+            simp [gross, loss, hcut, Bind.bind, Except.bind, Except.pure, pure] at posted
+            subst row
+            rfl
+          simp [eq]) success
+      change (rows.map (·.issuerReceiptBasis)).sum = _ - loss
+      simpa [zero] using ledger
+
+/-- The aggregate net built-in loss is eliminated exactly once by the
+issuer's receipt basis or the employee's stock basis. -/
+theorem awardPriceJointBasis_conserves (ps : List FounderPriceProperty)
+    (closing : Nat) (elect : Bool) (rows : List FounderPricePropertyPosting)
+    (success : postQualifiedPriceProperties ps closing elect = .ok rows) :
+    (rows.map (·.issuerReceiptBasis)).sum + awardPriceStockBasis ps elect =
+      2 * (ps.map (·.employeeBasis)).sum - awardPriceNetLoss ps := by
+  rw [postQualifiedPriceProperties_conserves ps closing elect rows success]
+  have within : awardPriceNetLoss ps ≤ (ps.map (·.employeeBasis)).sum := Nat.sub_le _ _
+  cases elect <;> simp [awardPriceStockBasis] <;> omega
+
+private theorem successfulPosting_iff {α β : Type} (post : α → Except FormationReview β)
+    (input : List α) (output : List β) :
+    input.mapM post = .ok output ↔
+      input.all (fun p => (post p).isOk) = true ∧
+        input.filterMap (fun p => (post p).toOption) = output := by
+  induction input generalizing output with
+  | nil => simp [Except.pure, pure]
+  | cons p input ih =>
+    rw [List.mapM_cons]
+    cases h : post p with
+    | error issue => simp [h, Except.isOk, Except.toBool, Bind.bind, Except.bind]
+    | ok row =>
+      cases tail : input.mapM post with
+      | error issue =>
+        have missing : input.all (fun p => (post p).isOk) = false := by
+          apply Bool.eq_false_iff.mpr
+          intro checked
+          have success := (ih (input.filterMap (fun p => (post p).toOption))).2 ⟨checked,rfl⟩
+          rw [tail] at success
+          contradiction
+        rw [List.all_cons, missing]
+        simp [h, Bind.bind, Except.bind]
+      | ok rows =>
+        have ⟨all,items⟩ := (ih rows).1 tail
+        rw [List.filterMap_cons, items, List.all_cons, all]
+        simp [h, Except.isOk, Except.toBool, Except.toOption, Bind.bind, Except.bind,
+          Except.pure, pure]
+
+/-- If a qualified price posting succeeds, every parcel order succeeds in
+the same units and preserves the per-parcel posting, up to that order. -/
+theorem postQualifiedPriceProperties_perm (ps qs : List FounderPriceProperty)
+    (closing : Nat) (elect : Bool) (rows : List FounderPricePropertyPosting)
+    (order : ps.Perm qs) (success : postQualifiedPriceProperties ps closing elect = .ok rows) :
+    ∃ permuted, postQualifiedPriceProperties qs closing elect = .ok permuted ∧ rows.Perm permuted := by
+  have net : awardPriceNetLoss ps = awardPriceNetLoss qs := by
+    unfold awardPriceNetLoss
+    rw [(order.map FounderPriceProperty.employeeBasis).sum_nat,
+      (order.map FounderPriceProperty.marketValue).sum_nat]
+  have gross : (ps.map fun p => p.employeeBasis - p.marketValue).sum =
+      (qs.map fun p => p.employeeBasis - p.marketValue).sum :=
+    (order.map (fun p => p.employeeBasis - p.marketValue)).sum_nat
+  unfold postQualifiedPriceProperties at success ⊢
+  simp only [← net, ← gross]
+  have successFields := (successfulPosting_iff _ _ _).1 success
+  refine ⟨_, (successfulPosting_iff _ _ _).2 ⟨?_, rfl⟩, ?_⟩
+  · exact (order.all_eq).symm.trans successFields.1
+  · rw [← successFields.2]
+    exact order.filterMap _
+
+/-- Once every relative-loss allocation is integral, the qualified price
+parcel posting succeeds and returns every parcel. -/
+theorem postQualifiedPriceProperties_has_integral_posting (ps : List FounderPriceProperty)
+    (closing : Nat) (elect : Bool)
+    (clears : ∀ p ∈ ps, (ps.map fun q => q.employeeBasis - q.marketValue).sum ∣
+      awardPriceNetLoss ps * (p.employeeBasis - p.marketValue)) :
+    ∃ rows, postQualifiedPriceProperties ps closing elect = .ok rows := by
+  unfold postQualifiedPriceProperties
+  refine ⟨_, (successfulPosting_iff _ _ _).2 ⟨List.all_eq_true.mpr ?_, rfl⟩⟩
+  intro p hp
+  let amount := awardPriceNetLoss ps
+  let weight := p.employeeBasis - p.marketValue
+  let total := (ps.map fun q => q.employeeBasis - q.marketValue).sum
+  have allocated : ∃ cut, allocateAmount amount weight total = .ok cut := by
+    by_cases h : 0 < total
+    · refine ⟨amount*weight/total, (allocateAmount_iff _ _ _ _ h).2 ?_⟩
+      exact (Nat.div_mul_cancel (clears p hp)).symm
+    · have conservation := sumPriceBasis_le_sumValue_add_losses ps
+      have noLoss : amount = 0 := by
+        unfold amount awardPriceNetLoss
+        unfold total at h
+        omega
+      exact ⟨0, by rw [noLoss]; rfl⟩
+  obtain ⟨cut,hcut⟩ := allocated
+  dsimp [amount, weight, total] at hcut
+  cases elect
+  · simp [hcut, Bind.bind, Except.bind, Except.pure, pure, Except.isOk, Except.toBool]
+  · simp [Bind.bind, Except.bind, Except.pure, pure, Except.isOk, Except.toBool]
+
+private theorem sum_map_scaled {α : Type} (input : List α) (value : α → Nat) (units : Nat) :
+    (input.map fun a => units * value a).sum = units * (input.map value).sum := by
+  induction input with
+  | nil => simp
+  | cons a input ih => simp [Nat.mul_add, ih]
+
+/-- The aggregate positive loss is itself a common monetary denominator
+for all issuer allocations in this award. The proof uses the same value
+and basis scaling as FounderServiceFacts.scale. -/
+theorem postQualifiedPriceProperties_has_common_units (ps : List FounderPriceProperty)
+    (closing : Nat) (elect : Bool) :
+    let units := max 1 (ps.map fun p => p.employeeBasis - p.marketValue).sum
+    let scaled := ps.map fun p =>
+      {p with marketValue := units*p.marketValue, employeeBasis := units*p.employeeBasis}
+    ∃ rows, postQualifiedPriceProperties scaled closing elect = .ok rows := by
+  let gross := (ps.map fun p => p.employeeBasis - p.marketValue).sum
+  let units := max 1 gross
+  let scale := fun p : FounderPriceProperty =>
+    {p with marketValue := units*p.marketValue, employeeBasis := units*p.employeeBasis}
+  change ∃ rows, postQualifiedPriceProperties (ps.map scale) closing elect = .ok rows
+  apply postQualifiedPriceProperties_has_integral_posting
+  intro parcel member
+  obtain ⟨p, _, rfl⟩ := List.mem_map.mp member
+  have scaledGross : ((ps.map scale).map fun p => p.employeeBasis - p.marketValue).sum = units*gross := by
+    simpa [List.map_map, Function.comp_def, scale, gross, ← Nat.mul_sub_left_distrib] using
+      sum_map_scaled ps (fun p => p.employeeBasis - p.marketValue) units
+  have scaledNet : awardPriceNetLoss (ps.map scale) = units * awardPriceNetLoss ps := by
+    simp [awardPriceNetLoss, List.map_map, Function.comp_def, scale, sum_map_scaled,
+      ← Nat.mul_sub_left_distrib]
+  rw [scaledGross, scaledNet]
+  change units*gross ∣ (units * awardPriceNetLoss ps) * (units*p.employeeBasis - units*p.marketValue)
+  rw [← Nat.mul_sub_left_distrib]
+  by_cases h : gross = 0
+  · have netZero : awardPriceNetLoss ps = 0 := by
+      have bounds := sumPriceBasis_le_sumValue_add_losses ps
+      unfold awardPriceNetLoss
+      unfold gross at h
+      omega
+    simp [h, netZero]
+  · have unitEq : units = gross := Nat.max_eq_right (by omega)
+    rw [unitEq]
+    exact ⟨awardPriceNetLoss ps * (p.employeeBasis-p.marketValue), by ac_rfl⟩
+
+private theorem classBasis_le_sum (amount : Nat) (amounts : List Nat) (member : amount ∈ amounts) :
+    amount ≤ amounts.sum := by
+  induction amounts with
+  | nil => simp at member
+  | cons a amounts ih =>
+    simp only [List.sum_cons]
+    rcases List.mem_cons.mp member with eq | tail
+    · omega
+    · have bound := ih tail
+      omega
+
+/-- The class intervals describe exactly the arithmetic consequences of
+a known aggregate and nonnegative class amounts, with the sum constraint
+coupling the intervals. The result characterizes the arithmetic constraints of an unresolved basis position. -/
+theorem zeroValueClassBasisBounds_exact (aggregate : Nat) (classes : List (Nat × Nat))
+    (amounts : List Nat) :
+    let bounds := zeroValueClassBasisBounds aggregate classes
+    (amounts.length = bounds.zeroValueClasses.length ∧ amounts.sum = bounds.requiredSum ∧
+      ∀ amount ∈ amounts, bounds.minimumBasisPerClass ≤ amount ∧ amount ≤ bounds.maximumBasisPerClass) ↔
+    amounts.length = classes.length ∧ amounts.sum = aggregate := by
+  simp only [zeroValueClassBasisBounds, List.length_map, Nat.zero_le, true_and]
+  exact ⟨fun h => ⟨h.1,h.2.1⟩, fun h => ⟨h.1,h.2,fun amount member =>
+    h.2 ▸ classBasis_le_sum amount amounts member⟩⟩
+
 private theorem fiscal_period_count (pools : List EarningsPeriod304) (day : Nat)
     (disjoint : pools.Pairwise (fun l r => l.lastDate < r.firstDate ∨ r.lastDate < l.firstDate)) :
     (pools.filter (·.contains day)).length ≤ 1 := by

@@ -272,11 +272,31 @@ def check_v1_transfers(executable: Path):
                     assert posting["stockClasses"] == []
                     assert posting["zeroValueClassBasisReview"]["code"] == "zeroValueClassBasis"
                     assert posting["zeroValueClassBasisReview"]["kind"] == "gap"
+                    assert posting["zeroValueClassBasisBounds"] == dict(
+                        requiredSum=70, minimumBasisPerClass=0, maximumBasisPerClass=70,
+                        zeroValueClasses=trace["issuedPropertyClasses"])
                 else:
+                    assert "zeroValueClassBasisBounds" not in posting
                     assert posting["stockClasses"] == [
                         dict(stockClass=h["stockClass"],shares=h["shares"],basis=aggregate) for h in new]
             if not reverse and not elect:
                 check_filing(run(people,cap+new),people,cap+new)
+
+    # The zero-value class constraints share the same exact units as an
+    # independently refined positive-value contributor's settlement.
+    valued = dict(founder, issuedClasses=[
+        dict(stockClass=0, shares=77, value=99), dict(stockClass=3, shares=1, value=1)])
+    separate = party(1, parcels, zeroValueFacts=allotments(2))
+    cap = [holding(0,77), holding(0,1,stock_class=3), holding(1,1,stock_class=1),
+           holding(1,1,stock_class=2), holding(2,20)]
+    scaled = run([valued,separate],cap)
+    den = scaled["amountDenominator"]
+    assert scaled["status"] == "qualified" and den == 5, scaled
+    owner = next(post for post in scaled["postings"] if post["owner"] == 1)
+    assert owner["stockClasses"] == [] and owner["aggregateStockBasis"] == 70*den, owner
+    assert owner["zeroValueClassBasisBounds"] == dict(
+        requiredSum=70*den, minimumBasisPerClass=0, maximumBasisPerClass=70*den,
+        zeroValueClasses=[dict(stockClass=c,shares=1,value=0) for c in (1,2)]), owner
 
     cap = [holding(0,78),holding(1,2,stock_class=1),holding(2,20)]
     partial = party(1,parcels,zeroValueFacts=[surviving,dict(lot=3,title="conveyed")])
@@ -338,6 +358,7 @@ def check_v1_transfers(executable: Path):
                 assert {c["stockClass"]:Fraction(c["basis"],denom) for c in b["stockClasses"]} == {
                     1:0,3:expected_stock}
                 assert b.get("zeroValueClassBasisReview") is None
+                assert "zeroValueClassBasisBounds" not in b
                 solo = run([exchange],[h for h in reg if h["owner"]==1])
                 assert solo["status"] == "qualified"
             else:
@@ -1046,6 +1067,8 @@ def check_v1_transfers(executable: Path):
         gains = pending["exchangeGain"]
         assert [Fraction(gains[k],units) for k in ("section351b","section357c","total")] == [10,10,20], pending
         assert "lots" not in pending and pending["aggregateStockBasis"] == 0, pending
+        assert {r["lot"]: (Fraction(r["lower"],units), Fraction(r["upper"],units))
+                for r in pending["corporateBasisRanges"]} == {1:(15,15), 3:(5,5), 4:(16,26), 6:(34,40)}, pending
 
     # A capped boot gain leaves a negative pre-adjustment subtotal here.
     # An arbitrary saturated subtraction cannot establish a stock basis.
@@ -1055,6 +1078,8 @@ def check_v1_transfers(executable: Path):
     units = unresolved["amountDenominator"]
     assert tuple(Fraction(row["exchangeGain"][k],units) for k in ("section351b","section357c")) == (6,5), row
     assert "aggregateStockBasis" not in row and "lots" not in row, row
+    assert {r["lot"]: (Fraction(r["lower"],units), Fraction(r["upper"],units))
+            for r in row["corporateBasisRanges"]} == {1:(15,15), 3:(0,0), 4:(16,21), 6:(40,40)}, row
 
     for unassigned in (debt_holder,excess_holder):
         invalid358h = run([founder,dict(unassigned,nonexcepted358hAmount=1)],boot_cap)

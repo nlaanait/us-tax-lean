@@ -199,6 +199,23 @@ def check_v1_compound(executable: Path) -> None:
             merger, targetGrossAssetValue=200)))
         assert incomplete_inventory["route"]["code"] == "triangularMergerRequirements"
         assert incomplete_inventory["companion"] == result["companion"]
+        for finding in (None, False, True):
+            partial = run(dict(merger_transaction, forwardTriangularMerger=dict(
+                merger, targetGrossAssetValue=141, substantiallyAllTargetProperties=finding)))
+            assert partial["directSection351Exchange"] is False and partial["companion"] == result["companion"], partial
+            if finding is True:
+                assert partial["route"] == result["route"] and partial["targetExchangeGain"] == 0, partial
+            else:
+                assert partial["route"]["code"] == ("triangularMergerRequirements" if finding is None else
+                                                    "triangularMergerRouteUnavailable"), partial
+        for terms in (dict(substantiallyAllTargetProperties=False),
+                      dict(substantiallyAllTargetProperties=True, targetGrossAssetValue=141, statutorySuccession=False)):
+            excluded = run(dict(merger_transaction, forwardTriangularMerger=merger | terms))
+            assert excluded["route"]["code"] == "triangularMergerRouteUnavailable", excluded
+            assert excluded["companion"] == result["companion"], excluded
+        overallocated = run(dict(merger_transaction, forwardTriangularMerger=dict(
+            merger, targetGrossAssetValue=139, substantiallyAllTargetProperties=True)))
+        assert overallocated["code"] == "triangularMergerTrace", overallocated
         if shares == 80:
             # Exact stock basis allocation exercises rescaling of both the
             # parent-price register and T's gross assets on a retry.
@@ -270,6 +287,36 @@ def check_v1_compound(executable: Path) -> None:
             with_filing = run(dict(transaction, reporting=filing_record))
             assert with_filing.pop("reporting")["code"] == "foreignContributorFiling"
             assert with_filing == run(transaction)
+
+    # The disputed domestic contributor supplies the decisive vote without
+    # becoming a party to a separate unresolved founder award.
+    father = dict(party,id=0,cash=0,stockValue=1800,issuedClasses=[issue(18,1800)],
+                  lots=[dict(machine,id=40,value=7800,basis=4000)])
+    son = dict(party,id=1,cash=0,stockValue=6100,issuedClasses=[issue(61,6100)],
+               lots=[dict(machine,id=41,value=100,basis=75)])
+    candidate = dict(party,id=5,cash=0,stockValue=100,issuedClasses=[issue(1,100)],
+                     lots=[dict(machine,id=31,value=100,basis=0)])
+    award = dict(payer=0,recipient=1,shares=60,purpose="compensation",
+                 serviceFacts=dict(serviceRecipient="issuer",expense="ordinaryCurrent",
+                     restrictedIssuerAward=dict(validElection=True,
+                         priceProperties=[dict(asset=17,marketValue=1000,employeeBasis=300)])))
+    foreign = dict(owner=5,recipient=20,domesticIssuer=13,domesticCandidateLot=31,
+                   lot=dict(machine,id=30,value=90,basis=12))
+    cap = [holding(0,18),holding(1,61),holding(5,1),holding(9,20)]
+    for people in ([father,son,candidate],[candidate,son,father]):
+        out = run(dict(example,parties=people,holdings=cap,founderTransfers=[award],foreignAssetTransfer=foreign))
+        assert out["status"] == "foreignAssetTransfer", out
+        for key, expected_gains in (("ifNoDomesticPropertyExchange", {0:3800,1:25}),
+                                    ("ifDomesticPropertyExchange", {0:0,1:0})):
+            pending = out[key]
+            assert pending["status"] == "pendingIndependentAward" and pending["asset"] == 17, pending
+            assert (pending["payer"],pending["owner"]) == (0,1), pending
+            assert pending["awardReview"]["code"] == "awardPriceExchangeEvidence", pending
+            issuance = pending["originalFormation"]
+            rows = "lots" if key == "ifDomesticPropertyExchange" else "assetResults"
+            units = out["amountDenominator"]
+            assert {p["owner"]:sum(l["recognized"] for l in p[rows]) for p in issuance["postings"]} == {
+                owner: gain * units for owner, gain in expected_gains.items()}, issuance
 
     # The domestic gain on aggregate liability relief is fixed before the
     # parcel allocation. Each conditional domestic result keeps only the
@@ -1320,18 +1367,40 @@ def check_v1_compound(executable: Path) -> None:
         assert res["status"]=="assetReorganization",res
         debt_post = res["merger"]
         assert debt_post["reorganizationType"]==route,res
-        assert debt_post["targetExchangeGain"]==(0 if control==79 else 40*units),res
-        assert debt_post["shareholders"][0]["recognized"]==0,res
-        if control==79 or parcels==1:
-            expected = [dict(lot=l["id"],basis=l["basis"]*units) for l in acquired_lots]
-            if control==80:
-                expected[0]["basis"]+=40*units
-            assert debt_post["acquiredAssets"]==expected,res
-            assert "targetDebtReview" not in debt_post,res
-        else:
-            assert debt_post["acquiredAssets"]==[],res
-            assert debt_post["targetDebtReview"]["code"]=="mergerDebtBasisAllocation",res
+        assert debt_post["targetExchangeGain"] == 0 and debt_post["shareholders"][0]["recognized"] == 0, res
+        assert debt_post["acquiredAssets"] == [dict(lot=l["id"],basis=l["basis"]*units) for l in acquired_lots], res
+        assert "targetDebtReview" not in debt_post and "acquiredBasisRanges" not in debt_post, res
         amounts(res["companion"],0 if control==80 else 60,amount_denominator=units)
+
+        # Hold the same basis, debt and issued shares fixed in an ordinary
+        # stock contribution. Only the reorganization changes the excess rule.
+        ordinary_target = dict(indebted, debtAllocation=[[l["id"],80 if i == 0 else 0]
+                                                        for i,l in enumerate(acquired_lots)])
+        ordinary = run(dict(tx_debt, parties=[ordinary_target,other],
+            reorganizationPlan=False,assetPlan=None,
+            distributions=[dict(corporateTransferor=1,shareholder=2,stockClass=0,shares=issued)]))
+        ordinary_post = next(p for p in ordinary["postings"] if p["owner"] == 1)
+        if control == 80:
+            assert ordinary["status"] == "qualified", ordinary
+            assert ordinary_post["exchangeGain"]["section357c"] == 40 * ordinary["amountDenominator"], ordinary
+        else:
+            assert ordinary["status"] == "taxable", ordinary
+            assert sum(l["recognized"] for l in ordinary_post["assetResults"]) == (gross-40)*ordinary["amountDenominator"], ordinary
+
+        if route == "A" and control == 80 and parcels == 1:
+            # The target distributes every boot dollar under the plan. The
+            # shareholder's §356 gain remains separate from target debt gain.
+            cash_target = dict(indebted,cash=10,lots=[dict(acquired_lots[0],value=gross+10)])
+            cash_holder = dict(owner,cash=10,blocks=[dict(owner["blocks"][0],value=stock+10)])
+            with_boot = dict(tx_debt,parties=[cash_target,other],assetPlan=dict(traced_plan,shareholders=[cash_holder]))
+            boot = run(with_boot)["merger"]
+            assert boot["targetExchangeGain"] == 0 and boot["acquiredAssets"] == [dict(lot=1,basis=40)], boot
+            assert boot["shareholders"][0]["recognized"] == 10, boot
+            retained_cash = dict(traced_plan,shareholders=[dict(cash_holder,cash=0)])
+            rejected = run(dict(with_boot,assetPlan=retained_cash))
+            assert rejected["code"] == "mergerDistribution", rejected
+            avoidance = run(dict(with_boot,parties=[dict(cash_target,avoidance=True),other]))
+            assert avoidance["code"] == "reorganization", avoidance
 
         if route == "A" and parcels == 1:
             # The zero-value owner's pre-existing vote can be irrelevant,
@@ -1345,10 +1414,7 @@ def check_v1_compound(executable: Path) -> None:
                     register.append(holding(7,votes))
                 conditional = run(dict(tx_debt,parties=[indebted,other,disputed],holdings=register))
                 merged = conditional["merger"]
-                if control == 79 and votes:
-                    assert merged["targetExchangeGain"] is None and merged["targetDebtReview"]["code"] == "zeroExchangeEvidence",conditional
-                else:
-                    assert merged == debt_post,conditional
+                assert merged == debt_post,conditional
 
         if parcels == 1:
             # A founder sells previously owned survivor stock at closing. The
@@ -1374,7 +1440,7 @@ def check_v1_compound(executable: Path) -> None:
                 assert answer["status"]=="assetReorganization",answer
                 scale = answer["amountDenominator"]
                 assert answer["merger"]["reorganizationType"]==route,answer
-                assert answer["merger"]["targetExchangeGain"]==(40*scale if control==80 else 0),answer
+                assert answer["merger"]["targetExchangeGain"]==0,answer
                 amounts(answer["companion"],0 if control==80 else 60,amount_denominator=scale)
                 if mode:
                     assert answer["bindingOldShareSale"]["cashPaidToSeller"]==13*sold*scale,answer
@@ -1498,7 +1564,7 @@ def check_v1_compound(executable: Path) -> None:
                 diversified = dict(example["investment"],existingPoolDiversifies=True)
                 before = dict(tx_debt,existingAssets=portfolio,investment=diversified)
                 qualifying = run(before)
-                assert qualifying["merger"]["targetExchangeGain"]==40,qualifying
+                assert qualifying["merger"]["targetExchangeGain"]==0,qualifying
                 amounts(qualifying["companion"],0)
                 transaction = dict(before,parties=[*before["parties"],cash_seller])
                 above = run(transaction)
@@ -1506,9 +1572,8 @@ def check_v1_compound(executable: Path) -> None:
                 assert above["formation"]["merger"]["targetExchangeGain"]==0,above
                 amounts(above["formation"]["companion"],60)
 
-    # An approved statutory merger may separately need the D/§355 finding:
-    # the restored target controls, but known post-plan investment-company
-    # treatment precludes ordinary §351. Preserve the companion's route.
+    # An approved statutory merger remains outside §357(c) even when a
+    # post-plan investment-company finding precludes ordinary §351.
     indebted = dict(target,debt=80,stockValue=800,issuedClasses=[issue(80,800)],
                     lots=[dict(machine,id=1,value=880,basis=40)])
     holder = dict(shareholder,sharesReceived=80,blocks=[dict(block=1,value=800,basis=150)])
@@ -1521,8 +1586,8 @@ def check_v1_compound(executable: Path) -> None:
                            investment=dict(example["investment"],laterDiversification=True))
     pending = cli_json([executable,"--v1"],input=json.dumps(unresolved_debt),text=True)
     assert pending["status"]=="assetReorganization",pending
-    assert pending["merger"]["targetExchangeGain"] is None,pending
-    assert pending["merger"]["targetDebtReview"]["code"]=="mergerDebtSection355",pending
+    assert pending["merger"]["targetExchangeGain"] == 0,pending
+    assert "targetDebtReview" not in pending["merger"],pending
     amounts(pending["companion"],60,amount_denominator=pending["amountDenominator"])
 
     # The current control register and the documentary pre-distribution
@@ -1560,6 +1625,10 @@ def check_v1_compound(executable: Path) -> None:
                 p["id"]:p["basis"]*units for p in parcels if qualifies is False or p["id"]!=1},result
             assert result["merger"]["targetExchangeGain"] == (
                 None if qualifies is None else (40 if qualifies else 0)*units),result
+            if qualifies is True:
+                assert {r["lot"]: (r["lower"],r["upper"])
+                        for r in result["merger"]["acquiredBasisRanges"]} == {
+                            34:(22*units,22*units), 35:(8*units,8*units), 1:(10*units,50*units)}, result
             amounts(result["companion"],60,amount_denominator=units)
 
     # Unknown taxable loss on the underwater parcel cannot give the actual
@@ -1635,7 +1704,7 @@ def check_v1_compound(executable: Path) -> None:
         targetPreDistributionHoldings=[holding(1,49),holding(8,51)]))
     assert run(invalid_snapshot)["code"]=="mergerPreDistributionHoldings"
     # Without stock-purchase ownership, the pricing and actual group
-    # still fix the creditor-assumption gain in the original D witness.
+    # still preserve the acquisitive D result and companion posting.
     selling_lot = dict(machine,id=35,value=100,basis=40,
                        exposure={"security":dict(issuer=71,issue=0)})
     cash_stock_seller = dict(party,id=7,stockValue=0,cash=100,lots=[selling_lot])
@@ -1643,8 +1712,8 @@ def check_v1_compound(executable: Path) -> None:
     assert mixed_debt["status"]=="stockPurchaseWithFormation",mixed_debt
     assert mixed_debt["stockPurchase"]["code"]=="stockPurchaseOwnership",mixed_debt
     actual = mixed_debt["formation"]
-    assert actual["merger"]["targetExchangeGain"]==40,actual
-    assert actual["merger"]["targetDebtReview"]["code"]=="mergerDebtBasisAllocation",actual
+    assert actual["merger"]["targetExchangeGain"]==0,actual
+    assert "targetDebtReview" not in actual["merger"],actual
     amounts(actual["companion"],0)
     # A joint cash/stock price or an actual acquisition of merger-target
     # shares can affect the §368 plan itself and remains an integration issue.
@@ -1655,7 +1724,7 @@ def check_v1_compound(executable: Path) -> None:
     assert (unresolved["kind"],unresolved["code"])==("gap","reorganization"),unresolved
     related_target = dict(cash_stock_seller,lots=[dict(selling_lot,exposure={"security":dict(issuer=1,issue=0)})])
     unresolved = run(dict(tx_debt,parties=[*tx_debt["parties"],related_target]))
-    assert unresolved["merger"]["targetDebtReview"]["code"]=="mergerDebtSection351",unresolved
+    assert unresolved["code"]=="reorganization",unresolved
 
     # Selection of the merger leg cannot hide an invalid acquisition
     # price, duplicate identity, or a known overlap with the merger plan.

@@ -952,8 +952,8 @@ structure ForwardTriangularMerger where
   survivor : Nat
   parent : Nat
   date : Nat
-  /-- Total pre-merger target asset value from its property register. The
-  covered route verifies that all positive-value property was acquired. -/
+  /-- Gross FMV of the target's recorded pre-merger inventory. Amount
+  reconciliation alone does not establish title or identify zero-FMV assets. -/
   targetGrossAssetValue : Nat
   targetLots : List Lot
   /-- Complete outstanding S share register at the merger closing. -/
@@ -972,6 +972,9 @@ structure ForwardTriangularMerger where
   /-- Reviewed interdependent arrangements encompass only the merger, with
   a separately negotiated and priced parent stock issue afterward. -/
   independentlyNegotiated : Option Bool
+  /-- Reviewed §368(a)(2)(D) finding. An affirmative finding can resolve
+  a non-total inventory; an adverse finding controls even if FMVs reconcile. -/
+  substantiallyAllTargetProperties : Option Bool := none
   deriving Repr
 
 /-- Identifies the foreign transaction that is outside the domestic release.
@@ -1211,6 +1214,7 @@ structure PendingQualifiedGain where
   section351Trace : Option Section351Trace := none
   /-- Present only when the aggregate basis is fixed independently of the open settlement. -/
   aggregateStockBasis : Option Nat := none
+  corporateBasisRanges : List LiabilityBasisRange := []
   deriving Repr, BEq
 
 structure PartialFounderPayment where
@@ -1373,6 +1377,19 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
       throw (review .missing "zeroIssueCashTerms" "§351(a)–(b), §1001"
         "identify the independently purchased positive-FMV parcels or establish the combined boot treatment")
 
+/-- Mathematical bounds when basis is known in aggregate and all class FMVs
+are zero. A specific tax allocation still requires an independent legal basis. -/
+structure ZeroValueClassBasisBounds where
+  requiredSum : Nat
+  minimumBasisPerClass : Nat
+  maximumBasisPerClass : Nat
+  zeroValueClasses : List IssuedClass
+  deriving Repr, BEq
+
+def zeroValueClassBasisBounds (aggregate : Nat) (classes : List (Nat × Nat)) :
+    ZeroValueClassBasisBounds :=
+  ⟨aggregate,0,aggregate,classes.map fun (cls,shares) => ⟨cls,shares,0⟩⟩
+
 structure Settlement where
   owner : Nat
   lots : List BasisLot
@@ -1404,6 +1421,7 @@ structure Settlement where
   section351Trace : Option Section351Trace := none
   /-- The aggregate basis is known even when zero FMVs leave its allocation by class open. -/
   zeroValueClassBasisReview : Option FormationReview := none
+  zeroValueClassBasisBounds : Option ZeroValueClassBasisBounds := none
   corporateBootGainReview : Option FormationReview := none
   deriving Repr, BEq
 
@@ -2033,7 +2051,8 @@ private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option
   let issuer ← issuerDebtPosting t true
   let bond := issuer.bind (·.security)
   return ⟨t.id, entries, t.closingServiceIncome, t.nonsecurityClaim, bond.elim t.accruedInterest (·.excludedInterestStock),
-          bootBasis, some companyGain, aggregate + bond.elim 0 (·.propertyStockBasis), classes, reduction, 0, [], false, classes, issuer,installments,cross,issued,duplication,[],t.servicePostings date,[],some initial.2.2,none,pendingClassBasis,none⟩
+          bootBasis, some companyGain, aggregate + bond.elim 0 (·.propertyStockBasis), classes, reduction, 0, [], false, classes, issuer,installments,cross,issued,duplication,[],t.servicePostings date,[],some initial.2.2,none,pendingClassBasis,
+          pendingClassBasis.map (fun _ => zeroValueClassBasisBounds aggregate zeroClasses),none⟩
 
 private def settleWithDividend (date : Nat) (t : Transferor) (redeemedLot : Option Nat) : Except FormationReview Settlement := do
   finishSettlement date t redeemedLot (← formationLots date t redeemedLot []) false false
@@ -2060,6 +2079,12 @@ theorem pooledDeductibleLossBasis_commutes
   rw [Nat.min_eq_left after, Nat.min_eq_left before]
   omega
 
+/-- Even before the §362(d) cap, total corporate basis for the pooled
+excess-debt issue fits within FMV. The §362(e)(2) basis reduction is zero. -/
+theorem pooledExcessBasis_beforeLossLimit (basis debt bootGain boot value : Nat)
+    (excess : basis ≤ debt) (recognized : bootGain ≤ boot) (price : debt + boot ≤ value) :
+    basis + bootGain + (debt-basis) ≤ value := by omega
+
 private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt := false) :
     Except FormationReview (Settlement ⊕ PendingQualifiedGain) := do
   if reviewPooledDebt && t.pooledZeroValuePrice.isSome && t.debt > 0 && !t.avoidance then
@@ -2073,29 +2098,32 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     if let some issue := issue then
       let (total,basis) ← validateFormationAmounts t
       let perLot ← t.lots.mapM fun l => do
-        return bootGain l.value l.basis (← allocatedBoot t l total none)
-      let gain := preInstallmentGain perLot.sum t
+        return (l,bootGain l.value l.basis (← allocatedBoot t l total none))
+      let gain := preInstallmentGain (perLot.map Prod.snd).sum t
       -- Equality establishes §358 basis zero without truncated subtraction.
       -- Provisional asset basis then totals debt plus boot, below the
       -- reconciled asset FMV, so no §362(e)(2) reduction can change it.
       let stockBasis := if t.deductibleDebt+t.nonqualifiedPreferred == 0 && !t.avoidance &&
           basis+gain.total == t.debt+t.cash+t.otherBoot then some 0 else none
-      return .inr ⟨t.id,some gain,issue,none,stockBasis⟩
+      let basisRanges := if gain.section357c > 0 then
+        perLot.map fun (l,g) => LiabilityBasisRange.ofGain l.id (l.basis+g) l.value gain.section357c
+        else []
+      return .inr ⟨t.id,some gain,issue,none,stockBasis,basisRanges⟩
   match formationLots date t none [] with
   | .error issue =>
     if issue.code == "liabilityWeights" then
       if t.avoidance && reviewPooledDebt && t.pooledZeroValuePrice.isSome then
         -- Under §357(b), allocating the deemed money can change each
         -- parcel's capped gain. The group and other owners are already fixed.
-        return .inr ⟨t.id,none,issue,none,none⟩
+        return .inr ⟨t.id,none,issue,none,none,[]⟩
       if !t.avoidance && t.cash + t.otherBoot + t.nonqualifiedPreferred == 0 then
-        return .inr ⟨t.id,some (preInstallmentGain 0 t),issue,none,none⟩
+        return .inr ⟨t.id,some (preInstallmentGain 0 t),issue,none,none,[]⟩
     if issue.code == "recaptureLimit" then
       -- The cap changes recapture and downstream bases. The statutory gain
       -- from boot and liability relief is computed before either recapture result.
       let capped := {t with purchaseNote := t.purchaseNote.map fun n => {n with carryoverRecaptureLimit := some true}}
       let (_,_,gain) ← formationLots date capped none []
-      return .inr ⟨t.id,some gain,issue,none,none⟩
+      return .inr ⟨t.id,some gain,issue,none,none,[]⟩
     throw issue
   | .ok raw =>
     match finishSettlement date t none raw false false with
@@ -2103,7 +2131,7 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     | .error issue =>
       if issue.scaleFactor == 1 &&
           (["qualifiedInstallment","corporateBootBasis","businessException"].contains issue.code) then
-        return .inr ⟨t.id,some raw.2.2,issue,none,none⟩
+        return .inr ⟨t.id,some raw.2.2,issue,none,none,[]⟩
       throw issue
 
 private def taxableExpenses (date : Nat) (p : Transferor) :
@@ -2395,8 +2423,9 @@ private def controlTable (x : Exchange) : Except FormationReview (List Holding) 
     -- Only shares received in this exchange qualify for the adjustment. A
     -- corporate transferor may also own older shares of the same class.
     if let some p := owner then
-      let issued := p.issuedClasses.filter (·.stockClass == d.stockClass)
-      if !issued.isEmpty && p.issuerDebtFacts.isNone && p.services + p.nonqualifiedPreferred +
+      let issued := p.propertyIssueClasses.filter (·.stockClass == d.stockClass)
+      let completeIssue := p.completeZeroShareTrace && (p.issuedClasses.map (·.value)).sum == p.stockValue
+      if (!issued.isEmpty || completeIssue) && p.issuerDebtFacts.isNone && p.services + p.nonqualifiedPreferred +
           p.nonsecurityClaim + p.accruedInterest == 0 && p.preferredIssues.isEmpty &&
           x.founderTransfers.isEmpty && x.cashUnderwritings.isEmpty then
         let delivered := x.distributions.filter fun row => row.corporateTransferor == p.id &&
@@ -5036,46 +5065,6 @@ def courtPost (p : Transferor) (pay : CourtPayment) (typeG : Option Bool) : Cour
     typeG.map (fun _ => 0),realized,recognized,stockBasis,warrants,warrantBasis,basisUnits,dividend,exchangeGain,gross,taxable,(pay.property issued).map (·.post false),
     (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources⟩
 
-private def agreedTarget (a b : Option (Bool × Nat)) :=
-  if a = b then a else none
-
-/-- Project the §351 qualification of the target alone out of the ordinary
-restored exchange. A pending downstream settlement can have fixed gain. -/
-private def mergerTarget351 (owner : Nat) : FormationResult → Option (Bool × Nat)
-  | .qualified qs => (qs.find? (·.owner == owner)).bind fun q =>
-      q.exchangeGain.map fun g => (true,g.section357c)
-  | .taxable _ ts => if ts.any (·.owner == owner) then some (false,0) else none
-  | .mixed qs ts => if ts.any (·.owner == owner) then some (false,0) else
-      (qs.find? (·.owner == owner)).bind fun q => q.exchangeGain.map fun g => (true,g.section357c)
-  | .qualifiedGainPending rows rest => match rows.find? (·.owner == owner) with
-    | some row => row.gain.map fun gain => (true,gain.section357c)
-    | none => mergerTarget351 owner rest
-  | .pendingZeroOwners disputed _ low high =>
-      if disputed.contains owner then none else
-      match high with
-      | none => mergerTarget351 owner low
-      | some other => agreedTarget (mergerTarget351 owner low) (mergerTarget351 owner other)
-  | .noncorporatePoolAlternatives _ low high =>
-      agreedTarget (mergerTarget351 owner low) (mergerTarget351 owner high)
-  | .pendingCourtGControlGroup target _ sales low high =>
-      if owner == target then none else if sales.any (·.owner == owner) then some (false,0)
-      else agreedTarget (mergerTarget351 owner low) (mergerTarget351 owner high)
-  | .cashSalesPendingFormation sales _ =>
-      if sales.any (·.owner == owner) then some (false,0) else none
-  | _ => none
-
-theorem mergerTarget351_poolAgreement (owner : Nat) (values : NoncorporatePoolAlternatives)
-    (low high : FormationResult) (answer : Bool × Nat)
-    (l : mergerTarget351 owner low = some answer) (h : mergerTarget351 owner high = some answer) :
-    mergerTarget351 owner (.noncorporatePoolAlternatives values low high) = some answer := by
-  simp [mergerTarget351, agreedTarget, l, h]
-
-theorem mergerTarget351_zeroDisagreement (owner : Nat) (owners : List Nat)
-    (issue : FormationReview) (low high : FormationResult) (outside : owners.contains owner = false)
-    (diff : mergerTarget351 owner low ≠ mergerTarget351 owner high) :
-    mergerTarget351 owner (.pendingZeroOwners owners issue low (some high)) = none := by
-  simp [mergerTarget351, agreedTarget, outside, diff]
-
 /-- Direct domestic statutory merger. The target distributes all consideration,
 and its shareholders take bases by reference to their own surrendered shares.
 Reg. §1.362-4(c)(1) consequently preserves the transferred asset bases even
@@ -5125,9 +5114,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       x.qualified355ControlTable.isSome || x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.integration != .independent || t.purchaseNote.isSome || t.issuerDebtFacts.isSome || t.expenseSchedule.isSome ||
       t.avoidance || !t.debtAllocation.isEmpty ||
-      (t.debt > (t.lots.map (·.basis)).sum && (courtAssets.isSome || x.foreignParty ||
-        x.international.isSome || t.cash + t.otherBoot > 0 ||
-        m.shareholders.any (fun h => !h.targetProperty.isEmpty))) ||
+      (t.debt > (t.lots.map (·.basis)).sum && (x.foreignParty || x.international.isSome)) ||
       t.deductibleDebt+t.nonqualifiedPreferred+t.services+t.nonsecurityClaim+t.accruedInterest != 0 ||
       t.reduceStock || t.nominalForQualification || !t.preferredIssues.isEmpty ||
       (!companionBoot.isEmpty && (courtAssets.isSome || x.foreignParty ||
@@ -5297,35 +5284,23 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       | [lot] => (some gain,[⟨lot.id,mergerDebtAssetBasis lot.basis lot.value gain⟩],none)
       | _ => (some gain,fixedBases,some (review .gap "mergerDebtBasisAllocation" "§362(b),(d)"
           "allocate recognized liability gain to the remaining parcels with room for a basis increase"))
+    -- Rev. Rul. 2007-8 excludes the ordinary §351 overlap for A, C and
+    -- qualifying acquisitive D/G plans. The court caller verifies the
+    -- substantially-all acquisition and complete distribution for G.
+    -- The separate statutory D/§355 trigger follows the target's own distribution.
+    if route == "A" || route == "G" then return (some 0,carryover,none)
     if m.targetDivisiveDistribution.any (·.jointlyQualifies) then return withGain excess
-    let restored := {x with holdings := table, reorganizationPlan := false, assetPlan := none}
-    let ordinary ← captureLeg do
-      if let some conditional ← zeroOwnerCompanions restored then return conditional
-      formProportionate restored
-    -- Even allowing every named party to count cannot cure a failed maximum
-    -- group. A missing loss determination for an acquired asset need not
-    -- mask that failure. The restored exchange above still validates inputs.
-    let target351 := (mergerTarget351 t.id ordinary).orElse fun _ =>
-      if controls (x.parties.map (·.id)) table then none else some (false,0)
-    match target351 with
-    | some (true,gain) => return withGain gain
-    | some (false,_) =>
-      -- Under §357(c)(1)(B) a D plan needs a qualifying §355 distribution.
-      -- A shareholder group's D control does not give the target §355 control.
-      if m.targetDivisiveDistribution.any (!·.jointlyQualifies) ||
-          m.targetPreDistributionHoldings.any (fun snapshot => !controls [t.id] snapshot) then
-        return (some 0,carryover,none)
-      return (none,fixedBases,some (review .missing "mergerDebtSection355" "§357(c)(1)(B), §355(a)(1)(A)"
-        "supply the actual pre-distribution register or a dated legal finding for the joint D and section 355 distribution"))
-    | none =>
-      let issue := match ordinary with
-        | .undeterminedLeg why | .cashSalesPendingFormation _ why | .pendingZeroOwners _ why .. => why
-        | _ => review .gap "mergerDebtSection351" "§357(c)(1)(A), §351"
-          "determine the target's independent section 351 status for its assumed debt"
-      return (none,fixedBases,some issue)
+    if m.targetDivisiveDistribution.any (!·.jointlyQualifies) ||
+        m.targetPreDistributionHoldings.any (fun snapshot => !controls [t.id] snapshot) then
+      return (some 0,carryover,none)
+    return (none,fixedBases,some (review .missing "mergerDebtSection355" "§357(c)(1)(B), §355(a)(1)(A)"
+      "supply the actual pre-distribution register or a dated legal finding for the joint D and section 355 distribution"))
   let (exchangeGain,bases,debtReview) ← assessDebt
+  let basisRanges := if debtReview.isSome then exchangeGain.elim [] fun gain =>
+    t.lots.map (fun l => LiabilityBasisRange.ofGain l.id l.basis l.value gain)
+    else []
   return .directReorganization
-    ⟨route,t.id,m.acquirer,exchangeGain,targetGain.sum,0,bases,holders,debtReview⟩ rest
+    ⟨route,t.id,m.acquirer,exchangeGain,targetGain.sum,0,bases,holders,debtReview,basisRanges⟩ rest
 
 private def mergerCashStockParcel (seller : Transferor) : Option Lot := do
   let [stock] := seller.lots | none
@@ -5378,7 +5353,7 @@ private def assessMergerAndStockPurchase (x : Exchange) (m : DirectAssetPlan) :
   checkTransferorIds x
   if seller.id == m.target || seller.id == m.acquirer ||
       stock.exposure.stockIssuer?.any (fun issuer => issuer == m.target || issuer == m.acquirer) ||
-      m.shareholders.any (·.owner == seller.id) then return ← assessMerger x m
+      m.shareholders.any (·.owner == seller.id) then throw mergerGap
   let sale := {x with parties := [seller], reorganizationPlan := false, assetPlan := none}
   let purchase ← if x.relatedAcquisition.isSome then captureLeg (assessSingleAcquisition sale) else do
     let .stocklessReferral .. ← formProportionate sale | throw mergerGap
@@ -5529,12 +5504,17 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
     let remainingBoot := p.otherBoot - propertyValue - gWarrants
     let remainingAssets := p.distributedAssets.map fun rows => rows.filter (!assignedProperty.contains ·.lot)
     let extra := p.cash - distributedCash + remainingBoot + p.nonqualifiedPreferred + p.debt + p.deductibleDebt
+    -- The installment validator already excludes every financed creditor
+    -- source. A note that accounts for the whole residual price therefore
+    -- traces that price to the retained property without a second finding.
+    let tracedRetainedNote := !x.reorganizationPlan && p.purchaseNote.any (·.principal == extra)
     let equityPrice := x.assetPlan.any (fun m => m.target == p.id && p.debt+p.deductibleDebt+p.nonqualifiedPreferred == 0 &&
       (m.shareholders.map (·.cash)).sum == p.cash-distributedCash &&
       (m.shareholders.flatMap (·.acquirerLots)).length == (remainingAssets.getD []).length)
     -- In an ordinary exchange the warrant-funded portions stay with the
     -- debtor's §351 analysis, even though the warrants then pay a creditor.
-    if extra > warrants-gWarrants && !assigned.contains p.id && !equityPrice then throw courtPlanGap
+    if extra > warrants-gWarrants && !assigned.contains p.id && !equityPrice && !tracedRetainedNote then
+      throw courtPlanGap
     if !p.debtAllocation.isEmpty then
       let ids := p.debtAllocation.map Prod.fst
       if !ids.Nodup || ids.length != p.lots.length || !p.lots.all (fun l => ids.contains l.id) ||
@@ -7906,11 +7886,12 @@ private def assessForwardTriangular (x : Exchange) (m : ForwardTriangularMerger)
     throw (review .missing "triangularExchangeIntegration" "§351(a)"
       "establish whether the later parent stock issue is separately negotiated and priced")
   let issue := if m.domesticParties == some false || m.statutorySuccession == some false ||
-      m.hypotheticalParentMerger == some false || !controls [m.parent] m.parentHoldingsInSurvivor then
+      m.hypotheticalParentMerger == some false || m.substantiallyAllTargetProperties == some false ||
+      !controls [m.parent] m.parentHoldingsInSurvivor then
     some (review .scope "triangularMergerRouteUnavailable" "§368(a)(1)(A), (a)(2)(D), (c)"
       "the supplied jurisdiction, merger prerequisites or ownership prevent the covered domestic forward merger route")
   else if m.domesticParties.isNone || m.statutorySuccession.isNone || m.hypotheticalParentMerger.isNone ||
-      transferred != m.targetGrossAssetValue then
+      (transferred != m.targetGrossAssetValue && m.substantiallyAllTargetProperties != some true) then
     some (review .missing "triangularMergerRequirements" "§368(a)(1)(A), (a)(2)(D), (c)"
       "establish domestic organization, statutory succession, hypothetical parent merger qualification and the extent of property transferred")
   else none
@@ -7934,6 +7915,10 @@ private def projectForeignCompanion (owner : Nat) (foundersIndependent : Bool)
     if !foundersIndependent then throw foreignInteraction
     pure (.pendingFounderFormation (qualified.filter (·.owner != owner))
       (taxable.filter (·.owner != owner)) transfers)
+  | .pendingIndependentAward index payer employee parcel issue original =>
+    if !foundersIndependent || payer == owner || employee == owner then throw foreignInteraction
+    pure (.pendingIndependentAward index payer employee parcel issue
+      (← projectForeignCompanion owner foundersIndependent original))
   | .pendingNoteSources formation payments =>
     if !foundersIndependent then throw foreignInteraction
     pure (.pendingNoteSources (← projectForeignCompanion owner foundersIndependent formation) payments)

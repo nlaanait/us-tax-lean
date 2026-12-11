@@ -69,7 +69,7 @@ instance : ToJson TaxableAssetLossReview where
   toJson l := Json.mkObj [("lot",toJson l.lot),("realized",toJson l.realized),
     ("corporateBasis",toJson l.corporateBasis),("review",reviewJson l.lossReview)]
 
-deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, Settlement, TaxableSettlement
+deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
 
 deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, RedemptionOutcome
 deriving instance ToJson for StocklessReferralOwner
@@ -212,6 +212,8 @@ private def qualifiedJson (p : Settlement) : Json :=
   let posting := match p.zeroValueClassBasisReview with
     | some issue => posting.setObjVal! "zeroValueClassBasisReview" (reviewJson issue)
     | none => posting
+  let posting := if p.zeroValueClassBasisBounds.isNone then withoutKey "zeroValueClassBasisBounds" posting
+    else posting
   let posting := match p.corporateBootGainReview with
     | some issue => posting.setObjVal! "corporateBootGainReview" (reviewJson issue)
     | none => withoutKey "corporateBootGainReview" posting
@@ -255,6 +257,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
         ("settlementReview",reviewJson p.settlementReview)]
       let posting := p.aggregateStockBasis.elim posting
         (fun b => posting.setObjVal! "aggregateStockBasis" (toJson b))
+      let posting := if p.corporateBasisRanges.isEmpty then posting else
+        posting.setObjVal! "corporateBasisRanges" (toJson p.corporateBasisRanges)
       withSection351Trace posting p.section351Trace
     Json.mkObj [("status","qualifiedGainPending"),("pendingPostings",toJson rows),
       ("companion",formationJson x companion)]
@@ -380,7 +384,9 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       ("targetDistributionGain",toJson posting.targetDistributionGain),
       ("acquirerOwnShareGain",toJson posting.acquirerOwnShareGain),
       ("acquiredAssets",toJson posting.acquiredAssets),("shareholders",toJson posting.shareholders)] ++
-      posting.targetDebtReview.toList.map (fun issue => ("targetDebtReview",reviewJson issue)))
+      posting.targetDebtReview.toList.map (fun issue => ("targetDebtReview",reviewJson issue)) ++
+      (if posting.acquiredBasisRanges.isEmpty then [] else
+        [("acquiredBasisRanges",toJson posting.acquiredBasisRanges)]))
     Json.mkObj [("status","assetReorganization"),("authority",toJson ("26 USC 354, 356, 358, 361, 362, 368(a)(1)(" ++ posting.reorganizationType ++ ")")),
       ("merger",merger),("companion",match companion with | none => Json.null | some r => formationJson x r)]
   | .pendingCourtGControlGroup target issue cashSales withoutTarget withTarget =>

@@ -1327,6 +1327,19 @@ def zeroFounderControl (votes : Nat) := caseOf [founder 0 100 40,
   {founder 1 0 50 with zeroValueFacts := some [⟨1,.conveyed,none⟩]}]
   [⟨0,0,votes,1⟩,⟨1,0,1,1⟩,⟨2,0,99-votes,1⟩]
 
+private def distributedZeroIssue (issued delivered : Nat) : Exchange :=
+  let contributor := {founder 1 0 0 with
+    zeroValueFacts := some [⟨1,.exchangedForStock 1 issued,none⟩]}
+  {caseOf [founder 0 100 40, contributor] [⟨0,0,78,1⟩,⟨2,1,delivered,1⟩,⟨3,0,22-delivered,1⟩] with
+    distributions := [⟨1,2,1,delivered⟩]}
+
+theorem distributed_zero_issue_requires_actual_issue :
+    (match assessFormation (distributedZeroIssue 1 2) with
+     | .error r => r.code == "distributedIssueShares"
+     | _ => false) = true ∧
+    judgment (distributedZeroIssue 1 1) = "taxable" ∧
+    judgment (distributedZeroIssue 2 2) = "qualified" := by decide +kernel
+
 #guard match assessFormation (zeroFounderControl 79) with
   | .ok (.pendingZeroOwners [1] _ (.taxable _ [t]) (some (.qualified [q]))) =>
     t.assetResults == [(0,60,100)] && q.aggregateStockBasis == 40
@@ -1337,12 +1350,40 @@ def twoTracedZeroRights (otherClass : Nat) (elect : Bool) : Transferor :=
     reduceStock := elect
     zeroValueFacts := some [⟨1,.exchangedForStock 1 1,none⟩,⟨3,.exchangedForStock otherClass 1,none⟩] }
 
-#guard match assessFormation (caseOf [founder 0 100 40, twoTracedZeroRights 2 false]
-    [⟨0,0,78,1⟩,⟨1,1,1,1⟩,⟨1,2,1,1⟩,⟨2,0,20,1⟩]) with
-  | .ok (.qualified [a,b]) => a.lots.map (·.recognized) == [0] &&
-      b.aggregateStockBasis == 70 && b.lots.map (·.corporateBasis) == [0,0] &&
-      b.zeroValueClassBasisReview.any (·.code == "zeroValueClassBasis")
-  | _ => false
+private def twoZeroClassPosting (elect : Bool) : Option Settlement := do
+  let x := caseOf [founder 0 100 40, twoTracedZeroRights 2 elect]
+    [⟨0,0,78,1⟩,⟨1,1,1,1⟩,⟨1,2,1,1⟩,⟨2,0,20,1⟩]
+  let result ← (assessExact x).toOption
+  let .qualified [companion,owner] := result.result | none
+  if companion.lots.map (·.recognized) == [0] then some owner else none
+
+theorem twoZeroClassBasis_exact :
+    (twoZeroClassPosting false).any (fun b =>
+      b.aggregateStockBasis == 70 && b.lots.map (·.recognized) == [0,0] &&
+      b.lots.map (·.corporateBasis) == [0,0] && b.stockClasses.isEmpty &&
+      b.zeroValueClassBasisReview.any (·.code == "zeroValueClassBasis") &&
+      b.zeroValueClassBasisBounds == some ⟨70,0,70,[⟨1,1,0⟩,⟨2,1,0⟩]⟩) = true ∧
+    (twoZeroClassPosting true).any (fun b =>
+      b.aggregateStockBasis == 0 && b.lots.map (·.recognized) == [0,0] &&
+      b.lots.map (·.corporateBasis) == [50,20] && b.stockClasses == [(1,1,0),(2,1,0)] &&
+      b.zeroValueClassBasisReview.isNone && b.zeroValueClassBasisBounds.isNone) = true := by
+  constructor <;> cbv
+
+private def positiveClassPosting : Option (Nat × Settlement) := do
+  let holder := {twoTracedZeroRights 2 false with
+    lots := [asset 1 0 50, asset 3 0 20, asset 4 100 40]
+    stockValue := 100
+    issuedClasses := [⟨3,1,100⟩]}
+  let x := caseOf [holder] [⟨1,1,1,1⟩,⟨1,2,1,1⟩,⟨1,3,1,0⟩]
+  let result ← (assessExact x).toOption
+  let .qualified [b] := result.result | none
+  return (result.denominator,b)
+
+theorem positiveClassBasis_exact :
+    positiveClassPosting.any (fun (units,b) =>
+      b.stockClasses == [(3,1,110*units),(1,1,0),(2,1,0)] &&
+      b.zeroValueClassBasisReview.isNone && b.zeroValueClassBasisBounds.isNone) = true := by
+  cbv
 
 #guard match assessFormation (caseOf [twoTracedZeroRights 1 true] [⟨1,1,2,1⟩]) with
   | .ok (.qualified [b]) => b.aggregateStockBasis == 0 &&
@@ -1832,6 +1873,27 @@ def mergerWithContributor : Exchange := {
     r.acquiredAssets == [⟨1,250⟩] && (r.shareholders.flatMap (·.blocks)).map (·.replacementBasis) == [150] &&
     a.aggregateStockBasis == 120 && a.lots.map (·.corporateBasis) == [120]
   | _ => false
+
+private def acquisitiveLiabilityCase (merger : Bool) : Exchange :=
+  let target := {founder 1 480 40 with stockValue := 400, debt := 80, issuedClasses := [⟨0,40,400⟩]}
+  let contributor := {founder 0 100 40 with issuedClasses := [⟨0,10,100⟩]}
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 3, stockClass := 0, statutoryMerger := some true, commonRequirements := some true
+    shareholders := [⟨2,40,0,[],[],[⟨5,400,150,none⟩],some false,none⟩]}
+  {caseOf [target,contributor] [⟨0,0,40,1⟩,⟨2,0,40,1⟩,⟨8,0,20,1⟩] with
+    reorganizationPlan := merger
+    assetPlan := if merger then some plan else none
+    distributions := if merger then [] else [⟨1,2,0,40⟩]}
+
+theorem acquisitive_liability_differs_from_351_only :
+    (match assessFormation (acquisitiveLiabilityCase true) with
+     | .ok (.directReorganization r (some (.qualified [_]))) =>
+       r.targetExchangeGain == some 0 && r.acquiredAssets == [⟨1,40⟩]
+     | _ => false) = true ∧
+    (match assessFormation (acquisitiveLiabilityCase false) with
+     | .ok (.qualified [target,_]) =>
+       target.exchangeGain.any (·.section357c == 40) && target.lots.map (·.corporateBasis) == [80]
+     | _ => false) = true := by decide +kernel
 
 /-- Treasury Reg. §15a.453-1(c)(3)(ii), Example 2, in thousands. -/
 def lowFirstHarvest : Earnout := {

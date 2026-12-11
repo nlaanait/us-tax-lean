@@ -15,7 +15,7 @@ UNORDERED = {
     "postings", "qualifiedPostings", "taxablePostings", "pendingPostings",
     "cashSales", "qualifiedIssuance", "taxableIssuance", "formationPostings", "preRedemptionPostings", "acquiredAssets", "shareholders", "assetResults", "assetLossReviews", "lots", "preInstallmentRealized", "holdings", "countedOwners",
     "fixedOwners", "possibleOwners", "propertyLots", "bootPropertyLots", "noteFinancedLots", "contingentRightLots", "ordinaryOwners",
-    "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
+    "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
 }
 MONEY = {
     "recognized", "realized", "aggregateStockBasis", "corporateBasis", "basis", "section351b", "section357c", "total", "section357bDeemedMoney",
@@ -30,6 +30,7 @@ MONEY = {
     "equalizingCash", "liabilityAssumed", "stockValue", "amount", "lowerRightValue",
     "totalAssetValue", "upperRightValue", "propertyStockBasis", "remainingBondBasis", "value", "principalStock",
     "recognizedLower", "recognizedUpper", "stockBasisLower", "stockBasisUpper",
+    "requiredSum", "minimumBasisPerClass", "maximumBasisPerClass",
     "unincludedAccrued", "ordinaryInterestRecognized", "deferredToStock", "rightFMV", "sellerPropertyBasis",
     "sellerRightBasis", "sellingCosts", "ordinaryGain1239", "knownClosingCashGain1239", "closingCashGainLower", "closingCashGainUpper", "buyerPropertyBasis",
     "closingCash", "postClosingPrincipal", "sellerBasisWithCosts", "saleYearPrincipalGainLower", "saleYearPrincipalGainUpper",
@@ -56,7 +57,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "corporateBootRealizedReview", "exchangeGain", "settlementReview", "transferor", "corporation", "issuerDebt", "security", "marketDiscount", "stockDeferralAuthority", "surrender",
     "returnedBlock", "exchangedBlocks", "constructiveDividends", "review",
     "relatedContingentCollectionYears", "recordsNeeded", "taxableDisposition", "characterReview", "asOf",
-    "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview",
+    "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
 }
 
 
