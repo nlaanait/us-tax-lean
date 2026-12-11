@@ -88,7 +88,7 @@ deriving instance ToJson for BranchYearPosting, BranchScheduleI, BranchAssetDisc
 deriving instance ToJson for GRASalePosting, ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
 deriving instance FromJson, ToJson for NoteReceipt, InstallmentMethod, RelatedBuyer453, FinancedLot, PurchaseNote
 deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledContingentFacts, Earnout
-deriving instance ToJson for EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
+deriving instance ToJson for NoteCollectionYear, KnownNoteCollections, EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
 deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, BlockRecovery304, ForeignRedemptionPosting, ParentBasisRange
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
 deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
@@ -435,6 +435,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
           details.setObjVal! "corporateBootGainReview" (reviewJson r))
       let posting := p.corporateBasisConstraints.elim posting fun constraint =>
         posting.setObjVal! "corporateBasisConstraints" (liabilityBasisConstraintsJson constraint)
+      let posting := if p.noteCollections.isEmpty then posting else
+        posting.setObjVal! "noteCollections" (toJson p.noteCollections)
       withSection351Trace posting p.section351Trace
     Json.mkObj [("status","qualifiedGainPending"),("pendingPostings",toJson rows),
       ("companion",formationJson x companion)]

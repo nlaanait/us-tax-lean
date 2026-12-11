@@ -1531,6 +1531,7 @@ structure PendingQualifiedGain where
   ordinaryLiabilityParcels : Option (List (Nat × Nat × Nat)) := none
   corporateBasisConstraints : Option LiabilityBasisConstraints := none
   returningIPLiability : Option ReturningIPLiabilityAmounts := none
+  noteCollections : List KnownNoteCollections := []
   deriving Repr, BEq
 
 structure PartialFounderPayment where
@@ -2752,7 +2753,11 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
     | .error issue =>
       if issue.scaleFactor == 1 &&
           (["qualifiedInstallment","corporateBootBasis","businessException"].contains issue.code) then
-        return .inr {owner := t.id, gain := some raw.2.2, settlementReview := issue}
+        let collections := if issue.code != "qualifiedInstallment" then [] else
+          (t.purchaseNote.elim [] (·.lots)).filterMap fun l =>
+            if l.principal > 0 then some (l.knownCollections date) else none
+        return .inr {
+          owner := t.id, gain := some raw.2.2, settlementReview := issue, noteCollections := collections}
       throw issue
 
 private def taxableExpenses (date : Nat) (p : Transferor) :

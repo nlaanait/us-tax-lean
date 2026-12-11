@@ -115,6 +115,32 @@ The balance is a payment in the disposition year. -/
 def installmentTerms (price adjusted qualifying : Nat) : Nat × Nat :=
   (price - min qualifying adjusted, qualifying - adjusted)
 
+structure NoteCollectionYear where
+  year : Nat
+  principal : Nat
+  interestIncome : Nat
+  remainingPrincipal : Nat
+  deriving Repr, BEq
+
+structure KnownNoteCollections where
+  lot : Nat
+  principalAtIssue : Nat
+  years : List NoteCollectionYear
+  deriving Repr, BEq
+
+/-- The note ledger does not allocate collections to gain or tax basis.
+Separately stated interest does not reduce outstanding principal. -/
+def FinancedLot.knownCollections (l : FinancedLot) (date : Nat) : KnownNoteCollections := Id.run do
+  let years := (date / 10000 :: l.receipts.map (·.date / 10000)).eraseDups.mergeSort
+  let mut balance := l.principal
+  let mut rows := []
+  for year in years do
+    let receipts := l.receipts.filter (fun r => r.date / 10000 == year)
+    let principal := (receipts.map (·.principal)).sum
+    balance := balance - principal
+    rows := rows ++ [⟨year,principal,(receipts.map (·.interestIncome)).sum,balance⟩]
+  return ⟨l.lot,l.principal,rows⟩
+
 /-- Post a fixed-price sale. The caller supplies the net gain after selling costs,
 the profit subject to deferred recognition, and the immediate consideration.
 A payment timeline reports closing separately from later same-year collections. -/
@@ -130,18 +156,15 @@ def installmentTimeline (l : FinancedLot) (date contract profit deemed openingPa
     let remaining := l.principal-paid
     return remaining - (← share remaining)
   let saleYear := date/10000
-  let years := (saleYear :: l.receipts.map (fun r => r.date/10000)).eraseDups.mergeSort
   let mut rows := []
   let mut prior : Int := 0
   let mut paid := 0
-  for y in years do
-    let rs := l.receipts.filter (fun r => r.date/10000 == y)
-    let principal := (rs.map (·.principal)).sum
-    paid := paid + principal
+  for row in (l.knownCollections date).years do
+    paid := paid + row.principal
     let cumulative ← gainAt paid
     let ordinary := l.relatedBuyer.map fun f => if f.ordinary1239 then (cumulative-prior).toNat else 0
-    rows := rows ++ [⟨y,principal + (if y == saleYear then openingPayment else 0),
-      (rs.map (·.interestIncome)).sum,cumulative-prior,l.principal-paid,← noteBasis paid,none,ordinary⟩]
+    rows := rows ++ [⟨row.year,row.principal + (if row.year == saleYear then openingPayment else 0),
+      row.interestIncome,cumulative-prior,row.remainingPrincipal,← noteBasis paid,none,ordinary⟩]
     prior := cumulative
   return ⟨l.lot,label,contract,profit,deemed,l.recapture,closingGain,← noteBasis 0,← noteBasis principalAtClose,rows⟩
 

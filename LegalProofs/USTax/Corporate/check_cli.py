@@ -11737,6 +11737,22 @@ def check_purchase_notes(executable: Path) -> None:
         taxable = run(value,basis,note,stock=stock,owned=79)
         assert taxable["status"] == "taxable" and taxable["postings"][0]["installment"][0]["method"] == "taxableInstallment"
 
+    # A pending §351 installment rule does not change the known note receipts.
+    receipts = [receipt(2027,29,2), receipt(2025,3,1), dict(date=20251231,principal=8,interestIncome=4)]
+    pending_note = lot_terms(40,25,receipts=receipts)
+    pending = run(100,20,pending_note,stock=35,owned=80)
+    result, = pending["pendingPostings"]
+    u = pending["amountDenominator"]
+    assert result["exchangeGain"]["section357c"] == 5*u, pending
+    assert result["settlementReview"]["code"] == "qualifiedInstallment", pending
+    assert result["noteCollections"] == [dict(lot=0,principalAtIssue=40*u,years=[
+        dict(year=2025,principal=11*u,interestIncome=5*u,remainingPrincipal=29*u),
+        dict(year=2027,principal=29*u,interestIncome=2*u,remainingPrincipal=0),
+    ])], pending
+    invalid_note = dict(pending_note,receipts=[receipt(2027,41)])
+    invalid = run(100,20,invalid_note,stock=35,owned=80)
+    assert invalid["code"] == "purchaseNoteAmounts" and "noteCollections" not in invalid, invalid
+
     # §351 property and cash boot share the profit percentage with the note.
     row = lot_terms(30,0,receipts=[receipt(2026,30)])
     qualified, = run(100,75,row,stock=50,owned=80,proposal=True)["postings"]
