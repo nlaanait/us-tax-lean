@@ -2544,18 +2544,39 @@ private def formationLots (date : Nat) (t : Transferor) (redeemedLot : Option Na
       let gra := match f.rule with
         | .stock terms => if terms.reliesOnAgreement then some (lot.value-lot.basis-domesticGain) else none
         | _ => none
-      let disputedSequence := f.completeGRASale.any fun sale =>
-        sale.date == date && sale.afterInitialTransferOnSameDay.isNone
-      let graSale := if disputedSequence then none else
-        f.completeGRASale.bind fun sale => gra.map (sale.post date)
+      let disputedSequence := (f.completeGRASale.any fun sale =>
+        sale.date == date && sale.afterInitialTransferOnSameDay.isNone) ||
+        f.partialGRASale.any (fun sale => sale.date == date && sale.afterInitialTransferOnSameDay.isNone)
+      let zeroWholeValue := f.partialGRASale.filter fun sale =>
+        sale.transferredBlockMarketValue == 0 && sale.date / 10000 ≤ date / 10000 + 5 &&
+          gra.any (· > 0) && !disputedSequence
+      let completedZeroValue := zeroWholeValue.filter fun sale =>
+        sale.saleReference.any (fun ref => !ref.trimAscii.toString.isEmpty)
+      let graPartialSaleBounds := completedZeroValue.bind fun sale => gra.map fun opening =>
+        (⟨sale.date,if sale.electEventYear then sale.date / 10000 else date / 10000,date,
+          opening,0,opening,0,opening⟩ : GRAPartialSaleBounds)
+      let graSale ← if disputedSequence || zeroWholeValue.isSome then pure none else
+        match f.partialGRASale, gra, f.rule with
+        | some sale, some deferred, .stock terms => some <$> sale.post date deferred terms.domesticTarget.isSome
+        | _, _, _ => pure (f.completeGRASale.bind fun sale => gra.map (sale.post date))
       let graSaleReview := if disputedSequence then
         some (review .missing "graCompleteSaleSequence" "Reg. §1.367(a)-8(c)(1)(i), (d)(2)(ii), (j)(1)"
           "establish that the same-day sale occurred after the initial transfer")
+        else if completedZeroValue.isSome then
+          -- Reg. §1.367(a)-8(c)(1)(i) compares the two fair values.
+          -- When both are zero, physical shares establish the partial
+          -- disposition but do not establish the gain fraction. Independent
+          -- authority must determine whether any particular fraction applies.
+          some {foreignInteraction with message :=
+            "determine the gain recognition fraction under Reg. §1.367(a)-8(c)(1)(i) for the documented taxable partial disposition when disposed and total transferred stock both have zero event-date value. The bounds preserve total agreement gain and both basis increases without selecting a fraction"}
+        else if zeroWholeValue.isSome then
+          some (review .missing "graPartialSaleEvidence" "Reg. §1.367(a)-8(c)(1)(i), (j)(1)"
+            "identify evidence of the completed taxable partial disposition, distinct from continued holding of worthless stock or an abandonment")
         else none
       let (weight,total) := f.importWeight
       let portion ← allocateImportationAmounts lot.basis assetBasis lot.value weight total
       cross := ⟨lot.id,beforeRecapture-domesticGain,if f.rule == .inventory then some gain else none,
-                 weight > 0,portion,false,gra,(match f.rule with | .intangible _ | .intangibleHistory .. => true | _ => false),royalty,ipDisposition,graSale,graSaleReview⟩ :: cross
+                 weight > 0,portion,false,gra,(match f.rule with | .intangible _ | .intangibleHistory .. => true | _ => false),royalty,ipDisposition,graSale,graSaleReview,graPartialSaleBounds⟩ :: cross
     entries := (⟨lot.id, gain, assetBasis, stock, if lot.tackable && lot.exposure != .money then lot.acquired else date,
                  lot.acquired,ordinary⟩ : BasisLot) :: entries
   return (entries.reverse,cross.reverse,preInstallmentGain recognizedBoot t)
@@ -3418,13 +3439,26 @@ private def validateInternational (x : Exchange) : Except FormationReview Unit :
       let outbound := match row.rule with | .noOutboundTransfer | .returningIntangible .. => false | _ => true
       if outbound != (o.usPerson && f.foreignAcquirer) then
         throw (review .invalid "outboundDirection" "§367(a)" "classify property under an outbound rule only when transferred by a US person to a foreign corporation")
-      if let some event := row.completeGRASale then
+      if let some part := row.partialGRASale then
+        let earnings := part.section1248Earnings.getD []
+        let domesticTarget := match row.rule with | .stock t => t.domesticTarget.isSome | _ => false
+        if row.completeGRASale.isSome || part.disposedShares == 0 ||
+            part.transferredShares ≤ part.disposedShares ||
+            part.transferredBlockMarketValue < part.disposedMarketValue ||
+            !(earnings.map (·.year)).Nodup ||
+            earnings.any (fun e => e.year < x.date / 10000 || e.year > part.date / 10000 ||
+              (domesticTarget && e.attributableEarnings > 0)) then
+          throw (review .invalid "graPartialSaleValues" "Reg. §1.367(a)-8(c)(1)(i), (j)(1)"
+            "reconcile the single partial sale to both contemporaneous block values and any applicable section 1248 amount")
+      let event := row.completeGRASale.orElse fun _ => row.partialGRASale.map fun sale =>
+        ⟨sale.date,sale.electEventYear,sale.afterInitialTransferOnSameDay⟩
+      if let some event := event then
         let relies := match row.rule with | .stock t => t.reliesOnAgreement | _ => false
         if !relies || !calendarDate event.date || event.date < x.date ||
             (event.date == x.date && event.afterInitialTransferOnSameDay == some false) ||
             x.relatedAcquisition.isSome || x.integration != .independent then
           throw (review .invalid "graCompleteSaleFacts" "Reg. §1.367(a)-8(c), (j)(1)"
-            "reconcile the direct complete sale of the transferred stock with the original gain recognition agreement")
+            "reconcile the direct sale of the transferred stock with the original gain recognition agreement")
       match row.rule with
       | .special => throw foreignInteraction
       | .stock t =>

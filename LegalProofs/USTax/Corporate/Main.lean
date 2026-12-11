@@ -89,9 +89,30 @@ instance : ToJson AwardPriceExchange where
     Json.mkObj (original ++ (dated ++ paidAssets).filterMap id)
 
 deriving instance FromJson, ToJson for RestrictedFounderAward
-deriving instance FromJson, ToJson for CompleteGRASale, DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
+deriving instance FromJson, ToJson for CompleteGRASale, GRAYear1248, PartialGRASale, DispositionDebt514, RoyaltyYear, IPPersonKind, IPRecipient, IPSuccessor, IPReportingRelief, PriorIPTransfer, IPDisclosurePerson, IPDisclosureRecords, IPReturnFacts, IPDispositionTerms, SubsequentIPDisposition, BranchLossEvent, BranchTaxYear, BranchTransfer, DomesticTarget367, StockTransfer367, ForeignAssetRule, InternationalLot, InternationalOwner, Notice304Facts, InternationalExchange
 deriving instance ToJson for BranchYearPosting, BranchScheduleI, BranchAssetDisclosure, Branch926, BranchPosting
-deriving instance ToJson for GRASalePosting, ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
+deriving instance ToJson for GRAPartialSaleProgress
+
+instance : ToJson GRASalePosting where
+  toJson g := Json.mkObj ([
+    ("dispositionDate",toJson g.dispositionDate), ("expirationYear",toJson g.expirationYear),
+    ("gainRecognized",toJson g.gainRecognized), ("recognitionYear",toJson g.recognitionYear),
+    ("amendInitialReturn",toJson g.amendInitialReturn), ("describeInInitialAgreement",toJson g.describeInInitialAgreement),
+    ("basisAdjustmentDate",toJson g.basisAdjustmentDate), ("acquirerStockBasisIncrease",toJson g.acquirerStockBasisIncrease),
+    ("transferredStockBasisIncrease",toJson g.transferredStockBasisIncrease)] ++
+    g.partialProgress.toList.map fun progress => ("partialProgress",toJson progress))
+
+deriving instance ToJson for ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, GRAPartialSaleBounds, InternationalSalePosting, OutboundIPLotPosting
+
+instance : ToJson InternationalPosting where
+  toJson i := Json.mkObj ([
+    ("lot",toJson i.lot), ("additionalGain367a",toJson i.additionalGain367a),
+    ("inventoryOrdinaryGain",toJson i.inventoryOrdinaryGain), ("importationProperty",toJson i.importationProperty),
+    ("importationAmounts",toJson i.importationAmounts), ("resetToMarket",toJson i.resetToMarket),
+    ("contingentGraGain",toJson i.contingentGraGain), ("subjectTo367d",toJson i.subjectTo367d),
+    ("deemedRoyalties",toJson i.deemedRoyalties), ("ipDisposition",toJson i.ipDisposition),
+    ("graSale",toJson i.graSale), ("graSaleReview",toJson i.graSaleReview)] ++
+    i.graPartialSaleBounds.toList.map fun bounds => ("graPartialSaleBounds",toJson bounds))
 deriving instance FromJson, ToJson for NoteReceipt, InstallmentMethod, RelatedBuyer453, FinancedLot, PurchaseNote
 deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledContingentFacts, ClosedRightCharacter, ClosedContingentLossEvidence, Earnout
 deriving instance ToJson for NoteCollectionYear, KnownNoteCollections, ClosedContingentLossPosting, EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting

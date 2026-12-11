@@ -35,6 +35,42 @@ structure CompleteGRASale where
   afterInitialTransferOnSameDay : Option Bool := none
   deriving Repr, BEq
 
+structure GRAYear1248 where
+  year : Nat
+  attributableEarnings : Nat
+  deriving Repr, BEq
+
+/-- First direct taxable partial sale of the transferred target stock under
+the original calendar-year U.S. transferor's effective GRA. The record
+establishes that no exception, prior reduction or substituted agreement
+applies. Both fair values are measured at the sale date. -/
+structure PartialGRASale where
+  date : Nat
+  electEventYear : Bool
+  afterInitialTransferOnSameDay : Option Bool := none
+  disposedShares : Nat
+  transferredShares : Nat
+  disposedMarketValue : Nat
+  transferredBlockMarketValue : Nat
+  /-- Documented §1248 earnings attributable to the triggered gain in each
+  supplied year. Use the year determined by the original GRA's election.
+  A zero entry also records established inapplicability in that year. -/
+  section1248Earnings : Option (List GRAYear1248) := none
+  /-- Evidence of a completed taxable disposition when neither portion
+  has positive event-date fair market value. -/
+  saleReference : Option String := none
+  deriving Repr, BEq
+
+structure GRAPartialSaleProgress where
+  disposedShares : Nat
+  transferredShares : Nat
+  disposedMarketValue : Nat
+  transferredBlockMarketValue : Nat
+  remainingAgreementGain : Nat
+  section1248Dividend : Option Nat
+  otherRecognizedGain : Option Nat
+  deriving Repr, BEq
+
 structure GRASalePosting where
   dispositionDate : Nat
   expirationYear : Nat
@@ -45,6 +81,7 @@ structure GRASalePosting where
   basisAdjustmentDate : Option Nat
   acquirerStockBasisIncrease : Nat
   transferredStockBasisIncrease : Nat
+  partialProgress : Option GRAPartialSaleProgress := none
   deriving Repr, BEq
 
 /-- Reg. §1.367(a)-8(c)(1), (c)(4), (j)(1). The §1001 gain of the later
@@ -57,12 +94,60 @@ def CompleteGRASale.post (s : CompleteGRASale) (initialDate deferred : Nat) : GR
   ⟨s.date, expires, gain,
     (if gain == 0 then none else some (if s.electEventYear then eventYear else initialYear)),
     gain > 0 && !s.electEventYear && eventYear != initialYear, eventYear == initialYear,
-    (if gain == 0 then none else some initialDate), gain, gain⟩
+    (if gain == 0 then none else some initialDate), gain, gain,none⟩
 
 theorem CompleteGRASale.post_basis (s : CompleteGRASale) (initialDate deferred : Nat) :
     (s.post initialDate deferred).acquirerStockBasisIncrease = (s.post initialDate deferred).gainRecognized ∧
     (s.post initialDate deferred).transferredStockBasisIncrease = (s.post initialDate deferred).gainRecognized :=
   ⟨rfl,rfl⟩
+
+/-- Reg. §1.367(a)-8(c)(1)(i), (c)(4), (j)(1). Use the same return
+chronology as a complete sale, with only the FMV-weighted gain accelerated.
+The §1248 amount concerns character and never changes the outstanding gain. -/
+def PartialGRASale.post (s : PartialGRASale) (initialDate deferred : Nat) (domesticTarget : Bool) :
+    Except FormationReview GRASalePosting := do
+  let active := s.date / 10000 ≤ initialDate / 10000 + 5
+  let gain ← if active then allocateAmount deferred s.disposedMarketValue s.transferredBlockMarketValue
+    else pure 0
+  let timing : CompleteGRASale := ⟨s.date,s.electEventYear,s.afterInitialTransferOnSameDay⟩
+  let posting := timing.post initialDate gain
+  let dividend := if gain == 0 || domesticTarget then some 0 else
+    posting.recognitionYear.bind fun year =>
+      ((s.section1248Earnings.getD []).find? (·.year == year)).map (fun row => min gain row.attributableEarnings)
+  let progress : GRAPartialSaleProgress := ⟨s.disposedShares,s.transferredShares,
+    s.disposedMarketValue,s.transferredBlockMarketValue,
+    if active then deferred-gain else 0,dividend,dividend.map (gain-·)⟩
+  return {posting with partialProgress := some progress}
+
+/-- Every successful, validated partial posting conserves active GRA gain
+and uses the actually accelerated amount for both statutory basis increases.
+The character determination is an independent partition of recognized gain. -/
+theorem PartialGRASale.post_conserves (s : PartialGRASale) (initialDate deferred : Nat)
+    (domesticTarget : Bool) (positive : 0 < s.transferredBlockMarketValue)
+    (bounded : s.disposedMarketValue ≤ s.transferredBlockMarketValue)
+    (result : GRASalePosting) (posted : s.post initialDate deferred domesticTarget = .ok result) :
+    ∃ progress, result.partialProgress = some progress ∧
+      result.gainRecognized + progress.remainingAgreementGain =
+        (if s.date / 10000 ≤ initialDate / 10000 + 5 then deferred else 0) ∧
+      result.acquirerStockBasisIncrease = result.gainRecognized ∧
+      result.transferredStockBasisIncrease = result.gainRecognized := by
+  unfold PartialGRASale.post at posted
+  by_cases within : s.date / 10000 ≤ initialDate / 10000 + 5
+  · simp only [within, ↓reduceIte] at posted
+    cases allocated : allocateAmount deferred s.disposedMarketValue s.transferredBlockMarketValue with
+    | error issue => simp [allocated, bind, Except.bind] at posted
+    | ok gain =>
+      have equation := (allocateAmount_iff _ _ _ _ positive).mp allocated
+      have capped : gain ≤ deferred := by
+        apply Nat.le_of_mul_le_mul_right _ positive
+        rw [← equation]
+        exact Nat.mul_le_mul_left _ bounded
+      simp [allocated, bind, Except.bind, pure, Except.pure] at posted
+      cases posted
+      simp [CompleteGRASale.post, within, Nat.add_sub_of_le capped]
+  · simp [within, bind, Except.bind, pure, Except.pure] at posted
+    cases posted
+    simp [CompleteGRASale.post, within]
 
 inductive ForeignAssetRule where
   | noOutboundTransfer
@@ -102,6 +187,7 @@ structure InternationalLot where
   subjectAfter records a uniform determination for the transferee. -/
   debtFinancedBefore : Option DispositionDebt514 := none
   completeGRASale : Option CompleteGRASale := none
+  partialGRASale : Option PartialGRASale := none
   deriving Repr, BEq
 
 /-- Exact proportional allocation of the tentative importation portion. -/
@@ -186,9 +272,14 @@ def InternationalExchange.scale (s : InternationalExchange) (k : Nat) : Internat
     branchTransfers := s.branchTransfers.map fun bs => bs.map (·.scale k)
     notice304 := s.notice304.map fun a => {a with neitherTaxedNorCfcEP := k*a.neitherTaxedNorCfcEP, earnings1248 := k*a.earnings1248}
     owners := s.owners.map fun p => {p with lots := p.lots.map fun l =>
-    let l : InternationalLot := {l with debtFinancedBefore := l.debtFinancedBefore.map fun d => {d with
-      highestAcquisitionDebt := k*d.highestAcquisitionDebt, firstDayBasis := k*d.firstDayBasis,
-      lastDayBasis := k*d.lastDayBasis}}
+    let l : InternationalLot := {l with
+      partialGRASale := l.partialGRASale.map fun e => {e with
+        disposedMarketValue := k*e.disposedMarketValue, transferredBlockMarketValue := k*e.transferredBlockMarketValue,
+        section1248Earnings := e.section1248Earnings.map (·.map fun row =>
+          {row with attributableEarnings := k*row.attributableEarnings})}
+      debtFinancedBefore := l.debtFinancedBefore.map fun d => {d with
+        highestAcquisitionDebt := k*d.highestAcquisitionDebt, firstDayBasis := k*d.firstDayBasis,
+        lastDayBasis := k*d.lastDayBasis}}
     match l.rule with
     | .intangible ys => {l with rule := .intangible (ys.map fun y => {y with
         revenue := k*y.revenue, unrelatedRoyalty := k*y.unrelatedRoyalty})}
@@ -197,6 +288,20 @@ def InternationalExchange.scale (s : InternationalExchange) (k : Nat) : Internat
       let opening := {prior with formerBasis := k*prior.formerBasis}
       {l with rule := .returningIntangible opening (facts.scale k)}
     | _ => l}}
+
+/-- Conditional bounds for a documented partial trigger at zero total FMV.
+The gain equals each stock basis increase. Remaining GRA gain plus recognized
+gain equals the opening agreement amount. No specific allocation is selected. -/
+structure GRAPartialSaleBounds where
+  dispositionDate : Nat
+  recognitionYearIfPositive : Nat
+  basisAdjustmentDateIfPositive : Nat
+  outstandingPlusRecognized : Nat
+  recognizedGainLower : Nat
+  recognizedGainUpper : Nat
+  basisIncreaseLower : Nat
+  basisIncreaseUpper : Nat
+  deriving Repr, BEq
 
 structure InternationalPosting where
   lot : Nat
@@ -211,6 +316,7 @@ structure InternationalPosting where
   ipDisposition : Option IPReturnPosting := none
   graSale : Option GRASalePosting := none
   graSaleReview : Option FormationReview := none
+  graPartialSaleBounds : Option GRAPartialSaleBounds := none
   deriving Repr, BEq
 
 /-- Known components of an outbound posting when general §367(d) basis at

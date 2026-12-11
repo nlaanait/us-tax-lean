@@ -13685,6 +13685,111 @@ def check_international(executable: Path) -> None:
         sale = q["internationalLots"][0]["graSale"]
         assert sale["gainRecognized"] == sale["transferredStockBasisIncrease"] == sale["acquirerStockBasisIncrease"] == 50
         assert sale["recognitionYear"] == (2028 if elect else 2025)
+    # A first partial disposition accelerates the value-weighted part of
+    # this GRA. The previous, initial-transfer result is still reported.
+    first_event = dict(date=20280701,electEventYear=False,disposedShares=20,transferredShares=100,
+                       disposedMarketValue=26,transferredBlockMarketValue=110)
+    first_row = lot(0,True,False,{"stock":{"facts":terms}})
+
+    def partial_gra(event, *, original_stock=s, **row_fields):
+        profile = dict(first_row,partialGRASale=event,**row_fields)
+        profiles = [person(0,True,[profile]),rs[1]]
+        return run([original_stock,co],profiles,True,[(0,5),(1,75),(9,20)],date=20250101)
+
+    for disposed, whole, event_date, elect, ep in product(
+            (26,33),(110,121),(20250630,20280701,20310101),(False,True),(None,7,100)):
+        recognition_year = event_date//10000 if elect else 2025
+        earnings = [] if ep is None else [dict(year=recognition_year,attributableEarnings=ep)]
+        event = dict(first_event,date=event_date,electEventYear=elect,disposedMarketValue=disposed,
+                     transferredBlockMarketValue=whole,section1248Earnings=earnings)
+        result = partial_gra(event)
+        assert result["status"] == "qualified",result
+        den = result["amountDenominator"]
+        holder, companion = result["postings"]
+        [international] = holder["internationalLots"]
+        assert international["contingentGraGain"] == 60*den,result
+        assert holder["aggregateStockBasis"] == 40*den and bases(holder) == {0:40*den},result
+        assert bases(companion) == {1:70*den},result
+        sale = international["graSale"]
+        partial = sale["partialProgress"]
+        assert (partial["disposedShares"],partial["transferredShares"]) == (20,100),result
+        active = event_date < 20310000
+        gain = Fraction(60*disposed,whole) if active else 0
+        assert Fraction(sale["gainRecognized"],den) == gain,result
+        assert sale["acquirerStockBasisIncrease"] == sale["transferredStockBasisIncrease"] == sale["gainRecognized"],result
+        assert sale["recognitionYear"] == ((event_date//10000 if elect else 2025) if gain else None),result
+        assert sale["amendInitialReturn"] == (bool(gain) and not elect and event_date//10000 != 2025),result
+        assert Fraction(partial["remainingAgreementGain"],den) == (60-gain if active else 0),result
+        if gain and ep is None:
+            assert partial["section1248Dividend"] is None and partial["otherRecognizedGain"] is None,result
+        else:
+            dividend = min(gain,ep) if gain else 0
+            assert Fraction(partial["section1248Dividend"],den) == dividend,result
+            assert Fraction(partial["otherRecognizedGain"],den) == gain-dividend,result
+    for changes in (dict(disposedShares=0),dict(disposedShares=100),dict(disposedMarketValue=111)):
+        error = partial_gra(dict(first_event,**changes))
+        assert error["code"] == "graPartialSaleValues",error
+    for partial_value, expected in ((0,0),(110,60)):
+        endpoint = partial_gra(dict(first_event,disposedMarketValue=partial_value))
+        sale = endpoint["postings"][0]["internationalLots"][0]["graSale"]
+        assert sale["gainRecognized"] == expected,endpoint
+        assert sale["partialProgress"]["remainingAgreementGain"] == 60-expected,endpoint
+    zero_values = dict(first_event,disposedMarketValue=0,transferredBlockMarketValue=0)
+    just_worthless = partial_gra(None)["postings"][0]["internationalLots"][0]
+    assert just_worthless["contingentGraGain"] == 60 and just_worthless["graSaleReview"] is None,just_worthless
+    unproved_sale = partial_gra(zero_values)["postings"][0]["internationalLots"][0]
+    assert unproved_sale["contingentGraGain"] == 60 and unproved_sale["graSale"] is None,unproved_sale
+    assert unproved_sale["graSaleReview"]["code"] == "graPartialSaleEvidence",unproved_sale
+    assert "graPartialSaleBounds" not in unproved_sale,unproved_sale
+    zero_sale = partial_gra(dict(zero_values,saleReference="Closing ledger for taxable disposition of 20 shares"))
+    [trace] = zero_sale["postings"][0]["internationalLots"]
+    assert trace["graSale"] is None and trace["graSaleReview"]["code"] == "foreignExchange",zero_sale
+    assert trace["graPartialSaleBounds"] == dict(dispositionDate=20280701,recognitionYearIfPositive=2025,
+        basisAdjustmentDateIfPositive=20250101,outstandingPlusRecognized=60,recognizedGainLower=0,
+        recognizedGainUpper=60,basisIncreaseLower=0,basisIncreaseUpper=60),zero_sale
+    expired = partial_gra(dict(zero_values,date=20310101))["postings"][0]["internationalLots"][0]
+    assert expired["graSale"]["gainRecognized"] == 0 and expired["graSaleReview"] is None,expired
+    assert expired["graSale"]["partialProgress"]["remainingAgreementGain"] == 0,expired
+    no_opening_gain = partial_gra(zero_values,original_stock=dict(s,lots=[dict(s["lots"][0],basis=100)]))
+    [exhausted] = no_opening_gain["postings"][0]["internationalLots"]
+    assert exhausted["contingentGraGain"] == 0 and exhausted["graSaleReview"] is None,no_opening_gain
+    assert exhausted["graSale"]["gainRecognized"] == 0,no_opening_gain
+    both = partial_gra(first_event,completeGRASale=dict(date=20280701,electEventYear=False))
+    assert both["code"] == "graPartialSaleValues",both
+    pre = partial_gra(dict(first_event,date=20241231))
+    assert pre["code"] == "graCompleteSaleFacts",pre
+    later_that_day = dict(first_event,date=20250101)
+    disputed = partial_gra(later_that_day)["postings"][0]["internationalLots"][0]
+    assert disputed["contingentGraGain"] == 60 and disputed["graSale"] is None,disputed
+    assert disputed["graSaleReview"]["code"] == "graCompleteSaleSequence",disputed
+    fixed = partial_gra(dict(later_that_day,afterInitialTransferOnSameDay=True))["postings"][0]["internationalLots"][0]
+    assert fixed["graSale"]["describeInInitialAgreement"] and not fixed["graSale"]["amendInitialReturn"],fixed
+
+    us_target = dict(terms,domesticTarget=dict(usReceived=control(50,50),
+        controlGroup=control(50,50),activeBusinessTest=True,reportingMet=True))
+    domestic_rule = {"stock":{"facts":us_target}}
+    domestic_sale = partial_gra(first_event,rule=domestic_rule)
+    domestic_trace = domestic_sale["postings"][0]["internationalLots"][0]["graSale"]
+    assert domestic_trace["partialProgress"]["section1248Dividend"] == 0,domestic_sale
+    assert domestic_trace["partialProgress"]["otherRecognizedGain"] == domestic_trace["gainRecognized"],domestic_sale
+    wrong_dividend = partial_gra(dict(first_event,section1248Earnings=[dict(year=2025,attributableEarnings=7)]),
+                                 rule=domestic_rule)
+    assert wrong_dividend["code"] == "graPartialSaleValues",wrong_dividend
+    timeline = [dict(year=2025,attributableEarnings=7),dict(year=2028,attributableEarnings=11)]
+    for election, expected in ((False,7),(True,11)):
+        same_event = dict(first_event,electEventYear=election,section1248Earnings=timeline)
+        answer = partial_gra(same_event)
+        sale = answer["postings"][0]["internationalLots"][0]["graSale"]
+        assert Fraction(sale["partialProgress"]["section1248Dividend"],answer["amountDenominator"]) == expected,answer
+    duplicates = partial_gra(dict(first_event,section1248Earnings=timeline+[timeline[0]]))
+    assert duplicates["code"] == "graPartialSaleValues",duplicates
+    missing_year = partial_gra(dict(first_event,electEventYear=True,section1248Earnings=[timeline[0]]))
+    sale = missing_year["postings"][0]["internationalLots"][0]["graSale"]
+    assert sale["partialProgress"]["section1248Dividend"] is None,missing_year
+    exempt_without_agreement = {"stock":{"facts":dict(terms,investorAfter=control(4,4))}}
+    no_relied_on_agreement = partial_gra(first_event,rule=exempt_without_agreement)
+    assert no_relied_on_agreement["code"] == "graCompleteSaleFacts",no_relied_on_agreement
+
     # Domestic target: voting and value limits are independent for both groups.
     # Even a valid agreement does not cure a failed group, business or reporting test.
     for receive,insiders,active,reported in product((49,50,51),(49,50,51),(False,True),(False,True)):

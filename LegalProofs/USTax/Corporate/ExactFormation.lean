@@ -322,7 +322,9 @@ def allocationRetryBudget (x : Exchange) : Nat :=
     | .returningIntangible _ f => n+1+(f.continuingYears.getD []).length
     | _ => n) 0
   let importationSites := x.international.elim 0 fun f =>
-    3 * ((f.owners.flatMap (·.lots)).filter (·.debtFinancedBefore.isSome)).length
+    let lots := f.owners.flatMap (·.lots)
+    3 * (lots.filter (·.debtFinancedBefore.isSome)).length +
+      (lots.filter (·.partialGRASale.isSome)).length
   let mergerSites := x.assetPlan.elim 0 fun m => (m.shareholders.map (fun h => h.blocks.length)).sum
   let earnoutSites := earnoutAllocations x.parties
   -- A documented shared-collateral order can make each claim allocate
