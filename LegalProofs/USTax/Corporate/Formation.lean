@@ -2515,7 +2515,7 @@ private def formationLots (date : Nat) (t : Transferor) (redeemedLot : Option Na
           "establish that the same-day sale occurred after the initial transfer")
         else none
       let (weight,total) := f.importWeight
-      let portion : ImportationAmounts := ⟨← allocate lot.basis weight total, ← allocate assetBasis weight total, ← allocate lot.value weight total⟩
+      let portion ← allocateImportationAmounts lot.basis assetBasis lot.value weight total
       cross := ⟨lot.id,beforeRecapture-domesticGain,if f.rule == .inventory then some gain else none,
                  weight > 0,portion,false,gra,(match f.rule with | .intangible _ | .intangibleHistory .. => true | _ => false),royalty,ipDisposition,graSale,graSaleReview⟩ :: cross
     entries := (⟨lot.id, gain, assetBasis, stock, if lot.tackable && lot.exposure != .money then lot.acquired else date,

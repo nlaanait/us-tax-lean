@@ -116,6 +116,26 @@ structure ImportationAmounts where
   marketValue : Nat
   deriving Repr, BEq
 
+/-- Original transferor values and pre-limit corporate basis use the same
+portion of the parcel. Retain the execution order of the three allocations. -/
+def allocateImportationAmounts (basis corporateBasis value weight total : Nat) :
+    Except FormationReview ImportationAmounts := do
+  return ⟨← allocateAmount basis weight total, ← allocateAmount corporateBasis weight total,
+    ← allocateAmount value weight total⟩
+
+theorem allocateImportationAmounts_projections (basis corporateBasis value weight total : Nat)
+    (portion : ImportationAmounts)
+    (h : allocateImportationAmounts basis corporateBasis value weight total = .ok portion) :
+    allocateAmount value weight total = .ok portion.marketValue ∧
+      allocateAmount basis weight total = .ok portion.transferorBasis := by
+  unfold allocateImportationAmounts at h
+  cases hBasis : allocateAmount basis weight total <;>
+    cases hCorporate : allocateAmount corporateBasis weight total <;>
+    cases hValue : allocateAmount value weight total <;>
+    simp_all [bind, Except.bind, pure, Except.pure]
+  cases h
+  exact ⟨rfl, rfl⟩
+
 def ImportationAmounts.resetBasis (portion : ImportationAmounts) (wholeBasis : Nat) :=
   wholeBasis - portion.corporateBasis + portion.marketValue
 

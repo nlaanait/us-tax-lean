@@ -252,6 +252,11 @@ private def parcelUnits (x : Exchange) (assessmentDenominator : Nat) : Nat :=
   if x.international.any (fun f => f.owners.any (fun o => o.lots.any (·.debtFinancedBefore.isSome)))
   then assessmentDenominator else 1
 
+private def importationCategories (original part : ReportAmount)
+    (duplicated recognized : Bool) : ReportTotals :=
+  (reportLot part true duplicated recognized).add
+    (reportLot (original.remaining part) false duplicated recognized)
+
 /-- Category (i) follows the tentative importation portion. Categories (ii)
 and (iii) concern the reunited property. A historical total counts it once. -/
 private def parcelCategories (x : Exchange) (owner lot : Nat) (original : ReportAmount)
@@ -262,8 +267,57 @@ private def parcelCategories (x : Exchange) (owner lot : Nat) (original : Report
   let (weight,total) := profile.elim (1,1) InternationalLot.importWeight
   let part : ReportAmount := ⟨← allocateAmount original.marketValue weight total,
     ← allocateAmount original.adjustedBasis weight total⟩
-  return (reportLot part true duplicated recognized).add
-    (reportLot (original.remaining part) false duplicated recognized)
+  return importationCategories original part duplicated recognized
+
+private theorem allocateAmount_remove_weight_scale (amount weight total part scale : Nat)
+    (positive : 0 < total) (scalePositive : 0 < scale)
+    (allocated : allocateAmount amount (weight * scale) (total * scale) = .ok part) :
+    allocateAmount amount weight total = .ok part := by
+  have n := (allocateAmount_iff _ _ _ _ (Nat.mul_pos positive scalePositive)).mp allocated
+  apply (allocateAmount_iff _ _ _ _ positive).mpr
+  exact Nat.mul_right_cancel scalePositive (by simpa only [Nat.mul_assoc] using n)
+
+/-- If a filing uses the uncut original amounts allocated in formation and
+the two weights differ only by a common positive factor, the filing's
+allocation cannot need a new refinement. Excluded property or a different
+importation ratio requires a separate check. -/
+theorem parcelCategories_from_allocated_importation (x : Exchange) (owner lot : Nat)
+    (original : ReportAmount) (duplicated recognized : Bool)
+    (profile : InternationalLot)
+    (sameProfile : (x.international.bind fun f => (f.owners.find? (·.owner == owner)).bind fun o =>
+      o.lots.find? (·.lot == lot)) = some profile)
+    (corporateBasis : Nat) (portion : ImportationAmounts) (scale : Nat)
+    (positive : 0 < profile.importWeight.2) (scalePositive : 0 < scale)
+    (allocated : allocateImportationAmounts original.adjustedBasis corporateBasis original.marketValue
+      (profile.importWeight.1 * scale) (profile.importWeight.2 * scale) = .ok portion) :
+    parcelCategories x owner lot original true duplicated recognized =
+      .ok (importationCategories original ⟨portion.marketValue,portion.transferorBasis⟩
+        duplicated recognized) := by
+  obtain ⟨scaledValue, scaledBasis⟩ := allocateImportationAmounts_projections _ _ _ _ _ _ allocated
+  have value := allocateAmount_remove_weight_scale _ _ _ _ _ positive scalePositive scaledValue
+  have basis := allocateAmount_remove_weight_scale _ _ _ _ _ positive scalePositive scaledBasis
+  simp [parcelCategories, sameProfile, value, basis, bind, Except.bind, pure, Except.pure]
+
+/-- The allocated importation amount and the nonimported remainder preserve
+the original transferor valuation and adjusted basis. It is valid for the
+legal categories to overlap, so this conservation is over portions of the
+parcel, without summing across filing categories. -/
+theorem allocated_importation_preserves_original (original : ReportAmount) (corporateBasis weight total : Nat)
+    (positive : 0 < total) (bounded : weight ≤ total) (portion : ImportationAmounts)
+    (allocated : allocateImportationAmounts original.adjustedBasis corporateBasis
+      original.marketValue weight total = .ok portion) :
+    let imported : ReportAmount := ⟨portion.marketValue,portion.transferorBasis⟩
+    (original.remaining imported).add imported = original := by
+  obtain ⟨value, basis⟩ := allocateImportationAmounts_projections _ _ _ _ _ _ allocated
+  have hv := (allocateAmount_iff _ _ _ _ positive).mp value
+  have hb := (allocateAmount_iff _ _ _ _ positive).mp basis
+  apply ReportAmount.remaining_add_excluded
+  · apply Nat.le_of_mul_le_mul_right _ positive
+    rw [← hv]
+    exact Nat.mul_le_mul_left _ bounded
+  · apply Nat.le_of_mul_le_mul_right _ positive
+    rw [← hb]
+    exact Nat.mul_le_mul_left _ bounded
 
 /-- A pending issue on a distinct founder-to-founder transfer does not change
 the property, gain or owners at the earlier corporate issuance. -/
