@@ -3214,6 +3214,46 @@ def check_property_barters(executable: Path) -> None:
         assert (swap["corporation"]["recognized"],swap["corporation"]["replacementBasis"]) == (replacement-corp_basis,100),swap
     assert run([dict(machines,debtAllocation=[[1,10],[1,20]]),b])["code"] == "barterTrace"
     assert run([dict(a,propertyBarters=[first_terms],debt=2),b])["code"]=="barterTrace"
+    # The same owner swaps equipment and separately buys issuer shares
+    # with another valued parcel. Both contract prices are reconciled.
+    two_prices = dict(a,stockValue=60,issuedClasses=[dict(stockClass=0,shares=12,value=60)],
+        cash=30,debt=10,otherBoot=60,debtAllocation=[[1,10]],lots=[lot(1,100,40),lot(6,60,10)],
+        distributedAssets=[dict(lot=8,value=60,basis=30)],propertyBarters=[terms("equipment",
+            independentPrice=dict(closingReference="Equipment swap schedule and separate subscription",stockLots=[6]))])
+    dual_reporting = dict(filing,transferors=[dict(owner=0,taxpayer=dict(name="A",ownReturn=7)),
+                                               *filing["transferors"]])
+    # Matching FMV totals cannot substitute for the contract's express
+    # assignment of each kind of consideration to a different parcel.
+    ambiguous_price = dict(two_prices,propertyBarters=[terms("equipment")])
+    out = run([ambiguous_price,b])
+    assert (out["kind"],out["code"]) == ("gap","barterInteraction"),out
+    wrong_price = dict(two_prices,propertyBarters=[terms("equipment",
+        independentPrice=dict(closingReference="Wrong subscription parcel",stockLots=[1]))])
+    orphaned = dict(a,propertyBarters=[terms("equipment",
+        independentPrice=dict(closingReference="No subscribed stock was issued",stockLots=[]))])
+    for invalid in (wrong_price,orphaned):
+        out = run([invalid,b])
+        assert (out["kind"],out["code"]) == ("invalid","barterTrace"),out
+    for founder_shares in (67,68):
+        founder_value = founder_shares*5
+        subscriber = dict(b,stockValue=founder_value,lots=[lot(2,founder_value,120)],
+                          issuedClasses=[dict(stockClass=0,shares=founder_shares,value=founder_value)])
+        holdings = [dict(owner=j,stockClass=0,shares=n,votesPerShare=1)
+                    for j,n in ((0,12),(1,founder_shares),(2,88-founder_shares))]
+        for parties in ([two_prices,subscriber],[subscriber,two_prices]):
+            result = run(parties,holdings=holdings,reporting=dual_reporting)
+            assert result["status"] == "propertyBarters",result
+            swap, = result["barters"]
+            assert (swap["owner"],swap["surrenderedLot"],swap["receivedLot"]) == (0,1,8)
+            assert (swap["transferor"]["recognized"],swap["corporation"]["recognized"]) == (60,30),swap
+            stock_issue = result["companion"]
+            assert stock_issue["status"] == ("qualified" if founder_shares == 68 else "taxable"),stock_issue
+            owner = next(p for p in stock_issue["postings"] if p["owner"] == 0)
+            if founder_shares == 68:
+                assert [(p["lot"],p["recognized"],p["corporateBasis"]) for p in owner["lots"]] == [(6,0,10)],owner
+                assert {p["subject"]["name"] for p in result["reporting"]["transferorStatements"]} == {"A","B"},result
+            else:
+                assert owner["assetResults"] == [dict(lot=6,recognized=50,corporateBasis=60)],owner
     # The asset is explicitly paid in part with common stock. A separate
     # barter label cannot determine the parcel's character or carve out boot.
     shared = dict(a,stockValue=40,otherBoot=60,propertyBarters=[first_terms],

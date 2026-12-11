@@ -9,7 +9,7 @@ deriving instance FromJson, ToJson for CourtBasisAuthorityKind, CourtBasisAuthor
 deriving instance ToJson for CourtAttributeCut, CourtDebtBalance, CourtLotCut, CourtSuccessorBasis, CourtCreditCut, CourtAttributeRange, CourtParcelRange
 
 deriving instance FromJson, ToJson for SurrenderParcel, RetainedParcel, SurrenderFinding, SurrenderHolder, ShareSurrender
-deriving instance FromJson, ToJson for BarterKind, BarterUse, BarterFacts
+deriving instance FromJson, ToJson for BarterKind, BarterUse, BarterIndependentPrice, BarterFacts
 deriving instance ToJson for BarterAmounts, BarterSide, BarterPosting
 
 deriving instance FromJson, ToJson for CouponAccrual, BondPrincipal, BondMarketDiscount, BondArrearsTreatment, BondArrearsEvidence, DatedIssuerSecurity, ContinuingCouponPayment

@@ -15,6 +15,14 @@ structure BarterUse where
   lossAllowed : Option Bool := none
   deriving Repr, BEq, Inhabited
 
+/-- The referenced closing terms assign all cash paid to the owner and
+all assumed debt to this swap. All issued shares are paid for solely by the
+listed stock-subscription parcels, under a separate price. -/
+structure BarterIndependentPrice where
+  closingReference : String
+  stockLots : List Nat
+  deriving Repr, BEq, Inhabited
+
 structure BarterFacts where
   surrenderedLot : Nat
   receivedLot : Nat
@@ -24,6 +32,7 @@ structure BarterFacts where
   corporation : BarterUse := {}
   unrelated : Option Bool := none
   foreignInterestsLikeKind : Option Bool := none
+  independentPrice : Option BarterIndependentPrice := none
   deriving Repr, BEq
 
 def BarterFacts.likeKind (f : BarterFacts) : Option Bool :=

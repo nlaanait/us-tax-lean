@@ -46,7 +46,7 @@ private def surrenderIssuerBooks : Option (List (Nat × Nat) × List (Nat × Nat
 
 private def swapExchange (kind : BarterKind) : Exchange :=
   let use : BarterUse := {relinquished := some true,replacement := some true}
-  let terms : BarterFacts := ⟨1,8,kind,kind,use,use,some true,none⟩
+  let terms : BarterFacts := ⟨1,8,kind,kind,use,use,some true,none,none⟩
   caseOf [{id := 0,stockValue := 0,otherBoot := 100,lots := [asset 1 100 40],
            distributedAssets := some [⟨8,100,60⟩],propertyBarters := some [terms]},
           {id := 1,stockValue := 400,lots := [asset 2 400 120]}] [⟨1,0,80,1⟩]
@@ -62,7 +62,7 @@ private def swapBooks (k : BarterKind) := (openBooksExact (swapExchange k)).toOp
 private def opposingCashSwaps : Exchange :=
   let x := swapExchange .equipment
   let use : BarterUse := {relinquished := some true, replacement := some true}
-  let second : BarterFacts := ⟨3,9,.equipment,.equipment,use,use,some true,none⟩
+  let second : BarterFacts := ⟨3,9,.equipment,.equipment,use,use,some true,none,none⟩
   let first := {x.parties[0]! with cash := 20, otherBoot := 80, distributedAssets := some [⟨8,80,60⟩]}
   let buyer : Transferor := {
     id := 3, stockValue := 0, otherBoot := 100,

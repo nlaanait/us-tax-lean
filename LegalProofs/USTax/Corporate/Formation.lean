@@ -7694,6 +7694,47 @@ def barterAndZeroIssue (p : Transferor) : Option (Transferor × Transferor) := d
       allowableLossLots := p.allowableLossLots.filter (fun id => barterLots.any (·.id == id))}
     if ordinaryBarter barter then some (barter,zeroIssueAfterBarter p rights) else none
 
+/-- A claimed separate price must identify the entire other stock purchase,
+with no parcel appearing on both sides. Its failure is inconsistent evidence. -/
+private def reconcilesBarterIndependentPrice (p : Transferor) : Bool := Id.run do
+  let [contract] := p.propertyBarters.getD [] | return false
+  let some price := contract.independentPrice | return false
+  let [replacement] := p.distributedAssets.getD [] | return false
+  let [swapLot] := p.lots.filter (·.id == contract.surrenderedLot) | return false
+  let stockLots := p.lots.filter (·.id != swapLot.id)
+  return !price.closingReference.trimAscii.isEmpty && price.stockLots.Nodup &&
+    price.stockLots.length == stockLots.length && stockLots.all (fun lot => price.stockLots.contains lot.id) &&
+    contract.receivedLot == replacement.lot && replacement.value == p.otherBoot &&
+    p.stockValue > 0 && !p.issuedClasses.isEmpty && !stockLots.isEmpty &&
+    (stockLots.map (·.value)).sum == p.stockValue &&
+    swapLot.value == replacement.value+p.cash+p.debt &&
+    p.debtAllocation.all (fun (lot,_) => lot == swapLot.id)
+
+/-- A separately priced property-only stock subscription can accompany a
+one-parcel barter. Identify both sides of the swap and match each complete
+price before reusing the ordinary barter and stock-issue evaluators. -/
+def barterAndSeparateIssue (p : Transferor) : Option (Transferor × Transferor) :=
+  (barterAndZeroIssue p).orElse fun _ => do
+    let [contract] := p.propertyBarters.getD [] | none
+    let [swapLot] := p.lots.filter (·.id == contract.surrenderedLot) | none
+    let stockLots := p.lots.filter (·.id != swapLot.id)
+    if !reconcilesBarterIndependentPrice p ||
+        contract.surrenderedKind == .usMoney || swapLot.exposure == .money ||
+        !p.preferredIssues.isEmpty || stockLots.any (fun lot => lot.value == 0 || lot.exposure == .money) ||
+        p.nominalForQualification || p.avoidance || p.pooledZeroValuePrice.isSome ||
+        p.zeroValueFacts.isSome || p.restrictedServiceAwards.isSome || p.operatingPurchaseDebt.isSome ||
+        p.investmentContract.isSome || p.investmentContractLots.isSome || p.investmentContractPrice.isSome ||
+        p.section267CashLossLots.isSome || p.abandonmentDeductibleDebt.isSome ||
+        p.nonexcepted358hAmount.isSome || p.transferredBusinessException.isSome then none
+    else
+      let barter := {p with
+        lots := [swapLot]
+        stockValue := 0
+        issuedClasses := []
+        reduceStock := false
+        allowableLossLots := p.allowableLossLots.filter (· == swapLot.id)}
+      if ordinaryBarter barter then some (barter,zeroIssueAfterBarter p stockLots) else none
+
 private def barterContext (x : Exchange) (p : Transferor) : Bool :=
   (x.integration == .independent || (x.integration == .bindingSale &&
       (x.bindingOldShareSale.orElse (fun _ => x.bindingNewShareSale.map (·.sale))).any
@@ -7865,7 +7906,7 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
     if let some result ← stocklessOperatingCompanion x (maximumFailureOnly := true) then return result
   let legs := x.parties.map fun p =>
     if barterContext x p then
-      match barterAndZeroIssue p with
+      match barterAndSeparateIssue p with
       | some (barter,issue) => (some barter,some issue)
       | none => if ordinaryBarter p then (some p,none) else (none,some p)
     else (none,some p)
@@ -9388,7 +9429,7 @@ private def assessIssuance (x : Exchange)
         p.issuerDebtFacts.isNone && p.expenseSchedule.isNone && p.operatingPurchaseDebt.isNone &&
         p.investmentContract.isNone && p.investmentContractPrice.isNone && p.investmentContractLots.isNone
       if completeSwap && p.otherBoot + p.debt != (p.lots.map (·.value)).sum then throw barterTrace
-      if (!ordinaryBarter p && (barterAndZeroIssue p).isNone) || !barterContext x p then
+      if (!ordinaryBarter p && (barterAndSeparateIssue p).isNone) || !barterContext x p then
         throw (review .gap "barterInteraction" "§351(a), §§1031, 304" "allocate the traced barter through other consideration, encumbrances or linked exchanges before applying the separate rules")
   if x.soleOwnerFixedSenior.isSome && x.soleOwnerContribution.isNone then throw fixedSeniorTrace
   for p in x.parties do
@@ -10104,6 +10145,8 @@ private def bindingPurchaseBeforeUntracedPlan (x : Exchange) (s : BindingOldShar
   return .stockPurchaseWithFormation (.bindingOldShareDisposition sale saleIssue) (.undeterminedLeg planIssue)
 
 def assessFormation (x : Exchange) : Except FormationReview FormationResult := do
+  if x.parties.any (fun p => p.propertyBarters.any (fun terms => terms.any (fun contract => contract.independentPrice.isSome)) &&
+      !reconcilesBarterIndependentPrice p) then throw barterTrace
   if let some s := x.bindingOldShareSale then
     if x.bindingNewShareSale.isSome then
       throw (review .invalid "multipleBindingShareSales" "§351(a), §368(c)"

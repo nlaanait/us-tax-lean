@@ -1536,7 +1536,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     | some r =>
       if let .undeterminedLeg why := r then throw why
       let parties := x.parties.filterMap fun p =>
-        if owners.contains p.id then (barterAndZeroIssue p).map Prod.snd else some p
+        if owners.contains p.id then (barterAndSeparateIssue p).map Prod.snd else some p
       let remaining := {x with parties := parties}
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
       return ← formationFilingCore remaining r facts denominator snapshotToAssessmentScale
