@@ -12572,15 +12572,88 @@ def check_earnouts(executable: Path) -> None:
         return [dict(year=2025+i, principal=p, interest=0) for i,p in enumerate(payments)]
 
     def run(terms, receipts, *, basis, cash=0, debt=0, right=1000000, stock=0, owned=79,
-            ended=False, **evidence):
+            ended=False, sale_facts=None, **evidence):
         earnout = dict(lot=0, rightValue=right, qualifyingDebt=debt, sellingCosts=0, recapture=0,
                        years=receipts, terms=terms, ended=ended, **evidence)
         p = dict(base, lots=[dict(asset, value=cash+debt+right+stock, basis=basis)], cash=cash,
                  stockValue=stock, debt=debt, otherBoot=right, earnouts=[earnout])
+        p.update(sale_facts or {})
         holdings = [dict(owner=i, stockClass=0, shares=n, votesPerShare=1)
                     for i,n in enumerate([owned,100-owned])]
         return cli_json([executable], input=json.dumps(dict(
             template, parties=[p], holdings=holdings)), text=True)
+
+    capped_loss = {"maximum":{"grossPrice":70}}
+    missing = run(capped_loss,years(0,40),basis=70,cash=20,right=30,ended=True)
+    assert missing["code"] == "contingentInstallment" and "nondebt property" in missing["reason"], missing
+    basis_record = dict(recordReference="Executed nondebt contract and dated final surrender",
+        nondebtClosedTransaction=True,closingLossAllowed=True,closingCharacter="ordinary",settlementDate=20260630,
+        settlementCharacter="ordinary",buyerCashCostOnly=True)
+    for basis, allowable in product((70,80),(True,False)):
+        result = run(capped_loss,years(0,40),basis=basis,cash=20,right=30,ended=True,
+                     buyerRightCost=30,closedLoss=dict(basis_record,closingLossAllowed=allowable))
+        assert result["status"] == "taxable", result
+        holder, = result["postings"]
+        row, = holder["closedContingentLosses"]
+        assert holder["contingentSales"] == [] and holder["bootPropertyBasis"] == 30, holder
+        assert row["closingAmountRealized"] == 50 and row["closingRealized"] == 50-basis, row
+        assert row["closingRecognized"] == (50-basis if allowable else 0) and row["closingCharacter"] == "ordinary", row
+        assert (row["rightBasis"],row["settlementPrincipal"],row["settlementRealized"],row["settlementRecognized"]) == (30,40,10,10), row
+        assert (row["settlementDate"],row["settlementCharacter"],row["buyerInitialBasis"],row["buyerFinalBasis"]) == (
+            20260630,"ordinary",50,60), row
+        assert holder["assetResults"] == [dict(lot=0,recognized=row["closingRecognized"],corporateBasis=50)], holder
+    for allowance in (True,False,None):
+        receipts = [dict(year=2025,principal=0,interest=0),dict(year=2026,principal=25,interest=2)]
+        result = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,
+                     closedLoss=dict(basis_record,settlementCharacter="capitalShortTerm",
+                                     settlementLossAllowed=allowance,buyerCashCostOnly=False))
+        row, = result["postings"][0]["closedContingentLosses"]
+        assert row["settlementRealized"] == -5 and row["settlementRecognized"] == (
+            None if allowance is None else -5 if allowance else 0), row
+        assert row["interestByYear"] == [[2025,0],[2026,2]], row
+        assert row["buyerInitialBasis"] is None and row["buyerFinalBasis"] is None, row
+    lower_cost = run(capped_loss,years(0,25),basis=80,cash=20,right=30,ended=True,closedLoss=basis_record)
+    row, = lower_cost["postings"][0]["closedContingentLosses"]
+    assert row["buyerFinalBasis"] == 45 and row["settlementRecognized"] is None, row
+    for facts in (dict(nondebtClosedTransaction=False),dict(settlementDate=20270630),dict(recordReference=" ")):
+        negative = run(capped_loss,years(0,40),basis=80,cash=20,right=30,ended=True,
+                       closedLoss=dict(basis_record,**facts))
+        assert negative["code"] == "closedContingentLossFacts", negative
+    receipts = years(0,40)
+    for allowable, party_facts, matches in (
+        (False,dict(allowableLossLots=[0]),False),
+        (True,dict(section267CashLossLots=[0]),False),
+        (False,dict(section267CashLossLots=[0]),True),
+        (False,dict(section267CashLossLots=[1]),False),
+        (True,dict(allowableLossLots=[0]),True),
+    ):
+        result = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,sale_facts=party_facts,
+                     closedLoss=dict(basis_record,closingLossAllowed=allowable))
+        if matches:
+            row, = result["postings"][0]["closedContingentLosses"]
+            assert row["closingRecognized"] == (-30 if allowable else 0), row
+        else:
+            assert result["kind"] == "invalid" and result["code"] == "cashSaleLossFacts", result
+    for conflict in (dict(relatedBuyer=dict(ownedValue=1,totalValue=10,otherwiseRelated1239=False,
+                                           depreciableToBuyer=False,avoidanceExceptionEstablished=False)),
+                     dict(controlledContingentFacts=dict(whollyContingent=True,paymentAfterSaleYear=True,
+                                                        closingFMVAscertainable=True))):
+        result = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,closedLoss=basis_record,**conflict)
+        assert result["code"] == "closedContingentLossFacts", result
+    for conflict in (dict(fixedCashAtClosing=20),):
+        result = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,closedLoss=basis_record,**conflict)
+        assert result["code"] == "contingentInstallment", result
+    unsupported_term = {"fixedTerm":{"firstYear":2026,"weights":[1]}}
+    invalid_term = run(unsupported_term,receipts,basis=80,cash=20,right=30,ended=True,closedLoss=basis_record)
+    assert invalid_term["code"] == "closedContingentLossFacts", invalid_term
+    fixed_note = dict(due=20270630,useProposed351=False,lots=[dict(lot=0,principal=5,
+        qualifyingDebt=0,otherDebt=0,sellingCosts=0,recapture=0,method="eligible",receipts=[])])
+    joined = run(capped_loss,receipts,basis=80,cash=20,right=30,ended=True,
+                 closedLoss=basis_record,sale_facts=dict(purchaseNote=fixed_note))
+    assert joined["code"] == "contingentInstallment", joined
+    partial = run(capped_loss,years(0,25,15),basis=80,cash=20,right=30,ended=True,
+                  closedLoss=dict(basis_record,settlementDate=20270630))
+    assert partial["code"] == "closedContingentLossFacts", partial
 
     cap = {"maximum":{"grossPrice":2100000}}
     out = run(cap, years(0), basis=300000, cash=100000, debt=100000)

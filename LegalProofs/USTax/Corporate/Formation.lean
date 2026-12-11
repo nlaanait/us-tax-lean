@@ -1804,6 +1804,7 @@ structure TaxableSettlement where
   corporateBootRealizedReview : Option FormationReview := none
   relatedSaleYearCash : List RelatedSaleYearCash := []
   relatedContingentCollectionYears : List RelatedContingentCollectionYear := []
+  closedContingentLosses : List ClosedContingentLossPosting := []
   deriving Repr, BEq
 
 inductive StockSellerResult where
@@ -2920,6 +2921,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
         then pure (none,some r) else throw r
     let mut installments := []
     let mut contingentSales := []
+    let mut closedContingentLosses : List ClosedContingentLossPosting := []
     let mut controlledSales := []
     let mut controlledCash := []
     let mut saleYearCash := []
@@ -2927,6 +2929,9 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
     let mut earnoutReviews := []
     for e in p.earnouts.getD [] do
       let some l := p.lots.find? (·.id == e.lot) | throw contingentIssue
+      if let some evidence := e.closedLoss then
+        closedContingentLosses := closedContingentLosses ++ [← postClosedContingentLoss e evidence x.date l.value l.basis]
+        continue
       if e.barred453g then
         let note := p.purchaseNote.bind fun n => n.lots.find? (·.lot == l.id)
         let face := note.elim 0 FinancedLot.principal
@@ -3042,6 +3047,10 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
         if let some basis := sale.buyerPropertyBasis then
           assets := assets ++ [(lot.id,Int.ofNat sale.ordinaryGain1239,basis)]
         continue
+      if let some sale := closedContingentLosses.find? (·.lot == lot.id) then
+        if let some cost := sale.buyerInitialBasis then
+          assets := assets ++ [(lot.id,sale.closingRecognized,cost)]
+        continue
       if let some sale := contingentSales.find? (·.lot == lot.id) then
         if let some cost := sale.buyerCostAtClosing then
           assets := assets ++ [(lot.id,Int.ofNat sale.closingGain,cost)]
@@ -3098,7 +3107,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
       if !conditionalNoteReviews.isEmpty || !earnoutReviews.isEmpty then none else
         let amounts ← contingentSales.mapM (·.fixedNoteBasisAtIssue)
         some (rightsValue p + tangibleBoot p + (installments.map (·.issueNoteBasis)).sum +
-          (controlledSales.map (·.sellerRightBasis)).sum + amounts.sum)
+          (controlledSales.map (·.sellerRightBasis)).sum + (closedContingentLosses.map (·.rightBasis)).sum + amounts.sum)
     let issuer ← issuerDebtPosting p false
     let bond := issuer.bind (·.security)
     let couponStockBasis := bond.elim p.accruedInterest fun b =>
@@ -3115,7 +3124,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
             p.earnouts.bind fun es => (es.find? (·.lot == l.id)).map (·.sellingCosts))
         return (l.id,(l.value : Int) - l.basis - costs)
       else []
-    return (⟨p.id,assets,p.stockValue + p.nonqualifiedPreferred + p.closingServiceIncome + p.nonsecurityClaim + couponStockBasis,p.closingServiceIncome,bootBasis,corporateBootRealized,[],0,[],p.propertyIssueClasses.map (fun c => (c.stockClass,c.shares,c.value)), issuer,expenses.map Prod.fst,expenses.map Prod.snd,issue,installments,internationalSales,contingentSales,conditionalNoteReviews.reverse,issued,cashLosses,[],p.servicePostings x.date,[],realized,earnoutReviews.reverse,none,none,controlledSales,controlledCash,assetLossReviews,corporateBootRealizedReview,saleYearCash,collectionYears⟩ : TaxableSettlement)
+    return (⟨p.id,assets,p.stockValue + p.nonqualifiedPreferred + p.closingServiceIncome + p.nonsecurityClaim + couponStockBasis,p.closingServiceIncome,bootBasis,corporateBootRealized,[],0,[],p.propertyIssueClasses.map (fun c => (c.stockClass,c.shares,c.value)), issuer,expenses.map Prod.fst,expenses.map Prod.snd,issue,installments,internationalSales,contingentSales,conditionalNoteReviews.reverse,issued,cashLosses,[],p.servicePostings x.date,[],realized,earnoutReviews.reverse,none,none,controlledSales,controlledCash,assetLossReviews,corporateBootRealizedReview,saleYearCash,collectionYears,closedContingentLosses⟩ : TaxableSettlement)
 
 private def taxableExchange (x : Exchange) (reason : String) : Except FormationReview FormationResult :=
   FormationResult.taxable reason <$> taxablePostings x
@@ -8207,10 +8216,17 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
           "reconcile ordinary purchase-price debt to the gross price and identify each encumbered lot once")
     let standalonePrice := input.relatedAcquisition.any fun a =>
       a.owner == p.id && a.additionalTargetLots.isSome && a.standaloneTargetBlockPrices.isSome
-    if let some denied := p.section267CashLossLots then
-      if !standalonePrice && !denied.isEmpty && (!(cashAssetSeller input p || stocklessRightsPurchase input p false || nonlikeBoot p) || !denied.Nodup ||
-          denied.any (fun id => p.allowableLossLots.contains id || !p.lots.any (fun l => l.id == id &&
-            (l.basis > l.value || (p.expenseSchedule.isSome && l.basis > 0))))) then throw cashLossFacts
+    let closed := (p.earnouts.getD []).findSome? (fun e => e.closedLoss.map fun f => (e.lot,f))
+    let denied := p.section267CashLossLots.getD []
+    let contradictsClosingLoss := closed.any fun (lot,f) =>
+      !p.allowableLossLots.Nodup || !denied.Nodup ||
+      p.allowableLossLots.any (fun id => id != lot || !f.closingLossAllowed) ||
+      denied.any (fun id => id != lot || f.closingLossAllowed)
+    let invalidCashLoss := closed.isNone && !standalonePrice && !denied.isEmpty &&
+      (!(cashAssetSeller input p || stocklessRightsPurchase input p false || nonlikeBoot p) || !denied.Nodup ||
+        denied.any (fun id => p.allowableLossLots.contains id || !p.lots.any (fun l => l.id == id &&
+          (l.basis > l.value || (p.expenseSchedule.isSome && l.basis > 0)))))
+    if contradictsClosingLoss || invalidCashLoss then throw cashLossFacts
   let input ← if input.parties.any (fun p => rightsValue p > 0) then do
     if (input.reorganizationPlan || input.assetPlan.isSome) && input.parties.any (fun p =>
         rightsValue p > 0 && (p.issuerPurchaseRights.any (·.stockRights > 0) ||
@@ -8237,7 +8253,16 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
             p.debtAllocation.any (fun (id,n) => !p.lots.any (·.id == id) ||
               n != ((es.find? (·.lot == id)).map (earnoutAssumedDebt p.purchaseNote)).getD 0))) then
         throw (review .invalid "earnoutTrace" "§453, §351(b)" "identify every earnout lot and reconcile the rights and qualifying mortgage amounts to the consideration")
-      if (p.purchaseNote.isSome && !tracedControlledPackage p) || p.expenseSchedule.isSome || p.deductibleDebt > 0 ||
+      let unsupportedClosedLoss := es.any (·.closedLoss.isSome) &&
+          (es.length != 1 || p.lots.length != 1 || p.stockValue+p.debt+p.services+
+            p.nonqualifiedPreferred+p.nonsecurityClaim+p.accruedInterest != 0 ||
+            p.otherBoot != (es.map (·.valuedRightAmount)).sum || p.issuerDebtFacts.isSome ||
+            p.issuerPurchaseRights.isSome || p.operatingPurchaseDebt.isSome || p.propertyBarters.isSome ||
+            p.distributedAssets.isSome || input.bankruptcyStockForDebt || input.relatedAcquisition.isSome ||
+            input.foreignParty || input.reorganizationPlan || input.integration != .independent ||
+            p.lots.any (fun l => l.value != p.cash+p.otherBoot))
+      if unsupportedClosedLoss || (p.purchaseNote.isSome && !tracedControlledPackage p) ||
+          p.expenseSchedule.isSome || p.deductibleDebt > 0 ||
           input.international.isSome ||
           input.assetPlan.any (fun plan => plan.target == p.id || input.bankruptcyStockForDebt) ||
           (input.bankruptcyStockForDebt && ((input.courtPayments.getD []).isEmpty ||

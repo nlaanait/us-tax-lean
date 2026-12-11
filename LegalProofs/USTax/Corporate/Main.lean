@@ -87,8 +87,8 @@ deriving instance FromJson, ToJson for CompleteGRASale, DispositionDebt514, Roya
 deriving instance ToJson for BranchYearPosting, BranchScheduleI, BranchAssetDisclosure, Branch926, BranchPosting
 deriving instance ToJson for GRASalePosting, ImportationAmounts, RoyaltyPosting, IPReturnRoute, IPDispositionStatement, IPReturnPosting, InternationalPosting, InternationalSalePosting, OutboundIPLotPosting
 deriving instance FromJson, ToJson for NoteReceipt, InstallmentMethod, RelatedBuyer453, FinancedLot, PurchaseNote
-deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledContingentFacts, Earnout
-deriving instance ToJson for NoteCollectionYear, KnownNoteCollections, EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
+deriving instance FromJson, ToJson for ContingentTerms, EarnoutYear, ControlledContingentFacts, ClosedRightCharacter, ClosedContingentLossEvidence, Earnout
+deriving instance ToJson for NoteCollectionYear, KnownNoteCollections, ClosedContingentLossPosting, EarnoutYearPosting, EarnoutPosting, RelatedContingentClosing, RelatedContingentCashComponent, InstallmentYear, InstallmentPosting
 deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, BlockRecovery304, ForeignRedemptionPosting, ParentBasisRange
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
 instance : ToJson TargetPurchaseAmount304 := ⟨fun p =>
@@ -346,6 +346,8 @@ private def taxableJson (p : TaxableSettlement) : Json := Id.run do
                      ("preInstallmentRealized",toJson (p.preInstallmentRealized.map fun (lot,gain) =>
                        Json.mkObj [("lot",toJson lot),("realized",toJson gain)]))]
 
+  let posting := if p.closedContingentLosses.isEmpty then posting else
+    posting.setObjVal! "closedContingentLosses" (toJson p.closedContingentLosses)
   let posting := p.corporateBootRealizedReview.elim posting fun issue =>
     posting.setObjVal! "corporateBootRealizedReview" (reviewJson issue)
   let posting := if p.assetLossReviews.isEmpty then posting

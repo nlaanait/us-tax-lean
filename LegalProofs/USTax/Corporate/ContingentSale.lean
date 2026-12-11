@@ -29,6 +29,42 @@ structure ControlledContingentFacts where
   closingFMVAscertainable : Bool
   deriving Repr, BEq
 
+inductive ClosedRightCharacter where
+  | ordinary | capitalShortTerm | capitalLongTerm
+  deriving Repr, BEq
+
+/-- Evidence of the particular valued nondebt right and its full surrender. -/
+structure ClosedContingentLossEvidence where
+  recordReference : String
+  /-- Affirmative sale and closing-date valuation findings for a nondebt right. -/
+  nondebtClosedTransaction : Bool
+  closingLossAllowed : Bool
+  closingCharacter : ClosedRightCharacter
+  settlementDate : Nat
+  settlementCharacter : ClosedRightCharacter
+  settlementLossAllowed : Option Bool := none
+  /-- The final buyer cost consists solely of the same cash principal outlays. -/
+  buyerCashCostOnly : Bool := false
+  deriving Repr, BEq
+
+structure ClosedContingentLossPosting where
+  lot : Nat
+  closingDate : Nat
+  closingAmountRealized : Nat
+  closingRealized : Int
+  closingRecognized : Int
+  closingCharacter : ClosedRightCharacter
+  rightBasis : Nat
+  buyerInitialBasis : Option Nat
+  settlementDate : Nat
+  settlementPrincipal : Nat
+  settlementRealized : Int
+  settlementRecognized : Option Int
+  settlementCharacter : ClosedRightCharacter
+  interestByYear : List (Nat × Nat)
+  buyerFinalBasis : Option Nat
+  deriving Repr, BEq
+
 structure Earnout where
   lot : Nat
   /-- Transfer-date value of the seller's right to future payments, including fixed deferred
@@ -51,6 +87,7 @@ structure Earnout where
   /-- Traced fixed cash paid for a separate operating parcel under an
   affirmatively unascertainable contingent contract. -/
   fixedCashAtClosing : Option Nat := none
+  closedLoss : Option ClosedContingentLossEvidence := none
   deriving Repr, BEq
 
 def Earnout.barred453g (e : Earnout) : Bool :=
@@ -282,7 +319,9 @@ def validateEarnout (e : Earnout) (saleYear value basis : Nat)
     let controlled := e.barred453g && e.controlledContingentFacts.any (·.paymentAfterSaleYear)
     if cap < fixedPrice || cap == 0 || (controlled && cap == fixedPrice) then
       throw (review .invalid "earnoutCap" "Reg. §15a.453-1(c)(2)" "maximum gross selling price must cover fixed consideration and leave room for any stated deferred price")
-    if !e.barred453g && cap ≤ basis+e.sellingCosts then throw contingentIssue
+    if !e.barred453g && cap ≤ basis+e.sellingCosts && e.closedLoss.isNone then
+      throw {contingentIssue with message :=
+        "The original maximum cannot produce an installment gain. Establish whether the valued right is nondebt property included at closing under §1001 or a debt instrument subject to issue-price rules, the loss allowance, and the dated final settlement and its character."}
     if e.barred453g then
       let mut ceiling := cap
       let mut paid := fixedPrice
@@ -625,6 +664,34 @@ theorem postControlledFlows_assumedDebt (e : Earnout) (year basis fixed : Nat)
     (debt : 0 < e.qualifyingDebt) :
     (postControlledFlows e year basis fixed).toOption = none := by
   simp [postControlledFlows, controlledAllocationUnsupported, Nat.ne_of_gt debt, Except.toOption]
+
+/-- Apply section 1001 to cash and the independently valued right, then
+recover the right's own basis against the documented final surrender. -/
+def postClosedContingentLoss (e : Earnout) (f : ClosedContingentLossEvidence)
+    (date value basis : Nat) : Except FormationReview ClosedContingentLossPosting := do
+  validateEarnout e (date/10000) value basis
+  let invalid := review .invalid "closedContingentLossFacts" "§§1001, 165, 453"
+    "reconcile the documented nondebt right, valuation, maximum price, loss findings and single final surrender"
+  let records : Option (Nat × Nat × EarnoutYear) := do
+    let right ← e.rightValue
+    let .maximum cap := e.terms | none
+    return (right,cap,← e.years.getLast?)
+  let some (right,cap,final) := records | throw invalid
+  let cash := value-right
+  if f.recordReference.trimAscii.isEmpty || !f.nondebtClosedTransaction || right == 0 ||
+      value ≥ basis+e.sellingCosts || cap > basis+e.sellingCosts || right > cap-cash ||
+      e.qualifyingDebt+e.recapture != 0 || e.relatedBuyer.isSome || e.rightValueLower.isSome ||
+      e.controlledContingentFacts.isSome ||
+      !e.ended || !calendarDate f.settlementDate || final.year != f.settlementDate/10000 ||
+      final.year ≤ date/10000 || final.principal > cap-cash || e.years.any (·.revisedAmount.isSome) ||
+      (e.years.dropLast).any (·.principal != 0) then throw invalid
+  let close : Int := (value : Int)-basis-e.sellingCosts
+  let settled : Int := (final.principal : Int)-right
+  return ⟨e.lot,date,value,close,(if f.closingLossAllowed then close else 0),f.closingCharacter,
+    right,e.buyerRightCost.map (cash+·),f.settlementDate,final.principal,settled,
+    (if settled ≥ 0 then some settled else f.settlementLossAllowed.map (fun allows => if allows then settled else 0)),
+    f.settlementCharacter,e.years.map (fun y => (y.year,y.interest)),
+    (if f.buyerCashCostOnly then some (cash+final.principal) else none)⟩
 
 def postEarnout (e : Earnout) (saleYear value basis : Nat) : Except FormationReview EarnoutPosting := do
   if e.barred453g then throw contingentIssue
