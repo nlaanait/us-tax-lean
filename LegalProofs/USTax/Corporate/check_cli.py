@@ -10881,6 +10881,27 @@ def check_investment_instruments(executable: Path) -> None:
     later_filing = link["reporting"]["successorFiling"]
     assert later_filing["corporationStatement"]["subject"]["name"] == "Successor",later_filing
     assert {row["subject"]["name"] for row in later_filing["transferorStatements"]} == {"0","2"},later_filing
+    missing_successor_identity = dict(successor_parties[-1], lots=[
+        dict(successor_parties[-1]["lots"][0], exposure="unknownInvestment")])
+    incomplete_successor = dict(successor,postLookThrough=None,
+        parties=successor_parties[:-1]+[missing_successor_identity])
+    for flags in ([],["--v1"]):
+        complete = cli_json([executable,*flags],input=json.dumps(linked_steps),text=True)
+        incomplete = cli_json([executable,*flags],input=json.dumps(
+            dict(linked_steps,successiveIssue=incomplete_successor)),text=True)
+        assert incomplete["treatment"] == "ifSeparateSteps",incomplete
+        assert incomplete["qualificationReview"]["code"] == "successiveIssueInteraction",incomplete
+        assert incomplete["originalFormation"] == complete["originalFormation"],incomplete
+        assert incomplete["successorFormation"]["code"] == "issueIdentity",incomplete
+        report = incomplete["reporting"]
+        assert report["corporationStatement"] is None and "successorFiling" not in report,incomplete
+        separate = report["ifSeparateSteps"]
+        assert separate["originalFiling"]["corporationStatement"] == complete["reporting"]["corporationStatement"],incomplete
+        assert separate["successorFiling"]["code"] == "issueIdentity",incomplete
+        contradictory_successor = dict(successor,postLookThrough=successor["postLookThrough"][:-1])
+        contradiction = cli_json([executable,*flags],input=json.dumps(
+            dict(linked_steps,successiveIssue=contradictory_successor)),text=True)
+        assert (contradiction["kind"],contradiction["code"]) == ("invalid","lookThroughValue"),contradiction
     def exact_successive_oracle(reply):
         report = reply["reporting"]
         later = report["successorFiling"]

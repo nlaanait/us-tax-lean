@@ -11368,18 +11368,23 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
     throw badSuccessiveIssue
   let carried := delivered.map fun (d,_,b) => (⟨d.owner,d.lot,b.basis,b.acquired⟩ : SuccessiveCarryForward)
   let successor := successiveExchange s carried x.auditSection351
-  let second ← formProportionate successor
+  -- A missing successor fact does not erase the original separate-step
+  -- calculation. The integrated treatment and the successor filing still
+  -- depend on that fact. Inconsistent successor evidence remains invalid.
+  let second ← captureLeg (formProportionate successor)
   let secondControl := match second with
     | .qualified rows => s.parties.all (fun p => rows.any (·.owner == p.id))
     | _ => false
   if !firstControl || qs.isEmpty || !secondControl then
     let successorContributorsControl := controls (s.parties.map (·.id)) s.holdings
     let why := if !firstControl then
-      "the original contributors fail the first issuer’s recorded control test. Identify whether the plan transfers their property directly to the successor, any downstream property disposition, and the original issuer’s actual retained property and stock"
+      "the original contributors fail the first issuer’s recorded control test. Identify whether the binding plan delivers their property directly to the successor, the consideration and parcel allocations for any direct or downstream disposition, and the assets and shares the original issuer actually retains"
       else if !successorContributorsControl && successiveTargetControl x s then
-        "the successor contributors fail §351 control but the successor acquires control of the original issuer. Establish the historic target business, its continuation, the solely-voting-stock plan and which assets and stock remain substantive under Rev. Rul. 70-140 before applying §354 or a direct asset disposition"
+        "the successor contributors fail §351 control but the successor acquires control of the original issuer. Establish the historic target business or significant business assets and their continuation, whether the plan acquired any target shares for consideration other than qualifying voting stock under §368(a)(1)(B), and whether the binding plan required a liquidation or direct or downstream asset delivery before applying §354 or Rev. Rul. 70-140"
       else if !successorContributorsControl then
         "the successor contributors and the disclosed target stock acquisition both fail their separate control tests. Identify other planned target shares or asset transfers, allocation and any applicable reorganization before selecting the whole transaction treatment"
+      else if let .undeterminedLeg why := second then
+        "determine the successor’s qualification before applying the successive-transfer rule: " ++ why.message
       else successiveScopeMessage
     return .successiveIssue carried (some {successiveScope with message := why}) first second
   return .successiveIssue carried none first second

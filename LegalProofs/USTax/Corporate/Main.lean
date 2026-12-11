@@ -879,7 +879,9 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
           | .ok r => filingJson {r with amountDenominator := exact.denominator}
           | .error problem => reviewJson problem
         let successor := successiveExchange issue carried x.auditSection351
-        let later := issue.reporting.map (assessmentFiling successor second)
+        let later := issue.reporting.map fun facts =>
+          if let .undeterminedLeg problem := second then reviewJson problem
+          else assessmentFiling successor second facts
         if qualification.isSome then
           let originalIssue := {assessmentInputs with integration := .independent, successiveIssue := none}
           let original := filing.map (assessmentFiling originalIssue first)
