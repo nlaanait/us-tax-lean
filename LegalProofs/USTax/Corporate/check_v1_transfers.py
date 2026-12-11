@@ -884,6 +884,9 @@ def check_v1_transfers(executable: Path):
     assert result["status"] == "qualified" and gain(result,1) == 60,result
     holder, = [p for p in result["postings"] if p["owner"]==1]
     assert {r["lot"]:r["recognized"] for r in holder["lots"]} == {1:0,3:0,4:60},holder
+    undocumented_warrant_price = run([a25,dict(warrants,pooledZeroValuePrice=None)],settled_register)
+    assert (undocumented_warrant_price["kind"],undocumented_warrant_price["code"]) == (
+        "missing","missingPooledZeroValuePrice"),undocumented_warrant_price
     no_allotment = dict(warrants,zeroValueFacts=[dict(lot=n,title="conveyed") for n in (1,3)])
     missing_stock = run([a25,dict(no_allotment,pooledZeroValuePrice=None)],settled_register)
     assert missing_stock["status"] == "taxable",missing_stock
@@ -891,10 +894,57 @@ def check_v1_transfers(executable: Path):
     assert taxable_holder["stockCost"] == 0 and taxable_holder["originalPropertyClasses"] == [],taxable_holder
     invalid_pool = run([a25,no_allotment],settled_register)
     assert (invalid_pool["kind"],invalid_pool["code"]) == ("invalid","pooledZeroValuePrice"),invalid_pool
-    # A partly linked price with unallocated obligations remains live.
+    # An independent two-parcel deal needs evidence of a pooled price
+    # before the noncash consideration and preferred shares can be prorated.
     unresolved = dict(preferred,lots=preferred["lots"]+[lot(9,10,1)],otherBoot=30)
-    open_price = run([a25,unresolved],settled_register)
-    assert (open_price["kind"],open_price["code"]) == ("gap","worthlessLot"),open_price
+    for reverse in (False,True):
+        people = [a25,unresolved]
+        open_price = run(people[::-1] if reverse else people,settled_register)
+        assert (open_price["kind"],open_price["code"]) == ("missing","missingPooledZeroValuePrice"),open_price
+        pooled = dict(unresolved,pooledZeroValuePrice=dict(
+            positiveLots=[4,9],closingReference="One price for both valued parcels"))
+        people = [a25,pooled]
+        priced = run(people[::-1] if reverse else people,settled_register)
+        assert priced["status"] == "qualified",priced
+        row = next(p for p in priced["postings"] if p["owner"] == 1)
+        units = priced["amountDenominator"]
+        assert {a["lot"]:Fraction(a["recognized"],units) for a in row["lots"]} == {
+            1:0,3:0,4:Fraction(350,11),9:Fraction(35,11)},row
+        assert Fraction(row["exchangeGain"]["section351b"],units) == 35,row
+
+    # A traced distribution of a different transferor's new stock adjusts
+    # §351(c)(1) control while the validated price of both parcels stays fixed.
+    distribution = dict(corporateTransferor=0,shareholder=8,stockClass=0,shares=1)
+    final_table = [dict(h,shares=h["shares"]-1) if h["owner"]==0 else h for h in settled_register]+[holding(8,1)]
+    combined = run([a25,pooled],final_table,audit=True,distributions=[distribution])
+    assert combined["status"] == "qualified",combined
+    owner, = [p for p in combined["postings"] if p["owner"]==1]
+    units = combined["amountDenominator"]
+    assert Fraction(owner["exchangeGain"]["section351b"],units) == 35,owner
+    assert owner["section351Trace"]["control"]["holdings"] == settled_register,owner
+    excessive = run([a25,pooled],final_table,distributions=[dict(distribution,shares=26)])
+    assert excessive["code"] == "distributedIssueShares",excessive
+
+    historical = dict(bindingSince=19970608,written=True,continuouslyBinding=True,
+                      fixesPropertyAmount=True,pursuant=True)
+    entire_legacy_price = run([a25,dict(pooled,investmentContract=historical)],settled_register)
+    assert entire_legacy_price["status"] == "qualified",entire_legacy_price
+    assert Fraction(gain(entire_legacy_price,1),entire_legacy_price["amountDenominator"]) == 35,entire_legacy_price
+
+    # A dated contract can cover just one asset package. Both prices and the
+    # separate zero-stock allotments are documented, so the remaining question
+    # is coordinated output across the historical and current computations.
+    linked = dict(pooled,pooledZeroValuePrice=None,investmentContract=historical,investmentContractLots=[1,4],
+        issuedClasses=[dict(pooled["issuedClasses"][0],shares=15)],
+        investmentContractPrice=dict(cash=0,distributedLots=[80],classShares=[[0,14]],
+                                     coveredNonqualifiedPreferred=5),
+        distributedAssets=[dict(lot=80,value=25,basis=10),dict(lot=81,value=5,basis=5)])
+    linked["lots"] = [dict(l,exposure={"preciousMetal":dict(identity=4,activeBusinessAfter=False)})
+                      if l["id"] == 4 else l for l in linked["lots"]]
+    pending = run([a25,linked],settled_register,
+        investment=dict(example["investment"],existingPoolDiversifies=True),
+        existingAssets=[dict(owner=9,value=400,exposure={"security":dict(issuer=90,issue=0)})])
+    assert (pending["kind"],pending["code"]) == ("gap","worthlessLot"),pending
 
     # A sale of the entire newly issued nonvoting block can leave the
     # contributor with only its old nonvoting holdings for §368(c).

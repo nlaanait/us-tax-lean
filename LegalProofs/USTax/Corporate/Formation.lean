@@ -1671,16 +1671,20 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
     let deductibleTerms := p.deductibleDebt > 0 && p.debt == 0 &&
       p.expenseSchedule.all (fun e => !e.avoidanceDetermination && e.obligations.all (fun o =>
         o.sellerPrice == .closing && o.expresslyAssumed && o.previouslyDeducted == 0 && o.price == o.expense))
-    let ordinaryTerms := ordinaryPooledExchange && (p.stockValue > 0 || p.pooledZeroCommon) &&
-      (p.expenseSchedule.isNone || deductibleTerms) &&
-      p.investmentContract.isNone && p.investmentContractLots.isNone && p.investmentContractPrice.isNone &&
+    let singleInvestmentRegime := p.investmentContractLots.all fun ids =>
+      ids.length == p.lots.length && p.lots.all (fun lot => ids.contains lot.id)
+    let ordinaryContext := ordinaryPooledExchange && (p.expenseSchedule.isNone || deductibleTerms) &&
+      singleInvestmentRegime && p.investmentContractPrice.isNone &&
       p.operatingPurchaseDebt.isNone && p.propertyBarters.isNone
+    let ordinaryTerms := ordinaryContext && (p.stockValue > 0 || p.pooledZeroCommon)
+    let unpricedZeroCommon := ordinaryContext && p.stockValue == 0 && p.pooledZeroValuePrice.isNone &&
+      (p.nonqualifiedPreferred > 0 || p.issuerPurchaseRights.any (·.value > 0))
     let pooled := ordinaryTerms && p.pooledZeroValuePrice.isSome
     let singleNoncash := ordinaryTerms && positiveLots.length == 1 && p.cash == 0 &&
       p.debtAllocation.isEmpty
-    if ordinaryTerms && !pooled && p.nonqualifiedPreferred == 0 &&
-        (p.deductibleDebt == 0 || deductibleTerms) &&
-        (p.debt > 0 || p.deductibleDebt > 0 || (p.otherBoot > 0 && !singleNoncash)) then
+    if (p.deductibleDebt == 0 || deductibleTerms) && (unpricedZeroCommon ||
+        (ordinaryTerms && !pooled && (p.debt > 0 || p.deductibleDebt > 0 ||
+          (p.otherBoot+p.nonqualifiedPreferred > 0 && !singleNoncash)))) then
       throw (review .missing "missingPooledZeroValuePrice" "§351(b), Rev. Rul. 68-55"
         "establish whether the valued parcels share one undivided closing price or were separately priced")
     -- The documented rights are boot on the valued property. A rights-only
@@ -4102,11 +4106,21 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let isolatedDomesticStock := (x.integration == .independent || x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome) && !x.foreignParty && x.international.isNone &&
     x.relatedAcquisition.isNone && x.stockSaleSeries.isNone && x.founderTransfers.isEmpty &&
     x.cashUnderwritings.isEmpty && !x.bankruptcyStockForDebt
+  -- A traced distribution of this issue adjusts the register while the
+  -- property price remains fixed. Where some paid shares cannot
+  -- be identified as the distributor's own issue, retain the compound scope.
+  let tracedDistributions := x.distributions.all fun d =>
+    x.parties.any (fun p => p.id == d.corporateTransferor &&
+      p.propertyIssueClasses.any (·.stockClass == d.stockClass) &&
+      p.services+p.nonsecurityClaim+p.accruedInterest+p.nonqualifiedPreferred == 0 &&
+      p.preferredIssues.isEmpty && p.issuerDebtFacts.isNone) &&
+    !x.distributions.any (fun prior => prior.shareholder == d.corporateTransferor &&
+      prior.stockClass == d.stockClass)
   -- A validated domestic direct merger can contribute positions to the
   -- company without changing an independently priced companion's pool.
   let ordinaryPooled := isolatedDomesticStock &&
     ((otherContributions.isEmpty && otherPropertyOwners.isEmpty) || separateMergerCompanions) &&
-    x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
+    tracedDistributions && x.qualified355ControlTable.isNone &&
     x.ordinary355ControlTable.isNone && x.distributor355.isNone &&
     x.foreignAssetTransfer.isNone && x.assetPlan.isNone && x.forwardTriangularMerger.isNone &&
     x.inKindRedemption.isNone && x.stockConduitRedemption.isNone
