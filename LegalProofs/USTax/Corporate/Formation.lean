@@ -2987,7 +2987,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
                   relatedContingentCollectionYears l.id (x.date/10000) p.cash l.basis e.sellingCosts e.years
           let fixed := closingCash.orElse fun _ =>
             if controlledCashRightTerms p e l then some p.cash else none
-          if controlledAllocationUnsupported e (x.date/10000) (fixed.getD 0 + face + nonqualifyingDebt) then
+          if controlledAllocationUnsupported e (x.date/10000) l.basis (fixed.getD 0 + face + nonqualifyingDebt) then
             earnoutReviews := (l.id,controlledAllocationIssue) :: earnoutReviews
           else if let some fixedPrice := fixed then
             if e.years.isEmpty then

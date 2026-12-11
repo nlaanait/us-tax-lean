@@ -187,6 +187,43 @@ def check_ratable_contracts(executable):
         assert sale["contingentSales"] == []
         assert forecast["amountDenominator"] == 1 and forecast["companion"] == outcomes[0]
 
+    # With no seller recovery pool, fixed cash remains current before the
+    # contingent term begins. Forecast receipts still need a valid ledger.
+    asset["basis"] = 0
+    zero = deepcopy(right)
+    zero.update(qualifyingDebt=0,sellingCosts=0,recapture=0,buyerRightCost=None,
+                years=[dict(year=y,principal=n,interest=i) for y,n,i in
+                       ((2025,0,91),(2026,7,92),(2027,11,93))])
+    person.update(debt=0,earnouts=[zero])
+    for terms in (dict(fixedTerm=dict(firstYear=2026,weights=[1,2])),
+                  dict(incomeForecast=dict(totalPayments=28))):
+        zero["terms"] = terms
+        posted, units = evaluate()
+        flow, = posted["contingentSales"]
+        assert flow["openingPayment"] == flow["closingGain"] == 10*units, flow
+        assert [y["gain"] for y in flow["years"]] == [10*units,7*units,11*units], flow
+        assert [y["interestIncome"] for y in flow["years"]] == [91*units,92*units,93*units], flow
+        assert all(y["basisRecovered"] == y["terminalLossBeforeLimits"] == y["remainingBasis"] == 0
+                   for y in flow["years"]), flow
+        assert posted["contingentSaleReviews"][0]["review"]["code"] == "controlledContingentBuyerCost", posted
+    def invalid_zero():
+        return cli_json([executable,"--v1"],input=json.dumps(tx),text=True)
+    zero["terms"] = dict(fixedTerm=dict(firstYear=2026,weights=[1,2]))
+    zero["years"][0]["principal"] = 1
+    early = invalid_zero()
+    assert (early["kind"],early["code"]) == ("invalid","earnoutPaymentYear"), early
+    zero["years"][0]["principal"] = 0
+    zero["terms"] = dict(incomeForecast=dict(totalPayments=28))
+    zero["years"][1]["revisedAmount"] = 18
+    revised, units = evaluate()
+    flow, = revised["contingentSales"]
+    assert [y["gain"] for y in flow["years"]] == [10*units,7*units,11*units], flow
+    zero["years"][0]["revisedAmount"] = 28
+    bad_forecast = invalid_zero()
+    assert bad_forecast["code"] == "contingentInstallment", bad_forecast
+    asset["basis"] = 26
+    person["earnouts"] = [right]
+
     # Two independently priced parcels. Parcel 1 carries a qualifying
     # mortgage and an at-par fixed note. Collecting the note adds only interest.
     person.update(cash=15, debt=10, otherBoot=10)
@@ -507,7 +544,19 @@ def check_controlled_contingent(executable):
             assert purchase["relatedContingentCollectionYears"] == expected, purchase
             assert purchase["assetResults"] == [] and purchase["bootPropertyBasis"] is None, purchase
             issue, = purchase["contingentSaleReviews"]
-            assert (issue["review"]["kind"],issue["review"]["code"]) == (("gap","controlledContingentRatable") if "fixedTerm" in terms else ("missing","controlledContingentBuyerCost")),purchase
+            disputed_weights = "fixedTerm" in terms and budget > 0
+            assert (issue["review"]["kind"],issue["review"]["code"]) == (
+                ("gap","controlledContingentRatable") if disputed_weights else
+                ("missing","controlledContingentBuyerCost")),purchase
+            if "fixedTerm" in terms and not budget:
+                flow, = purchase["contingentSales"]
+                assert flow["buyerCostAtClosing"] is None, flow
+                assert (flow["openingPayment"],flow["closingGain"]) == (cash*den,cash*den), flow
+                for year, principal, interest in zip(flow["years"],(cash,7,11),(91,92,93)):
+                    assert (year["principalPayments"],year["gain"],year["ordinaryGain1239"],
+                            year["interestIncome"]) == (principal*den,principal*den,principal*den,interest*den), year
+                    assert year["basisRecovered"] == year["terminalLossBeforeLimits"] == year["remainingBasis"] == 0, year
+
             if budget==0:
                 assert all(y["principalGainLower"]==y["principalGainUpper"]==y["principal"]
                            and y["cumulativePrincipalGainLower"]==y["cumulativePrincipalGainUpper"]

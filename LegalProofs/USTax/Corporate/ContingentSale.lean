@@ -416,7 +416,8 @@ theorem RecoveryLedger.total {terms terminal initial rows pool carry} (ledger : 
       List.sum_append, List.sum_cons, List.sum_nil, Nat.add_zero]; omega
 
 private def certifiedEarnoutFlows (e : Earnout) (saleYear basis closingPrice : Nat)
-    (buyerCost : Option Nat) (closedIn : Option Nat := none) : Except FormationReview
+    (buyerCost : Option Nat) (closedIn : Option Nat := none) (allowPreTermOpening : Bool := false) :
+    Except FormationReview
       {p : EarnoutPosting // ∃ pool carry, RecoveryLedger e.terms (fun year => closedIn == some year || e.terminalYear year)
         (basis + e.sellingCosts + e.recapture - min e.qualifyingDebt (basis + e.sellingCosts + e.recapture))
         p.years pool carry ∧ (p.years.map (·.interestIncome)).sum = (e.years.map (·.interest)).sum} := do
@@ -450,7 +451,11 @@ private def certifiedEarnoutFlows (e : Earnout) (saleYear basis closingPrice : N
           ceiling ← checkedMaximumReceipt first ceiling (paid+payment+debtRecovery) y.revisedAmount
           pure ⟨ceiling-debtRecovery-paid, by simp [ht]⟩
         | .fixedTerm start weights => do
-          if y.revisedAmount.isSome || (y.year < start && payment > 0) then
+          -- A separately fixed disposition-year payment can precede
+          -- the opening of a controlled contingent term. Contingent
+          -- principal itself must still fall inside the reported term.
+          if y.revisedAmount.isSome ||
+              (y.year < start && (y.principal > 0 || (!allowPreTermOpening && atClose > 0))) then
             throw (review .invalid "earnoutPaymentYear" "Reg. §15a.453-1(c)(3)" "fixed-term principal must fall within the stated term without a price revision")
           let share := if y.year < start then 0 else weights.getD (y.year - start) 0
           match ha : allocateAmount initial share weights.sum with
@@ -505,14 +510,16 @@ private def certifiedEarnoutFlows (e : Earnout) (saleYear basis closingPrice : N
   return ⟨result.val, by simpa using result.property⟩
 
 private def postEarnoutFlows (e : Earnout) (saleYear basis closingPrice : Nat)
-    (buyerCost : Option Nat) (closedIn : Option Nat := none) :=
-  (certifiedEarnoutFlows e saleYear basis closingPrice buyerCost closedIn).map Subtype.val
+    (buyerCost : Option Nat) (closedIn : Option Nat := none) (allowPreTermOpening : Bool := false) :=
+  (certifiedEarnoutFlows e saleYear basis closingPrice buyerCost closedIn allowPreTermOpening).map Subtype.val
 
-def controlledAllocationUnsupported (e : Earnout) (saleYear fixed : Nat) : Bool :=
-  e.qualifyingDebt != 0 || match e.terms with
+def controlledAllocationUnsupported (e : Earnout) (saleYear basis fixed : Nat) : Bool :=
+  -- Equal, contract-weighted and forecast recovery all allocate zero
+  -- when the seller has no adjusted basis, expense or recapture.
+  e.qualifyingDebt != 0 || (basis + e.sellingCosts + e.recapture > 0 && match e.terms with
     | .fixedTerm start ws => ws.any (fun w => some w != ws.head?) || (saleYear < start && fixed > 0)
     | .incomeForecast _ => true
-    | _ => false
+    | _ => false)
 
 /-- §453(g)(1)(B)(ii) requires ratable recovery. Reg. §15a.453-1(c)(3)
 gives installment-method examples with equal years and with a varying
@@ -525,8 +532,9 @@ def controlledAllocationIssue := review .gap "controlledContingentRatable" "§45
 /-- Fixed sale consideration enters the disposition-year computation. Only
 collections on the unvalued right enter later principal payments. -/
 def postControlledFlows (e : Earnout) (saleYear basis cash : Nat) : Except FormationReview EarnoutPosting :=
-  if controlledAllocationUnsupported e saleYear cash then .error controlledAllocationIssue else
+  if controlledAllocationUnsupported e saleYear basis cash then .error controlledAllocationIssue else
     postEarnoutFlows e saleYear basis cash ((e.buyerRightCost.filter (· == 0)).map (cash + ·))
+      (allowPreTermOpening := basis + e.sellingCosts + e.recapture == 0)
 
 private theorem postControlledFlows_ledger_interest {e : Earnout} {year basis fixed : Nat} {p : EarnoutPosting}
     (h : postControlledFlows e year basis fixed = .ok p) :
@@ -539,7 +547,8 @@ private theorem postControlledFlows_ledger_interest {e : Earnout} {year basis fi
       simp [controlledAllocationUnsupported] at supported
       exact supported.1
     unfold postEarnoutFlows at h
-    cases hc : certifiedEarnoutFlows e year basis fixed ((e.buyerRightCost.filter (· == 0)).map (fixed + ·)) none with
+    cases hc : certifiedEarnoutFlows e year basis fixed ((e.buyerRightCost.filter (· == 0)).map (fixed + ·))
+        none (basis + e.sellingCosts + e.recapture == 0) with
     | error r => simp [hc, Except.map] at h
     | ok result =>
       simp [hc, Except.map] at h
@@ -552,6 +561,29 @@ theorem postControlledFlows_ledger {e : Earnout} {year basis fixed : Nat} {p : E
   obtain ⟨pool,carry,ledger,_⟩ := postControlledFlows_ledger_interest h
   exact ⟨pool,carry,ledger⟩
 
+/-- When the adjusted opening pool is zero, no annual recovery method
+can take basis from a payment, release a terminal loss, or leave a remainder. -/
+theorem RecoveryLedger.zeroRows {terms terminal rows pool carry}
+    (ledger : RecoveryLedger terms terminal 0 rows pool carry) :
+    ∀ row ∈ rows, row.basisRecovered = 0 ∧ row.terminalLossBeforeLimits = 0 ∧ row.remainingBasis = 0 := by
+  induction ledger with
+  | opening => simp
+  | @post rows pool carry nextCarry prior row balance release closed annual ih =>
+    have total := prior.total
+    intro current membership
+    simp only [List.mem_append, List.mem_singleton] at membership
+    rcases membership with earlier | rfl
+    · exact ih current earlier
+    · omega
+
+theorem postControlledFlows_zeroRecovery {e : Earnout} {year basis fixed : Nat} {p : EarnoutPosting}
+    (zero : basis + e.sellingCosts + e.recapture = 0)
+    (posted : postControlledFlows e year basis fixed = .ok p) :
+    ∀ row ∈ p.years, row.basisRecovered = 0 ∧ row.terminalLossBeforeLimits = 0 ∧ row.remainingBasis = 0 := by
+  obtain ⟨pool,carry,ledger⟩ := postControlledFlows_ledger posted
+  rw [zero] at ledger
+  exact ledger.zeroRows
+
 /-- An at-par fixed note is a disposition-year receipt. The subsequent
 earnout schedule contains only contingent principal. -/
 def postControlledFinancedFlows (e : Earnout) (year basis cash face : Nat) :=
@@ -562,10 +594,11 @@ def postControlledFinancedFlows (e : Earnout) (year basis cash face : Nat) :=
 enters the posting branch, so the helper's unsupported-allocation review
 is excluded along that call. -/
 theorem postControlledFinancedFlows_supported (e : Earnout) (year basis cash face : Nat)
-    (supported : controlledAllocationUnsupported e year (cash + face) = false) :
+    (supported : controlledAllocationUnsupported e year basis (cash + face) = false) :
     postControlledFinancedFlows e year basis cash face =
       (postEarnoutFlows e year basis (cash + face)
-        ((e.buyerRightCost.filter (· == 0)).map (cash + face + ·))).map fun sale =>
+        ((e.buyerRightCost.filter (· == 0)).map (cash + face + ·))
+        (allowPreTermOpening := basis + e.sellingCosts + e.recapture == 0)).map fun sale =>
           {sale with fixedNoteBasisAtIssue := if face > 0 then some face else none} := by
   simp [postControlledFinancedFlows, postControlledFlows, supported]
 
