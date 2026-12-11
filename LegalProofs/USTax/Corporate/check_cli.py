@@ -8698,8 +8698,8 @@ def check_court_plan(executable: Path) -> None:
                         adjustedIssuePrice=amount+10, holderBasis=amount+5, security=False,
                         title11Discharge=True, allowableHolderLoss=True))
 
-    def run(x):
-        return cli_json([executable], input=json.dumps(x), text=True)
+    def run(x, mode=()):
+        return cli_json([executable, *mode], input=json.dumps(x), text=True)
 
     # One debtor pays 20 of its 100 shares to a creditor. Missing terms and
     # contradictory ownership or price records have distinct remedies.
@@ -9092,6 +9092,38 @@ def check_court_plan(executable: Path) -> None:
                     assert "Reg. §1.358-2(a)(2)(iii)(A)" in issue["reason"], issue
                     assert unequal_creditor["creditorStockBasis"] is None and unequal_note["basis"] is None, reply
                     assert unequal_creditor["debtorShareDispositionRecognized"] == 0, reply
+                    assert unequal_creditor["shares"] == 100, reply
+                    initial = unequal_creditor["initialDeemedStockBasis"]
+                    expected = dict(actualStockBasis=Fraction(9000,101+q),deemedStockValue=1,
+                        deemedStockBasis=Fraction(90,101+q),replacementSecurityBasis=30-q+Fraction(90*q,101+q))
+                    assert {k: Fraction(v,unequal_units) for k,v in initial.items()} == expected, reply
+                    assert sum(Fraction(initial[k],unequal_units) for k in
+                        ("actualStockBasis","deemedStockBasis","replacementSecurityBasis")) == 90+30-q, reply
+                    assert Fraction(unequal_creditor["assets"][0]["corporateBasis"],unequal_units) == 50, reply
+                    if evidence is None:
+                        assert run(unequal,("--v1",)) == reply,reply
+                        doubled = deepcopy(unequal)
+                        [doubled_debtor] = doubled["parties"]
+                        [doubled_payment] = doubled["courtPayments"]
+                        doubled_debtor["stockValue"] *= 2
+                        doubled_debtor["otherBoot"] *= 2
+                        doubled_debtor["issuedClasses"][0]["value"] *= 2
+                        for parcel in doubled_debtor["lots"] + doubled_debtor["distributedAssets"] + doubled_payment["assets"]:
+                            parcel["value"] *= 2
+                            parcel["basis"] *= 2
+                        for field in ("adjustedIssuePrice","holderBasis"):
+                            doubled_payment["claim"][field] *= 2
+                        for field in ("oldStatedPrincipal","newStatedPrincipal","surrenderedFairValue"):
+                            doubled_payment["replacementSecurity"][field] *= 2
+                        doubled_answer = run(doubled)
+                        [doubled_row] = doubled_answer["creditorPayments"]
+                        assert doubled_row["shares"] == unequal_creditor["shares"],doubled_answer
+                        assert {k: Fraction(v,2*doubled_answer["amountDenominator"]) for k,v in
+                            doubled_row["initialDeemedStockBasis"].items()} == expected,doubled_answer
+                        undetermined = run(dict(unequal,courtG=dict(cond,courtApprovedPlan=False)))
+                        [undetermined_claim] = undetermined["creditorPayments"]
+                        assert undetermined_claim["creditorRecognized"] is None,undetermined
+                        assert "initialDeemedStockBasis" not in undetermined_claim,undetermined
                     loss = deepcopy(unequal)
                     loss["courtPayments"][0]["claim"]["holderBasis"] = 150
                     loss_answer = run(loss)
@@ -9101,8 +9133,63 @@ def check_court_plan(executable: Path) -> None:
                     assert loss_creditor["creditorStockBasis"] is None, loss_answer
                 else:
                     assert "creditorBasisReview" not in unequal_creditor, reply
+                    assert "initialDeemedStockBasis" not in unequal_creditor, reply
                     assert Fraction(unequal_creditor["creditorStockBasis"], unequal_units) == Fraction(credibility["creditorStockBasis"], den), reply
                     assert Fraction(unequal_note["basis"], unequal_units) == Fraction(note["basis"], den), reply
+
+    # Two payments to the same creditor can be part of a single exchange.
+    # Distinct creditors have independently traced securities and prices.
+    split_debtor = dict(debtor,lots=[dict(assets[0],value=80,basis=30),
+        dict(assets[0],id=1,value=50,basis=20)])
+    first_payment = dict(pay,shares=50,assets=[dict(lot=0,value=80,basis=30)],
+        claim=dict(pay["claim"],adjustedIssuePrice=80,holderBasis=45),
+        replacementSecurity=dict(pay["replacementSecurity"],oldStatedPrincipal=20,surrenderedFairValue=81))
+    for same_creditor, reverse in product((False,True),repeat=2):
+        second_payment = payment(0,2,50,20,creditor=2 if same_creditor else 3)
+        second_payment["assets"][0]["lot"] = 1
+        second_payment["claim"].update(security=True,adjustedIssuePrice=50,holderBasis=45)
+        payments = [first_payment,second_payment]
+        if reverse:
+            payments.reverse()
+        holds = [holding(2,100)] if same_creditor else [holding(2,50),holding(3,50)]
+        result = run(dict(full,parties=[split_debtor],holdings=holds,courtPayments=payments,
+            reorganizationPlan=True,courtG=cond))
+        assert result["typeG"] is True,result
+        claim_rows = {r["claimId"]:r for r in result["creditorPayments"]}
+        first_row = claim_rows[1]
+        units = result["amountDenominator"]
+        assert Fraction(first_row["creditorRecognized"],units) == 10,result
+        assert first_row["shares"] == 50 and claim_rows[2]["shares"] == 50,result
+        if same_creditor:
+            assert "initialDeemedStockBasis" not in first_row,result
+            assert "reconcile all surrendered instruments" in first_row["creditorBasisReview"]["reason"],result
+        else:
+            assert Fraction(first_row["initialDeemedStockBasis"]["deemedStockBasis"],units) == Fraction(45,71),result
+
+    # The very same creditor can also make a qualifying property contribution.
+    # Establishing §354 for its security exchange does not establish that
+    # Reg. §1.358-2(a)(2) governs that entire overlap.
+    original_payment = dict(pay,replacementSecurity=dict(pay["replacementSecurity"],
+        oldStatedPrincipal=20,surrenderedFairValue=131))
+    for companion_owner, mode in product((2,3),((),("--v1",))):
+        contributor = dict(debtor,id=companion_owner,stockValue=20,otherBoot=0,distributedAssets=None,
+            issuedClasses=[dict(stockClass=0,shares=20,value=20)],
+            lots=[dict(assets[0],id=99,value=20,basis=12,exposure=dict(operating=dict(identity=99)))])
+        holders = [holding(2,120)] if companion_owner == 2 else [holding(2,100),holding(3,20)]
+        overlap = run(dict(full,parties=[debtor,contributor],holdings=holders,courtPayments=[original_payment],
+            reorganizationPlan=True,courtG=dict(cond,debtor=0)),mode)
+        assert overlap["typeG"] is True,overlap
+        [creditor_row] = overlap["creditorPayments"]
+        den = overlap["amountDenominator"]
+        assert Fraction(creditor_row["creditorRecognized"],den) == 10,overlap
+        assert Fraction(creditor_row["assets"][0]["corporateBasis"],den) == 50,overlap
+        if companion_owner == 2:
+            assert overlap["remainingExchange"]["status"] == "qualified",overlap
+            assert "initialDeemedStockBasis" not in creditor_row,overlap
+            assert creditor_row["creditorBasisReview"]["code"] == "partialBankruptcy",overlap
+        else:
+            assert overlap["remainingExchange"]["status"] == "taxable",overlap
+            assert Fraction(creditor_row["initialDeemedStockBasis"]["deemedStockBasis"],den) == Fraction(90,121),overlap
 
     cash_plan = deepcopy(full)
     cash_plan.update(reorganizationPlan=True, courtG=dict(corporatePartiesAndContinuity=True,

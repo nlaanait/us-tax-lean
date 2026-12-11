@@ -42,6 +42,7 @@ MONEY = {
     "gainRecognized", "acquirerStockBasisIncrease", "transferredStockBasisIncrease",
     "stockBasisIncrease", "aggregateStockBasisIncrease", "basisIncrease", "finalBasis", "addedEquityValue",
     "openingBasis", "basisRecovered", "remainingUnincludedDiscount", "totalRecognized", "otherRecognizedGain", "stockBasis",
+    "actualStockBasis", "deemedStockValue", "deemedStockBasis", "replacementSecurityBasis",
 }
 MONEY_RATIOS = {"withoutPartialInvestmentValue", "interimPartialInvestmentValue"}
 # The typed projection is the fallback when a filing changes monetary units.
@@ -55,6 +56,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "ifHolderCounts", "ifHolderDoesNotCount", "ifControlPasses", "ifControlFails", "baseControl", "ifNoDomesticPropertyExchange",
     "ifDomesticPropertyExchange", "ifNoPartialLookThrough", "ifInterimLookThrough", "entity", "atLower", "atUpper", "separateFormation",
     "shareholderExchange", "foreignTransfer", "creditorPayments", "section351Trace", "control",
+    "initialDeemedStockBasis",
     "determinedCompanion", "ifSeparateCashSaleAssetsExcluded", "ifSeparateCashSaleAssetsIncluded",
     "withTarget", "withoutTarget", "formation", "ifDebtIncluded", "ifDebtExcluded", "ifInterestIncluded", "ifInterestExcluded", "section351", "sale", "seller", "buyer",
     "obligor", "closing", "portfolioReview", "marketDiscountReview", "founderServices", "basisReview",

@@ -157,6 +157,7 @@ instance : ToJson TaxableAssetLossReview where
   toJson l := Json.mkObj [("lot",toJson l.lot),("realized",toJson l.realized),
     ("corporateBasis",toJson l.corporateBasis),("review",reviewJson l.lossReview)]
 
+deriving instance ToJson for CourtDeemedStockInitialBasis
 deriving instance ToJson for ReturningIPLiabilityAmounts
 deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtReplacementSecurityPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, FounderGiftBasisTrace, FounderGiftDraw, FounderOnwardGift, FounderGiftPool, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
 
@@ -670,6 +671,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   | .courtPlan typeG payments remainder =>
     let payments := payments.map fun p =>
       let j := withoutKey "creditorBasisReview" (toJson p)
+      let j := if p.initialDeemedStockBasis.isNone then withoutKey "initialDeemedStockBasis" j else j
       match p.creditorBasisReview with
       | some issue => j.setObjVal! "creditorBasisReview" (reviewJson issue)
       | none => j

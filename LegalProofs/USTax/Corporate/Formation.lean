@@ -804,6 +804,15 @@ structure CourtReplacementSecurityPosting extends CourtReplacementSecurity where
   amountTreatedAsBoot : Option Nat
   deriving Repr, BEq
 
+/-- Aggregate basis at the initial deemed issuance, before any deemed
+transfer and recapitalization under Reg. §1.358-2(a)(2)(iii)(A). -/
+structure CourtDeemedStockInitialBasis where
+  actualStockBasis : Nat
+  deemedStockValue : Nat
+  deemedStockBasis : Nat
+  replacementSecurityBasis : Nat
+  deriving Repr, BEq
+
 structure CourtPaymentPosting where
   typeG : Option Bool
   debtor : Nat
@@ -834,6 +843,7 @@ structure CourtPaymentPosting where
   noteAssetSources : Option (List (Nat × Nat)) := none
   replacementSecurity : Option CourtReplacementSecurityPosting := none
   creditorBasisReview : Option FormationReview := none
+  initialDeemedStockBasis : Option CourtDeemedStockInitialBasis := none
   deriving Repr, BEq
 
 /-- One stock block immediately before the transfer. The surrounding register identifies its class. -/
@@ -7032,7 +7042,7 @@ def courtPost (p : Transferor) (pay : CourtPayment) (typeG : Option Bool) : Cour
   return ⟨typeG,p.id,pay.creditor,pay.claimId,pay.stockClass,pay.shares,pay.value issued,pay.cashPaid,assets,
     typeG.map (fun _ => 0),realized,recognized,stockBasis,warrants,warrantBasis,basisUnits,dividend,exchangeGain,gross,taxable,
     ((pay.property issued).filter (fun a => !pay.replacementSecurity.any (·.lot == a.lot))).map (·.post false),
-    (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources,replacement,none⟩
+    (pay.debtorCollateral.getD []).map CourtCollateral.post,pay.noteAssetSources,replacement,none,none⟩
 
 /-- The failed C/D classification alone does not establish a liquidation.
 The record here documents a taxable ordinary acquisition and a separate,
@@ -7917,8 +7927,31 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
     let post := courtPost p r (if gOwner.any (· != r.debtor) then some false else typeG)
     -- Deemed shares under Reg. §1.358-2(a)(2)(iii)(A) affect §358 basis.
     -- They do not add received consideration to §§1001 and 356.
-    if post.typeG != some false && r.replacementSecurity.any
-        (fun n => r.claimPayment < n.surrenderedFairValue) then
+    if let some n := r.replacementSecurity.filter (fun n =>
+        post.typeG != some false && r.claimPayment < n.surrenderedFairValue) then
+      -- A creditor with other payments needs the complete exchange perimeter
+      -- before comparing the fair values required by (a)(2)(iii)(A).
+      let anotherPayment := payments.any fun other => other.creditor == r.creditor &&
+        (other.debtor != r.debtor || other.claimId != r.claimId)
+      -- Paragraph (a)(2)(viii) can exclude an overlapping §351 exchange
+      -- when the creditor transfers other property or has a covered
+      -- election or assumption of liabilities.
+      let creditorTransfersAssets := x.parties.any (·.id == r.creditor)
+      let initialDeemedStockBasis ←
+        if post.typeG != some true || post.commonWarrantValue != 0 ||
+            anotherPayment || creditorTransfersAssets then pure none else do
+          let some claim := r.claim | pure none
+          let some gain := post.creditorRecognized.map Int.toNat | pure none
+          let qualifying := min n.oldStatedPrincipal n.newStatedPrincipal
+          let delivered := r.creditorBoot (p.distributedAssets.getD []) - qualifying
+          let adjustedBasis := claim.holderBasis + gain - delivered
+          let shortfall := n.surrenderedFairValue - r.claimPayment
+          let weight := post.stockValue + shortfall + qualifying
+          let stock ← allocate adjustedBasis post.stockValue weight
+          let deemed ← allocate adjustedBasis shortfall weight
+          let security ← allocate adjustedBasis qualifying weight
+          pure (some (⟨stock,shortfall,deemed,security + (n.newStatedPrincipal - qualifying)⟩ :
+            CourtDeemedStockInitialBasis))
       let replacement := post.replacementSecurity.map fun n =>
         {n with basis := n.amountTreatedAsBoot.filter (· == n.newStatedPrincipal)}
       return {post with
@@ -7926,8 +7959,9 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
         creditorWarrantBasis := if post.commonWarrantValue == 0 then some 0 else none
         creditorBasisDenominator := 1
         replacementSecurity := replacement
+        initialDeemedStockBasis
         creditorBasisReview := some {courtPlanGap with
-          message := "trace deemed issuing-corporation stock under Reg. §1.358-2(a)(2)(iii)(A) and its later disposition or recapitalization to allocate the creditor's basis if §§354 and 356 apply"}}
+          message := "reconcile all surrendered instruments and consideration for this creditor, identify economically eligible previously owned issuing-corporation classes and their values, and trace any transfer and recapitalization under Reg. §1.358-2(a)(2)(iii)(A), to determine final stock and security bases if §§354 and 356 apply"}}
     let stockBasis ← post.creditorStockBasis.mapM fun b => allocate b 1 post.creditorBasisDenominator
     let warrantBasis ← post.creditorWarrantBasis.mapM fun b => allocate b 1 post.creditorBasisDenominator
     let replacement ← post.replacementSecurity.mapM fun n => do
