@@ -263,8 +263,8 @@ def x : Exchange := {
 """
     yield ("Formation", "(f.eligible f.corporation) f.corporation.lossAllowed",
            "(f.eligible f.transferor) f.corporation.lossAllowed", barter_probe)
-    yield ("Formation", "barterSide l.basis v.value toCorporation (toOwner+debt)",
-           "barterSide l.basis v.value toOwner (toCorporation+debt)", barter_probe)
+    yield ("Formation", "barterSide l.basis v.value (toCorporation-ownerReceipts) (ownerReceipts-toCorporation)",
+           "barterSide l.basis v.value (ownerReceipts-toCorporation) (toCorporation-ownerReceipts)", barter_probe)
     cash_purchase_probe = """import LegalProofs.USTax.Corporate.Formation
 open Legal.USTax.Corporate
 def buyer : Transferor := {

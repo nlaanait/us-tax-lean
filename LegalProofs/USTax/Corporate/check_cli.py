@@ -3128,6 +3128,24 @@ def check_property_barters(executable: Path) -> None:
         assert [(r["cashToOwner"],r["liabilityAssumed"],r["transferor"]["recognized"],
                  r["corporation"]["recognized"],r["corporation"]["replacementBasis"]) for r in (one,two)] == [
                     (30,10,60,40,100),(0,20,120,110,200)],result
+    # A separately priced land exchange treats the single assumed mortgage
+    # as boot to the relieved owner, net of that owner's cash payment.
+    for replacement,corp_basis,owner_cash,corp_cash,expected in (
+            (95,60,0,5,(5,40,5,70)), (80,60,10,0,(20,40,0,80))):
+        money = [dict(lot(3,corp_cash,corp_cash),exposure="money")] if corp_cash else []
+        land = dict(a,lots=[lot(1,100,40),*money],cash=owner_cash,debt=10,otherBoot=replacement,
+            debtAllocation=[[1,10]],distributedAssets=[dict(lot=8,value=replacement,basis=corp_basis)],
+            propertyBarters=[terms("usLand")])
+        result = run([land,b])
+        assert result["status"] == "propertyBarters" and result["companion"]["status"] == "qualified",result
+        swap, = result["barters"]
+        assert (swap["cashToOwner"],swap["cashToCorporation"],swap["liabilityAssumed"]) == (owner_cash,corp_cash,10)
+        owner,corp = swap["transferor"],swap["corporation"]
+        assert (owner["recognized"],owner["replacementBasis"],corp["recognized"],corp["replacementBasis"]) == expected,swap
+        taxable = dict(land,propertyBarters=[terms("equipment",receivedKind="usLand")])
+        swap, = run([taxable,b])["barters"]
+        assert (swap["transferor"]["recognized"],swap["transferor"]["replacementBasis"]) == (60,replacement),swap
+        assert (swap["corporation"]["recognized"],swap["corporation"]["replacementBasis"]) == (replacement-corp_basis,100),swap
     assert run([dict(machines,debtAllocation=[[1,10],[1,20]]),b])["code"] == "barterTrace"
     assert run([dict(a,propertyBarters=[first_terms],debt=2),b])["code"]=="barterInteraction"
     print("72 two-party barter amounts, source classifications, control, filing, untraced and separate contracts passed")
@@ -9297,6 +9315,49 @@ def check_investment_instruments(executable: Path) -> None:
     invalid_expense = dict(expense,investmentContractPrice=dict(coveredExpenseIds=[41,41]))
     assert split_contract(metals,[0],party=invalid_expense)["code"] == "contractPrice"
 
+    # Unexercised warrants purchase property directly but do not give the
+    # seller new stock. Existing seller shares cannot reach 80% for the group.
+    warrant_buyer = dict(prototype,id=0,cash=0,stockValue=130,lots=[
+        dict(prototype["lots"][0],id=0,value=130,basis=30,exposure=equity(16))])
+    warrant_seller = dict(prototype,id=1,cash=0,stockValue=0,
+        issuerPurchaseRights=dict(stockRights=0,warrants=30),lots=[
+            dict(prototype["lots"][0],id=1,value=30,basis=10,exposure=ordinary(18))])
+    for votes,finding in product((79,80),(None,False,True)):
+        rows = [dict(owner=i,stockClass=0,shares=n,votesPerShare=1)
+                for i,n in enumerate((votes,1,99-votes))]
+        x = dict(template,parties=[warrant_buyer,warrant_seller],holdings=rows,
+                 investment=dict(template["investment"],existingPoolDiversifies=finding))
+        out = cli_json([executable],input=json.dumps(x),text=True)
+        if votes == 80 and finding is None:
+            assert out["status"] == "cashSalesPendingFormation",out
+        elif votes == 80 and finding is False:
+            assert out["status"] == "mixed",out
+            assert out["qualifiedPostings"][0]["aggregateStockBasis"] == 30,out
+        else:
+            assert out["status"] == "taxable",out
+        sellers = out.get("cashSales",out.get("taxablePostings",out.get("postings",[])))
+        sold, = [r for r in sellers if r["owner"] == 1]
+        assert (sold["stockCost"],sold["assetResults"]) == (
+            0,[dict(lot=1,recognized=20,corporateBasis=30)]),out
+    for exposure in (equity(18), instrument("debt",i=18)):
+        untraced = dict(warrant_seller,lots=[dict(warrant_seller["lots"][0],exposure=exposure)])
+        x = dict(template,parties=[warrant_buyer,untraced],holdings=rows)
+        result = cli_json([executable],input=json.dumps(x),text=True)
+        assert result["status"] == "pendingStocklessDisposition",result
+        assert result["transfers"] == [dict(owner=1,lots=[1])],result
+    for allows in (None,False,True):
+        loss = dict(warrant_seller,cash=10,issuerPurchaseRights=dict(stockRights=5,warrants=15),
+            lots=[dict(warrant_seller["lots"][0],basis=40)],
+            section267CashLossLots=[1] if allows is False else [],
+            allowableLossLots=[1] if allows is True else [])
+        x = dict(template,parties=[warrant_buyer,loss],holdings=rows,
+            investment=dict(template["investment"],existingPoolDiversifies=False))
+        result = cli_json([executable],input=json.dumps(x),text=True)
+        seller, = result["taxablePostings"]
+        posting, = seller["cashSaleLosses"]
+        assert (posting["realized"],posting["corporateBasis"],posting["deductibleLoss"]) == (
+            -10,30,None if allows is None else (10 if allows else 0)),result
+        assert seller["corporateBootRealized"] == 0,result
     stockless_price = dict(stockValue=19,cash=81,investmentContractPrice=dict(cash=81))
     for diversifies in (False,True):
         documented = dict(template["investment"],existingPoolDiversifies=diversifies)

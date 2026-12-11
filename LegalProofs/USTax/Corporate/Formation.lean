@@ -2648,6 +2648,28 @@ private def cashAssetSeller (x : Exchange) (p : Transferor) : Bool :=
   p.zeroStockExchanges.isEmpty &&
   (p.earnouts.getD []).isEmpty
 
+/-- A direct purchase paid with separately identified unexercised issuer
+rights shares the same portfolio treatment as an ordinary cash purchase.
+The purchased property stays with the issuer and its seller receives no stock
+for the contributor group. -/
+private def stocklessRightsPrice (x : Exchange) (p : Transferor) (priceIncluded := true) : Bool :=
+  let price := rightsValue p
+  price > 0 && x.integration == .independent && !x.foreignParty && x.international.isNone &&
+  x.relatedAcquisition.isNone && x.stockSaleSeries.isNone && !x.reorganizationPlan &&
+  !x.bankruptcyStockForDebt && x.founderTransfers.isEmpty && x.cashUnderwritings.isEmpty &&
+  x.soleOwnerContribution.isNone && p.stockValue+p.nonqualifiedPreferred+p.services+
+    p.accruedInterest+p.nonsecurityClaim+p.debt+p.deductibleDebt == 0 &&
+  p.otherBoot == (if priceIncluded then price else 0) && p.cash + price == (p.lots.map (·.value)).sum &&
+  p.lots.all (·.value > 0) && p.distributedAssets.isNone && p.expenseSchedule.isNone &&
+  p.issuedClasses.isEmpty && p.preferredIssues.isEmpty && p.purchaseNote.isNone &&
+  p.issuerDebtFacts.isNone && p.zeroStockExchanges.isEmpty && (p.earnouts.getD []).isEmpty
+
+private def stocklessRightsPurchase (x : Exchange) (p : Transferor)
+    (priceIncluded := true) : Bool :=
+  stocklessRightsPrice x p priceIncluded && p.lots.all (fun l => match l.exposure with
+    | .operating _ => true
+    | _ => false)
+
 private def cashLossFacts := review .invalid "cashSaleLossFacts" "§267(a)(1), §1001"
   "identify each disallowed loss on the purchase once and reconcile it to the asset proceeds and allowance finding"
 
@@ -2857,7 +2879,7 @@ private def taxablePostings (x : Exchange) (reviewPooledLosses := false) (review
       if denied && (usGain.any (· ≥ 0) || costRow.any (fun r => r.closing.realizedLower ≥ 0)) then throw cashLossFacts
       let unresolvedLoss := loss && !allowed && !denied
       let missingLoss := review .missing "allowableLoss" "§351(a)" "taxable loss: establish related-party and other loss disallowances"
-      if loss && cashAssetSeller x p then
+      if loss && (cashAssetSeller x p || stocklessRightsPurchase x p) then
         let amount := (usGain.getD 0).natAbs
         cashLosses := cashLosses ++ [⟨lot.id,-(amount : Int),basis,
           if allowed then some amount else if denied then some 0 else none,
@@ -3632,13 +3654,14 @@ theorem bindingStockDelivery_preservesClass (source : Holding) (buyer shares : N
 private def ordinaryBarter (p : Transferor) : Bool :=
   let operating := p.lots.filter (fun l => match l.exposure with | .operating _ => true | _ => false)
   let cashPurchase := p.propertyBarters.any (fun rows => rows.any (·.surrenderedKind == .usMoney))
-  let tracedEquipmentDebt := !p.avoidance && !p.debtAllocation.isEmpty &&
-    operating.length == p.lots.length && p.propertyBarters.any (fun rows =>
-      rows.length == operating.length &&
-      rows.all (fun f => f.surrenderedKind == .equipment && f.receivedKind == .equipment))
+  let tracedBarterDebt := !p.avoidance && !p.debtAllocation.isEmpty &&
+    p.propertyBarters.any (fun rows =>
+      rows.length == operating.length && rows.all (·.surrenderedKind != .usMoney) &&
+      (rows.length == 1 || rows.all (fun f =>
+        f.eligible f.transferor == some false && f.eligible f.corporation == some false)))
   (!operating.isEmpty || cashPurchase) && p.otherBoot > 0 &&
     p.lots.all (fun l => l.value > 0 && (l.exposure == .money || operating.any (·.id == l.id))) &&
-    (p.debt == 0 || tracedEquipmentDebt) &&
+    (p.debt == 0 || tracedBarterDebt) &&
     p.stockValue+p.deductibleDebt+p.nonqualifiedPreferred+p.services+p.nonsecurityClaim+p.accruedInterest == 0 &&
     p.issuedClasses.isEmpty && p.preferredIssues.isEmpty && p.purchaseNote.isNone && p.issuerPurchaseRights.isNone &&
     p.issuerDebtFacts.isNone && p.expenseSchedule.isNone && (p.earnouts.getD []).isEmpty
@@ -3843,7 +3866,9 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
     if x.integration == .independent && p.issuedClasses.any (fun c =>
         c.shares > ((table.filter (fun h => h.owner == p.id && h.stockClass == c.stockClass)).map (·.shares)).sum) then
       throw (review .invalid "excessIssuedShares" "§351(a)" "issued stock exceeds the transferor's holdings")
-    if !p.lots.isEmpty && p.stockValue == 0 && !p.establishedZeroExchange && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty && rightsValue p == 0 then
+    if stocklessRightsPrice x p && !stocklessRightsPurchase x p then
+      stocklessOwners := stocklessOwners ++ [⟨p.id,p.lots.map (·.id)⟩]
+    else if !p.lots.isEmpty && p.stockValue == 0 && !p.establishedZeroExchange && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty && rightsValue p == 0 then
       if p.nonqualifiedPreferred == 0 && !cashAssetSeller x p then
         stocklessOwners := stocklessOwners ++ [⟨p.id,p.lots.map (·.id)⟩]
   -- Validate every transferor before a local referral can end this assessment.
@@ -3871,7 +3896,8 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let groupControls := fun id => match ordinary355Decision with
     | some (distributor,decision) => if id == distributor then (control id).passes else decision
     | none => (control id).passes
-  let (cashSellers, contributors) := x.parties.partition (cashAssetSeller x)
+  let (cashSellers, contributors) := x.parties.partition fun p =>
+    cashAssetSeller x p || stocklessRightsPurchase x p
   let cashOwners := cashSellers.map (·.id)
   let qualifiesForControl := fun id => groupControls id && !cashOwners.contains id && !x.parties.any (fun p => p.id == id && (p.nominalForQualification || ((p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty || rightsValue p > 0 ||
           (p.nonqualifiedPreferred > 0 && !p.pooledZeroCommon)) && p.stockValue == 0)))
@@ -7427,7 +7453,7 @@ private def stocklessCompanionResult (x : Exchange) (result : FormationResult) :
   let (pending,rest) := x.parties.partition (fun p => rows.any (·.owner == p.id))
   if rest.isEmpty || pending.any (fun p => p.issuerDebtFacts.isSome ||
       p.services+p.nonsecurityClaim+p.accruedInterest != 0 ||
-      p.lots.any (fun l => l.exposure.stockIssuer?.isSome)) ||
+      (p.lots.any (fun l => l.exposure.stockIssuer?.isSome) && !stocklessRightsPrice x p)) ||
       rest.any (fun p => !cashAssetSeller x p &&
       (!operatingLots p || p.stockValue == 0 || p.issuedClasses.isEmpty || p.nominalForQualification ||
         p.zeroValueFacts.isSome || p.investmentContract.isSome ||
@@ -7562,11 +7588,13 @@ private def postBarters (x : Exchange) (p : Transferor) :
     let debt := (p.debtAllocation.lookup l.id).getD 0
     let toOwner := l.value-debt-v.value
     let toCorporation := v.value-(l.value-debt)
-    let ownerSide := barterSide l.basis v.value toCorporation (toOwner+debt) (f.eligible f.transferor) ownerLoss
-    let corporationSide := barterSide v.basis (l.value-debt) toOwner toCorporation
+    -- Cash paid can offset the owner's mortgage relief for §1031 boot.
+    -- Cash received by the corporation does not offset the liability it assumes.
+    let ownerReceipts := toOwner + debt
+    let ownerSide := barterSide l.basis v.value (toCorporation-ownerReceipts) (ownerReceipts-toCorporation)
+      (f.eligible f.transferor) ownerLoss
+    let corporationSide := barterSide v.basis l.value (toOwner+debt) toCorporation
       (f.eligible f.corporation) f.corporation.lossAllowed
-    let corporationSide := if debt == 0 then corporationSide else
-      {corporationSide with replacementBasis := some l.value}
     return (⟨p.id,l.id,v.lot,toOwner,if cashPurchase then l.value else toCorporation,
       ownerSide,corporationSide,debt⟩ : BarterPosting)
   if (rows.map (·.cashToOwner)).sum != p.cash || (rows.map (·.cashToCorporation)).sum != paid then throw barterTrace
@@ -7586,7 +7614,7 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
         throw (review .invalid "cashPurchaseDebt" "§1001(b), Reg. §1.1001-2"
           "reconcile ordinary purchase-price debt to the gross price and identify each encumbered lot once")
     if let some denied := p.section267CashLossLots then
-      if !denied.isEmpty && (!cashAssetSeller input p || !denied.Nodup ||
+      if !denied.isEmpty && (!(cashAssetSeller input p || stocklessRightsPurchase input p false) || !denied.Nodup ||
           denied.any (fun id => p.allowableLossLots.contains id || !p.lots.any (fun l => l.id == id &&
             (l.basis > l.value || (p.expenseSchedule.isSome && l.basis > 0))))) then throw cashLossFacts
   let input ← if input.parties.any (fun p => rightsValue p > 0) then do
