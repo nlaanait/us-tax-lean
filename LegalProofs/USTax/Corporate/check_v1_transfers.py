@@ -1262,6 +1262,12 @@ def check_v1_transfers(executable: Path):
         assert {r["lot"]: (Fraction(r["lower"],units), Fraction(r["upper"],units))
                 for r in pending["corporateBasisRanges"]} == {1:(15,15), 3:(5,5), 4:(16,26), 6:(34,40)}, pending
 
+        constraints = pending["corporateBasisConstraints"]
+        assert constraints["preCapGain"] == constraints["maximumTotalIncrease"] == 10 * units, constraints
+        assert {r["lot"]: (r["basisBeforeLiabilityGain"], r["maximumIncrease"])
+                for r in constraints["parcelCaps"]} == {
+                    1:(15*units,0), 3:(5*units,0), 4:(16*units,44*units), 6:(34*units,6*units)}, constraints
+
     # A capped boot gain leaves a negative pre-adjustment subtotal here.
     # An arbitrary saturated subtraction cannot establish a stock basis.
     capped = dict(excess_holder,lots=[lot(1,0,15),lot(3,0,0),lot(4,60,10),lot(6,40,40)])

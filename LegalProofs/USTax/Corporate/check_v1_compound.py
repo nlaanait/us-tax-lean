@@ -1662,6 +1662,13 @@ def check_v1_compound(executable: Path) -> None:
                 assert {r["lot"]: (r["lower"],r["upper"])
                         for r in result["merger"]["acquiredBasisRanges"]} == {
                             34:(22*units,22*units), 35:(8*units,8*units), 1:(10*units,50*units)}, result
+                constraints = result["merger"]["acquiredBasisConstraints"]
+                assert constraints["preCapGain"] == constraints["maximumTotalIncrease"] == 40 * units, constraints
+                assert constraints["unusedGainRequiresParcelAtCeiling"] is True, constraints
+                assert {r["lot"]: r["maximumIncrease"] for r in constraints["parcelCaps"]} == {
+                    34:0,35:0,1:252*units}, constraints
+            else:
+                assert "acquiredBasisConstraints" not in result["merger"], result
             amounts(result["companion"],60,amount_denominator=units)
 
     # Unknown taxable loss on the underwater parcel cannot give the actual

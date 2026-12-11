@@ -272,6 +272,14 @@ private def readExchange (input : Json) : Except String Exchange := do
     throw "an omitted rightValue requires a traced fixedCashAtClosing and an unascertainable wholly contingent §453(g) right"
   return exchange
 
+private def liabilityBasisConstraintsJson (r : LiabilityBasisConstraints) : Json :=
+  Json.mkObj [("preCapGain",toJson r.preCapGain),("maximumTotalIncrease",toJson r.maximumTotalIncrease),
+    ("condition","the recognized gain is fully attributed across these parcels before their ceilings"),
+    ("unusedGainRequiresParcelAtCeiling",toJson true),
+    ("parcelCaps",toJson (r.parcelCaps.map fun c => Json.mkObj [
+      ("lot",toJson c.lot),("basisBeforeLiabilityGain",toJson c.basisBeforeLiabilityGain),
+      ("maximumIncrease",toJson c.maximumIncrease)]))]
+
 private def classesJson (classes : List (Nat × Nat × Nat)) : Json :=
   toJson (classes.map fun (id,shares,basis) =>
     Json.mkObj [("stockClass",toJson id),("shares",toJson shares),("basis",toJson basis)])
@@ -422,6 +430,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
           details.setObjVal! "installment" (toJson d.installment)
         d.corporateBootGainReview.elim details (fun r =>
           details.setObjVal! "corporateBootGainReview" (reviewJson r))
+      let posting := p.corporateBasisConstraints.elim posting fun constraint =>
+        posting.setObjVal! "corporateBasisConstraints" (liabilityBasisConstraintsJson constraint)
       withSection351Trace posting p.section351Trace
     Json.mkObj [("status","qualifiedGainPending"),("pendingPostings",toJson rows),
       ("companion",formationJson x companion)]
@@ -564,7 +574,9 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       ("acquiredAssets",toJson posting.acquiredAssets),("shareholders",toJson posting.shareholders)] ++
       posting.targetDebtReview.toList.map (fun issue => ("targetDebtReview",reviewJson issue)) ++
       (if posting.acquiredBasisRanges.isEmpty then [] else
-        [("acquiredBasisRanges",toJson posting.acquiredBasisRanges)]))
+        [("acquiredBasisRanges",toJson posting.acquiredBasisRanges)]) ++
+      (posting.acquiredBasisConstraints.toList.map fun c =>
+        ("acquiredBasisConstraints",liabilityBasisConstraintsJson c)))
     Json.mkObj [("status","assetReorganization"),("authority",toJson ("26 USC 354, 356, 358, 361, 362, 368(a)(1)(" ++ posting.reorganizationType ++ ")")),
       ("merger",merger),("companion",match companion with | none => Json.null | some r => formationJson x r)]
   | .pendingCourtGControlGroup target issue cashSales withoutTarget withTarget =>

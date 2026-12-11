@@ -82,6 +82,14 @@ def check_exchange_gain(executable: Path) -> None:
             dict(lot=1, lower=0, upper=40 * units),
         ], posting
 
+        constraints = posting["corporateBasisConstraints"]
+        assert constraints["preCapGain"] == 40 * units == constraints["maximumTotalIncrease"], constraints
+        assert constraints["unusedGainRequiresParcelAtCeiling"] is True, constraints
+        assert constraints["parcelCaps"] == [
+            dict(lot=0,basisBeforeLiabilityGain=40*units,maximumIncrease=0),
+            dict(lot=1,basisBeforeLiabilityGain=0,maximumIncrease=160*units),
+        ], constraints
+
     for lots in ([asset(0, 40, 40, "money"), asset(1, 7, 0), asset(2, 153, 0)],
                  [asset(2, 153, 0), asset(1, 7, 0), asset(0, 40, 40, "money")]):
         competing = run(dict(p, lots=lots, debtAllocation=[[0, 0], [1, 0], [2, 80]]))
@@ -98,6 +106,7 @@ def check_exchange_gain(executable: Path) -> None:
     units = no_excess["amountDenominator"]
     assert complete["aggregateStockBasis"] == 20 * units, complete
     assert [row["corporateBasis"] for row in complete["lots"]] == [40 * units, 0], complete
+    assert "corporateBasisConstraints" not in complete, complete
 
     mixed_values = run(dict(p, lots=[p["lots"][0], asset(1, 140, 0), asset(2, 20, 20)],
                             debtAllocation=[[0, 0], [1, 80], [2, 0]]))

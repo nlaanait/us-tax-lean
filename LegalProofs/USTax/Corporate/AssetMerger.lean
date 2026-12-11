@@ -164,6 +164,68 @@ theorem LiabilityBasisRange.sound (lot basis value attributedGain totalGain : Na
       mergerDebtAssetBasis basis value attributedGain ≤ bounds.upper := by
   exact mergerDebtAssetBasis_bounds basis value attributedGain totalGain withinTotal
 
+/-- One parcel's carryover plus any independently determined nonliability
+gain, and its remaining capacity under the liability-gain ceiling. -/
+structure LiabilityBasisCapacity where
+  lot : Nat
+  basisBeforeLiabilityGain : Nat
+  maximumIncrease : Nat
+  deriving Repr, BEq
+
+def LiabilityBasisCapacity.ofParcel (lot basis value : Nat) : LiabilityBasisCapacity :=
+  ⟨lot,basis,value-basis⟩
+
+/-- These joint constraints are conditional on the full recognized amount
+being attributed across these parcels before applying the ceilings. They
+do not supply legally permissible parcel weights or a taxpayer election. -/
+structure LiabilityBasisConstraints where
+  preCapGain : Nat
+  maximumTotalIncrease : Nat
+  parcelCaps : List LiabilityBasisCapacity
+  deriving Repr, BEq
+
+def LiabilityBasisConstraints.ofCaps (gain : Nat) (caps : List LiabilityBasisCapacity) :
+    LiabilityBasisConstraints :=
+  ⟨gain,min gain (caps.map (·.maximumIncrease)).sum,caps⟩
+
+/-- If conserving attributions lose basis to the ceilings, at least one
+parcel must have hit its ceiling. Otherwise every capped amount equals
+its pre-cap attribution and their sum still equals the recognized gain. -/
+theorem LiabilityBasisConstraints.ofCaps_sound (gain : Nat) (caps : List LiabilityBasisCapacity)
+    (allocation : List (LiabilityBasisCapacity × Nat))
+    (parcels : allocation.map Prod.fst = caps)
+    (conserves : (allocation.map Prod.snd).sum = gain) :
+    let total := (allocation.map (fun (p,a) => min p.maximumIncrease a)).sum
+    let joint := LiabilityBasisConstraints.ofCaps gain caps
+    total ≤ joint.maximumTotalIncrease ∧
+      (total < gain → ∃ row ∈ allocation, row.1.maximumIncrease ≤ row.2) := by
+  have arithmetic : ∀ xs : List (LiabilityBasisCapacity × Nat),
+      let total := (xs.map (fun (p,a) => min p.maximumIncrease a)).sum
+      total ≤ (xs.map Prod.snd).sum ∧
+      total ≤ (xs.map fun row => row.1.maximumIncrease).sum ∧
+      (total < (xs.map Prod.snd).sum → ∃ row ∈ xs, row.1.maximumIncrease ≤ row.2) := by
+    intro xs
+    induction xs with
+    | nil => simp
+    | cons row rest step =>
+      simp only [List.map_cons, List.sum_cons] at *
+      rcases step with ⟨byGain,byCap,lost⟩
+      have h₁ := Nat.min_le_right row.1.maximumIncrease row.2
+      have h₂ := Nat.min_le_left row.1.maximumIncrease row.2
+      refine ⟨by omega,by omega,?_⟩
+      intro strict
+      by_cases hit : row.1.maximumIncrease ≤ row.2
+      · exact ⟨row,List.mem_cons_self,hit⟩
+      · have intact := Nat.min_eq_right (Nat.le_of_lt (Nat.lt_of_not_ge hit))
+        obtain ⟨a,mem,cap⟩ := lost (by omega)
+        exact ⟨a,List.mem_cons_of_mem _ mem,cap⟩
+  have capacities : (allocation.map fun row => row.1.maximumIncrease).sum =
+      (caps.map (·.maximumIncrease)).sum := by rw [← parcels,List.map_map]; rfl
+  obtain ⟨gainLimit,capLimit,unused⟩ := arithmetic allocation
+  rw [conserves] at gainLimit unused
+  rw [capacities] at capLimit
+  exact ⟨Nat.le_min.mpr ⟨gainLimit,capLimit⟩,unused⟩
+
 structure MergerPosting where
   reorganizationType : String
   target : Nat
@@ -175,6 +237,7 @@ structure MergerPosting where
   shareholders : List MergerHolderPosting
   targetDebtReview : Option FormationReview := none
   acquiredBasisRanges : List LiabilityBasisRange := []
+  acquiredBasisConstraints : Option LiabilityBasisConstraints := none
   deriving Repr, BEq
 
 def mergerGap := review .gap "reorganization" "§351(f)" "determine the reorganization type and trace the consideration, parties and plan distributions"
