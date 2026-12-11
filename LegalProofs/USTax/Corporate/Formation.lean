@@ -4746,8 +4746,11 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
   let closingDate := fun t => ((awardClosing t).bind (·.closing)).getD x.date
   let dates := x.founderTransfers.map closingDate
   if !dates.Pairwise (· ≤ ·) || x.founderTransfers.any (fun t =>
-      (awardClosing t).any (fun e => e.closing.any (fun date =>
-        !calendarDate date || date < x.date || (!e.independentClosingAfterFounderIssuance && date != x.date)))) then
+      (awardClosing t).any (fun e =>
+        e.portfolioBeforePayment.any (·.closing != closingDate t) ||
+        e.retainedInvestmentAssetsValue.any (fun value => e.portfolioBeforePayment.all (·.otherAssetsValue < value)) ||
+        e.closing.any (fun date =>
+          !calendarDate date || date < x.date || (!e.independentClosingAfterFounderIssuance && date != x.date)))) then
     throw invalid
   let mut linked : Option (List Holding × List Nat × Bool) := none
   for (t,cls) in transfers do
@@ -4766,11 +4769,23 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             p.lots.all (fun l => l.basis ≤ l.value && match l.exposure with
               | .operating _ => l.value > 0
               | _ => false)
+          -- The original domestic operating transfers remain with the issuer
+          -- in this closing when there is no companion disposition or planned
+          -- change. The entire disputed price and all other prepayment assets
+          -- are potential investment assets for the conservative bound.
+          let originalRemains := x.assetPlan.isNone && x.forwardTriangularMerger.isNone &&
+            x.foreignAssetTransfer.isNone && x.inKindRedemption.isNone && x.stockConduitRedemption.isNone &&
+            x.successiveIssue.isNone && x.investment.subsidiaryStructure.isNone &&
+            x.investment.underlyingEntities.isNone && original.all (fun p => p.propertyBarters.isNone &&
+              p.operatingPurchaseDebt.isNone && p.expenseSchedule.isNone && p.distributedAssets.isNone)
+          let operating := (original.flatMap (·.lots) |>.map (·.value)).sum
+          let belowInvestmentThreshold := originalRemains && e.portfolioBeforePayment.any (fun portfolio =>
+            a.totalPrice + portfolio.otherAssetsValue ≤ 4 * operating)
           if !singleAwardClosing || classes.length != 1 || x.holdings.any (·.stockClass != cls) ||
               !a.validElection ||
               a.firstEvent.any (fun | .forfeiture .. => true | _ => false) ||
               !e.domesticOperatingIssuer || !e.noBindingStockDisposition ||
-              e.diversifiesInterests != some false ||
+              (e.diversifiesInterests != some false && !belowInvestmentThreshold) ||
               x.foreignParty || x.international.isSome ||
               x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome ||
               x.investment.ricOrReit || x.investment.plannedCompany.isSome ||

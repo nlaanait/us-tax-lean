@@ -1198,9 +1198,50 @@ def check_father_and_son(executable: Path) -> None:
         assert candidate_result()["code"]=="awardPriceShareEvidence"
         documented_award["priceExchange"]["portfolioBeforePayment"]["closing"] = candidate["date"]
         documented_award["priceExchange"]["independentClosingAfterFounderIssuance"] = False
-        # Complete evidence of a linked closing is not a missing-facts finding.
+        # The original closing transfers $10,000 of retained operating
+        # property. Count the entire $1,000 price and prepayment other
+        # assets as potentially qualifying investments.
         linked = candidate_result()
-        assert (linked["kind"],linked["code"]) == ("gap","awardPriceLinkedClosing"), linked
+        assert linked["status"] == "qualified",linked
+        f, s, serv, paid = paid_rows(linked)
+        assert paid["priceSection351"] is True,linked
+        units = linked["amountDenominator"]
+        assert [p["lots"][0]["corporateBasis"] for p in (f,s)] == [4000*units,1500*units],linked
+        assert serv["compensationIncome"] == 5000*units,serv
+        assert paid["priceProperties"][0]["issuerDistributionGain"] == 700*units,paid
+        linked_price = documented_award["priceExchange"]
+        portfolio = linked_price["portfolioBeforePayment"]
+        for other in (39000,39001):
+            portfolio["otherAssetsValue"] = other
+            outcome = candidate_result()
+            if other == 39000:
+                assert paid_rows(outcome)[3]["priceSection351"] is True,outcome
+            else:
+                assert (outcome["kind"],outcome["code"]) == ("gap","awardPriceLinkedClosing"),outcome
+        portfolio["otherAssetsValue"] = 0
+        # A recorded future portfolio or look-through can undo the closing
+        # bound, and no other-assets ceiling can be inferred without a ledger.
+        planned = dict(ricOrReit=False,assets=[dict(exposure={"security":{"issuer":91,"issue":1}},value=50000)])
+        for evidence in (dict(laterDiversification=True),dict(ricOrReit=True),dict(plannedCompany=planned)):
+            prior_investment = candidate["investment"]
+            candidate["investment"] = dict(prior_investment,**evidence)
+            pending = candidate_result()
+            assert pending["code"] == "awardPriceLinkedClosing",pending
+            candidate["investment"] = prior_investment
+        candidate["postLookThrough"] = [dict(owner=0,exposure={"security":{"issuer":91,"issue":1}},value=50000)]
+        pending = candidate_result()
+        assert pending["code"] == "awardPriceLinkedClosing",pending
+        candidate.pop("postLookThrough")
+        original_lot = candidate["parties"][0]["lots"][0]
+        operating_exposure = original_lot["exposure"]
+        original_lot["exposure"] = "unknownInvestment"
+        pending = candidate_result()
+        assert pending["code"] == "awardPriceLinkedClosing",pending
+        original_lot["exposure"] = operating_exposure
+        del linked_price["portfolioBeforePayment"]
+        pending = candidate_result()
+        assert pending["code"] == "awardPriceLinkedClosing",pending
+        linked_price["portfolioBeforePayment"] = portfolio
 
 
     # Two independently documented closings occur on the same day. The
