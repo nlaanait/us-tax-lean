@@ -1241,6 +1241,18 @@ theorem court_title11_cancellation (p : Transferor) (r : CourtPayment) (c : Cour
     (courtPost p r regime).taxableDischarge = some 0 := by
   simp [courtPost, claim, discharge]
 
+/-- Any allocation respecting the independently known values lies within
+the price bounds reported for the untraced tangible boot. No allocation
+within these necessary bounds is deemed to satisfy a legal rule. -/
+theorem jointNotePriceBounds_sound (property targetRoom otherRoom targetBoot otherBoot stock : Nat)
+    (across : targetBoot+otherBoot = property)
+    (remaining : targetBoot+stock = targetRoom) (otherFits : otherBoot ≤ otherRoom) :
+    property-otherRoom ≤ targetBoot ∧ targetBoot ≤ min property targetRoom ∧
+      targetRoom-min property targetRoom ≤ stock ∧ stock ≤ targetRoom-(property-otherRoom) := by
+  have ceiling : targetBoot ≤ min property targetRoom := by
+    exact Nat.le_min.mpr ⟨by omega,by omega⟩
+  exact ⟨by omega,ceiling,by omega,by omega⟩
+
 /-- The partial decision agrees with every assignment of the uncertain amount.
 If its interval contains both legal outcomes, the threshold remains open. -/
 theorem investmentThreshold_all (t k u : Nat) :

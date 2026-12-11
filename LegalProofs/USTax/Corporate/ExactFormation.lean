@@ -74,6 +74,7 @@ private def scaleAcquisition (k : Nat) (a : RelatedAcquisition) : RelatedAcquisi
           separateCashPrice := a.separateCashPrice.map (k*·)
           separateNotePrice := a.separateNotePrice.map (k*·)
           jointNoteRedemptionSellingCosts := a.jointNoteRedemptionSellingCosts.map (k*·)
+          jointNoteShareholderOrganizationCost := a.jointNoteShareholderOrganizationCost.map (fun c => {c with amount := k*c.amount})
           debts := a.debts.map fun b => {b with amount := k*b.amount}
           retainedParentBasis := a.retainedParentBasis.map (k*·)
           corporateDividend := a.corporateDividend.map fun f => {f with blocks := f.blocks.map fun b =>
@@ -89,7 +90,18 @@ private def scaleAcquisition (k : Nat) (a : RelatedAcquisition) : RelatedAcquisi
 def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
   let positions (ps : List Position) := ps.map fun p => {p with value := k*p.value}
   let values (as : List ValuedAsset) := as.map fun a => {a with value := k*a.value}
-  {x with priorShareSurrender := x.priorShareSurrender.map (·.scale k)
+  let investment (f : InvestmentFacts) := {f with
+    underlyingEntities := f.underlyingEntities.map fun es => es.map fun e => {e with assets := values e.assets}
+    plannedCompany := f.plannedCompany.map fun c => {c with assets := values c.assets}
+    subsidiaryStructure := f.subsidiaryStructure.map fun g => {g with
+      companies := g.companies.map fun c => {c with assets := values c.assets}}}
+  let successor := x.successiveIssue.map fun s => {s with
+    parties := s.parties.map (scaleParty k)
+    existingAssets := s.existingAssets.map positions
+    investment := investment s.investment
+    postLookThrough := s.postLookThrough.map positions}
+  {x with successiveIssue := successor
+          priorShareSurrender := x.priorShareSurrender.map (·.scale k)
           cashDebtPurchase := x.cashDebtPurchase.map fun p =>
             {p with remainingMarketDiscount := p.remainingMarketDiscount.map (k*·)}
           bindingOldShareSale := x.bindingOldShareSale.map fun sale =>
@@ -144,11 +156,7 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
             targetLots := m.targetLots.map fun l => {l with value := k*l.value, basis := k*l.basis}}
           foreignAssetTransfer := x.foreignAssetTransfer.map fun f => {f with
             lot := {f.lot with value := k*f.lot.value, basis := k*f.lot.basis}}
-          investment := {x.investment with
-            underlyingEntities := x.investment.underlyingEntities.map fun es => es.map fun e => {e with assets := values e.assets}
-            plannedCompany := x.investment.plannedCompany.map fun c => {c with assets := values c.assets}
-            subsidiaryStructure := x.investment.subsidiaryStructure.map fun g => {g with
-              companies := g.companies.map fun c => {c with assets := values c.assets}}}
+          investment := investment x.investment
           existingAssets := positions x.existingAssets, postLookThrough := x.postLookThrough.map positions
           bankruptcyStockUsed := x.bankruptcyStockUsed.map (k*·)
           courtTaxYears := x.courtTaxYears.map fun ys => ys.map (·.scale k)
@@ -255,9 +263,18 @@ private theorem refineUnits_checked (x : Exchange) (fuel denominator : Nat) (pos
 /-- The retry budget counts allocation sites from the actual lots, classes
 and optional schedules. An evaluator-wide allocation cover remains open. -/
 def allocationRetryBudget (x : Exchange) : Nat :=
-  let partySites := (x.parties.map fun p => 5*p.lots.length + p.issuedClasses.length + p.preferredIssues.length + 2).sum
-  let contractSites := (x.parties.map fun p => if p.investmentContractLots.isSome then
+  let partyAllocations (ps : List Transferor) :=
+    (ps.map fun p => 5*p.lots.length + p.issuedClasses.length + p.preferredIssues.length + 2).sum
+  let contractAllocations (ps : List Transferor) := (ps.map fun p => if p.investmentContractLots.isSome then
     1 + 3 * p.issuedClasses.length else 0).sum
+  let earnoutAllocations (ps : List Transferor) :=
+    (ps.flatMap (fun p => p.earnouts.getD [])).foldl (fun n e => n + 2*e.years.length+1) 0
+  let partySites := partyAllocations x.parties
+  let contractSites := contractAllocations x.parties
+  -- The second issuance independently settles the carried stock and new property
+  -- against its own issue classes. Its monetary schedules also use the common scale.
+  let successorSites := x.successiveIssue.elim 0 fun s =>
+    partyAllocations s.parties + contractAllocations s.parties + earnoutAllocations s.parties
   let priorSites := x.soleOwnerContribution.elim 0 fun f =>
     ((f.priorBlocks.getD []).length + (((f.equalRightsClassBlocks.getD []).map fun r => r.2.length).sum)) *
       (2 + (x.parties.flatMap (·.lots)).length)
@@ -290,7 +307,7 @@ def allocationRetryBudget (x : Exchange) : Nat :=
   let importationSites := x.international.elim 0 fun f =>
     3 * ((f.owners.flatMap (·.lots)).filter (·.debtFinancedBefore.isSome)).length
   let mergerSites := x.assetPlan.elim 0 fun m => (m.shareholders.map (fun h => h.blocks.length)).sum
-  let earnoutSites := (x.parties.flatMap (fun p => p.earnouts.getD [])).foldl (fun n e => n + 2*e.years.length+1) 0
+  let earnoutSites := earnoutAllocations x.parties
   -- A documented shared-collateral order can make each claim allocate
   -- once against each parcel in its single secured tier.
   let annualSites := (x.courtTaxYears.getD []).length * ((x.courtPayments.getD []).length + 1) +
@@ -300,7 +317,7 @@ def allocationRetryBudget (x : Exchange) : Nat :=
           (r.property.length + y.successorRegister.elim 0 (fun sr => sr.parcels.length)) + r.foreignCredits.length + 2))).sum
   contractSites + annualSites + priorSites + conditionalSites + earnoutSites + mergerSites +
     importationSites + royaltySites + receiptSites + expenseSites + noteSites + awardPriceSites + redemptionSites +
-    courtSites + partySites + reconstruction + 8*x.cashUnderwritings.length + 3*x.founderTransfers.length
+    courtSites + partySites + successorSites + reconstruction + 8*x.cashUnderwritings.length + 3*x.founderTransfers.length
 
 /-- Retry an indivisible posting in finer monetary units. -/
 def assessExact (x : Exchange) : Except FormationReview ExactFormation :=

@@ -254,6 +254,7 @@ private def parcelCategories (x : Exchange) (owner lot : Nat) (original : Report
 /-- A pending issue on a distinct founder-to-founder transfer does not change
 the property, gain or owners at the earlier corporate issuance. -/
 private def founderIssuanceResult : FormationResult → FormationResult
+  | .successiveIssue _ _ first _ => founderIssuanceResult first
   | .qualifiedPending qs _ => .qualified qs
   | .pendingFounderFormation qs ts _ => .mixed qs ts
   | .pendingDebtAllocation before .. | .pendingNoteSources before _ => founderIssuanceResult before
@@ -1045,6 +1046,7 @@ physical exchange supplies award indices and filing records throughout; it
 must not be replaced by a residual property or cash-sale exchange. -/
 private def awardFilings (x : Exchange) (f : ReportingFacts) :
     FormationResult → AwardFilings
+  | .successiveIssue _ _ first _ => awardFilings x f first
   | .pendingFounderGift _ _ original | .pendingFounderGiftPools _ _ original => awardFilings x f original
   | .pendingIndependentAward index _ owner _ issue original =>
     -- §1.362-4(g)(1) classifies the parcel before the basis election. The
@@ -1116,7 +1118,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
     let b := match r with | none => {} | some high => awardFilings x f high
     AwardFilings.combine (awardFilings x f distributor) (AwardFilings.agree a b)
   | .relatedRedemption _ | .undeterminedLeg _ | .pendingJointRedemption _ _ _
-  | .otherTreatment _ => {}
+  | .pendingJointNotePrice _ _ | .otherTreatment _ => {}
 termination_by result => sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega
 
@@ -1222,6 +1224,10 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     (denominator : Nat := 1) :
     Except FormationReview Filing351 := do
   match result with
+  | .successiveIssue _ issue first _ =>
+    if let some why := issue then
+      return {toStatementSet351 := emptyStatements, actualReview := some why}
+    formationFilingCore {x with integration := .independent, successiveIssue := none} first f denominator
   | .shareSurrender issuer issue rows other =>
     if let .undeterminedLeg why := other then throw why
     formationFilingCore (← applySurrenderBasis x issuer issue rows denominator) other f denominator
@@ -1353,6 +1359,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let remaining := {x with parties := parties}
       let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
       return ← formationFilingCore remaining r facts denominator
+  | .pendingJointNotePrice _ priceReview => throw priceReview
   | _ => filingForIssuance x result f denominator
 termination_by sizeOf result
 decreasing_by all_goals simp_all +arith <;> omega

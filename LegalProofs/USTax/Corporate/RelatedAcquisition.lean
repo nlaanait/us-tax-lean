@@ -475,6 +475,14 @@ def ProprietaryGroup304.controlsFor (g : ProprietaryGroup304) (seller : Nat) : B
     (blockControl304 g.issuerBefore g.proprietaryOwners).controls &&
     (blockControl304 g.acquirerAfter g.proprietaryOwners).controls
 
+/-- Organization costs within the recorded target cost pool paid directly
+by the new shareholder to organize the acquirer. The evidence supports a
+shareholder capital cost, without reimbursement or an acquirer obligation. -/
+structure JointNoteOrganizationCost where
+  amount : Nat
+  recordReference : String
+  deriving Repr, BEq
+
 structure RelatedAcquisition where
   /-- Additional identified blocks sold by this same seller for one cash price,
   in a standalone purchase or purchase series. The named lot is the first block. -/
@@ -521,6 +529,7 @@ structure RelatedAcquisition where
   /-- Documented selling costs charged to the stock actually sold for the
   combination of cash and the purchaser note, within the target's total costs. -/
   jointNoteRedemptionSellingCosts : Option Nat := none
+  jointNoteShareholderOrganizationCost : Option JointNoteOrganizationCost := none
   bankFormation : Option BankFormation304 := none
   redemption : Option RedemptionFacts304 := none
   proprietaryGroup : Option ProprietaryGroup304 := none
@@ -851,6 +860,19 @@ structure DeemedTargetBlock304 where
   lossDuplication : Bool
   deriving Repr, BEq
 
+/-- Necessary monetary bounds when consideration includes a traced cash
+slice and note plus property with no documented parcel assignment. -/
+structure JointNotePriceBounds where
+  owner : Nat
+  lot : Nat
+  cash : Nat
+  purchaserNote : Nat
+  otherPropertyLower : Nat
+  otherPropertyUpper : Nat
+  issuerStockLower : Nat
+  issuerStockUpper : Nat
+  deriving Repr, BEq
+
 /-- Independently traced price components of the same target parcel. -/
 structure JointTargetPrice304 where
   cash : Nat
@@ -861,6 +883,7 @@ structure JointTargetPrice304 where
 structure RelatedPosting where
   jointTargetPrice : Option JointTargetPrice304 := none
   jointCompanionPrices : Option (List (Nat × JointTargetPrice304)) := none
+  shareholderOrganizationBasis : Option Nat := none
   deemedTargetBlocks : Option (List DeemedTargetBlock304) := none
   targetPurchaseAmounts : Option (List TargetPurchaseAmount304) := none
   targetBasisReview : Option FormationReview := none

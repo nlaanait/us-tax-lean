@@ -1264,6 +1264,40 @@ structure CashNoncorporateInterestPurchase where
   retainedByFormation : Option Bool := none
   deriving Repr, BEq
 
+/-- Actual lot tendered to the second issuer. The corresponding lot in
+the successor's transferor ledger supplies FMV at tender and the actual
+issue date. The first exchange determines basis and the tax holding period. -/
+structure SuccessiveStockDelivery where
+  owner : Nat
+  stockClass : Nat
+  sourceContract : Option FounderOriginalContract := none
+  lot : Nat
+  shares : Nat
+  deriving Inhabited, Repr
+
+structure SuccessiveIssue where
+  firstIssuer : Nat
+  secondIssuer : Nat
+  secondDate : Nat
+  /-- Evidence the two registers were effective in this order, including
+  contemporaneous closings conducted on the same date. -/
+  sequenceReference : String
+  stockDeliveries : List SuccessiveStockDelivery
+  parties : List Transferor
+  holdings : List Holding
+  investment : InvestmentFacts := {}
+  existingAssets : Option (List Position) := none
+  postLookThrough : Option (List Position) := none
+  reporting : Option ReportingFacts := none
+  deriving Inhabited
+
+structure SuccessiveCarryForward where
+  owner : Nat
+  lot : Nat
+  basis : Nat
+  acquired : Nat
+  deriving Repr, BEq
+
 structure Exchange where
   /-- Include the evaluated control view and consideration in public postings. -/
   auditSection351 : Option Bool := none
@@ -1303,6 +1337,9 @@ structure Exchange where
   postLookThrough : Option (List Position) := none
   investment : InvestmentFacts := {}
   integration : Integration := .independent
+  /-- For a fully traced successive exchange, holdings is the first issuer's
+  legal register before tender and successiveIssue holds the second register. -/
+  successiveIssue : Option SuccessiveIssue := none
   agreementDate : Option Nat := none
   bindingOldShareSale : Option BindingOldShareSale := none
   bindingNewShareSale : Option BindingNewShareSale := none
@@ -1840,6 +1877,8 @@ theorem founderGiftPoolConservation (historical current total draw : Nat)
       total-current ≤ draw ∧ draw ≤ min total historical := by omega
 
 inductive FormationResult where
+  | successiveIssue (carried : List SuccessiveCarryForward) (qualificationReview : Option FormationReview)
+      (firstIssue secondIssue : FormationResult)
   | awardAndPropertyIssue (awardIndex owner : Nat) (subscription : AwardPropertySubscription)
       (originalFormation propertyExchange : FormationResult)
   | pendingFounderGift (gift : FounderGiftBasisTrace) (issue : FormationReview)
@@ -1908,6 +1947,7 @@ inductive FormationResult where
   | undeterminedLeg (issue : FormationReview)
   | pendingRedemptionBasis (before : List Settlement) (owner remainingLower remainingUpper : Nat) (issue : FormationReview)
       (taxableCompanions : List TaxableSettlement := [])
+  | pendingJointNotePrice (bounds : JointNotePriceBounds) (issue : FormationReview)
   | pendingJointRedemption (owner : Nat) (operatingResults : List (Nat × Int × Nat))
       (issue : FormationReview)
   | principalUnderwriting (issuance : FormationResult) (resales : List PrincipalResalePosting)
@@ -2385,6 +2425,63 @@ theorem pooledExcessBasis_beforeLossLimit (basis debt bootGain boot value : Nat)
     (excess : basis ≤ debt) (recognized : bootGain ≤ boot) (price : debt + boot ≤ value) :
     basis + bootGain + (debt-basis) ≤ value := by omega
 
+/-- Signed §358 components sum to the aggregate debt reduction regardless
+of the liability's split among parcels. Rows may use any common exact monetary
+unit, including a subdivision of the original input unit. -/
+theorem ordinaryLiabilityStockBasis_sum (rows : List (Nat × Nat)) :
+    ((rows.map (fun row => (row.1 : Int) - row.2)).sum).toNat =
+      (rows.map Prod.fst).sum - (rows.map Prod.snd).sum := by
+  have signed : (rows.map (fun row => (row.1 : Int) - row.2)).sum =
+      ((rows.map Prod.fst).sum : Int) - ((rows.map Prod.snd).sum : Int) := by
+    induction rows with
+    | nil => rfl
+    | cons row tail step =>
+      simp only [List.map_cons, List.sum_cons, Int.natCast_add, step]
+      omega
+  rw [signed]
+  omega
+
+/-- Dividing all reported amounts by a common positive unit denominator
+recovers the same basis reduction after refinement to fractional allocations. -/
+theorem ordinaryLiabilityStockBasis_scale (units basis debt : Nat) :
+    units * (basis - debt) = units * basis - units * debt :=
+  Nat.mul_sub_left_distrib units basis debt
+
+/-- Ordinary liabilities with no boot or excess do not trigger §357 gain.
+The corporation's §362(a) tentative basis is the transferred basis. With
+aggregate basis at most FMV there is also no §362(e)(2) reduction. -/
+theorem ordinaryLiabilityCarryover (basis debt parcelBasis : Nat) (covered : debt ≤ basis) :
+    (QualifiedExchangeGain.fromBootAndDebt 0 debt 0 basis false).total = 0 ∧
+    parcelBasis + (QualifiedExchangeGain.fromBootAndDebt 0 debt 0 basis false).total = parcelBasis := by
+  simp [QualifiedExchangeGain.fromBootAndDebt, Nat.sub_eq_zero_of_le covered]
+
+private def ordinaryLiabilityKnownBases (t : Transferor) (cashByParcel : List (Nat × Nat)) :
+    Option (Nat × List LiabilityBasisRange) := do
+  let basis := (t.lots.map (·.basis)).sum
+  let value := (t.lots.map (·.value)).sum
+  if t.debt > basis || basis > value || t.deductibleDebt != 0 || t.stockValue == 0 ||
+      t.purchaseNote.isSome || !(t.earnouts.getD []).isEmpty || t.issuerDebtFacts.isSome ||
+      t.distributedAssets.isSome || !cashByParcel.isEmpty then none
+  else some (basis-t.debt,t.lots.map fun l => ⟨l.id,l.basis,l.basis⟩)
+
+
+/-- The reported singleton corporate basis intervals and the aggregate
+shareholder basis agree for every conserving liability split. -/
+theorem ordinaryLiabilityKnownBases_agree
+    (t : Transferor) (cash : List (Nat × Nat)) (stock : Nat) (inside : List LiabilityBasisRange)
+    (reported : ordinaryLiabilityKnownBases t cash = some (stock,inside))
+    (rows : List (Nat × Nat))
+    (parcels : rows.map Prod.fst = t.lots.map (·.basis))
+    (liabilities : (rows.map Prod.snd).sum = t.debt) :
+    stock = ((rows.map (fun row => (row.1 : Int) - row.2)).sum).toNat ∧
+    inside = t.lots.map (fun l => ⟨l.id,l.basis,l.basis⟩) := by
+  simp only [ordinaryLiabilityKnownBases] at reported
+  split at reported
+  · contradiction
+  · cases reported
+    rw [ordinaryLiabilityStockBasis_sum, parcels, liabilities]
+    exact ⟨rfl,rfl⟩
+
 private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt := false)
     (cashByParcel : List (Nat × Nat) := []) :
     Except FormationReview (Settlement ⊕ PendingQualifiedGain) := do
@@ -2418,7 +2515,9 @@ private def settleDomesticGain (date : Nat) (t : Transferor) (reviewPooledDebt :
         -- parcel's capped gain. The group and other owners are already fixed.
         return .inr ⟨t.id,none,issue,none,none,[]⟩
       if !t.avoidance && t.cash + t.otherBoot + t.nonqualifiedPreferred == 0 then
-        return .inr ⟨t.id,some (preInstallmentGain 0 t),issue,none,none,[]⟩
+        let known := ordinaryLiabilityKnownBases t cashByParcel
+        return .inr ⟨t.id,some (preInstallmentGain 0 t),issue,none,known.map Prod.fst,
+          known.elim [] Prod.snd⟩
     if issue.code == "recaptureLimit" then
       -- The cap changes recapture and downstream bases. The statutory gain
       -- from boot and liability relief is computed before either recapture result.
@@ -2812,7 +2911,7 @@ private def validateExchangeContext (x : Exchange) (priorCashSale : Bool := fals
   if !calendarDate x.date then throw (review .invalid "invalidDate" "§351(a)" "invalid formation date")
   if x.date / 10000 != 2025 && !(priorCashSale && x.date / 10000 == 2024) then throw (review .scope "formationDate" "§351(a)" "formation version covers tax year 2025")
   if let reason :: _ := x.unresolved then throw (review .missing "callerFinding" "§351(a)" reason)
-  if x.integration == .unresolved then throw (review .missing "integratedOwnership" "§351(a)" "§351(a): establish integrated agreements and ownership")
+  if x.integration == .unresolved then throw (review .missing "integratedOwnership" "§351(a)" "identify each binding agreement, the sequence of closings, and ownership immediately after each relevant issue or disposition")
   if x.agreementDate.any (fun d => !calendarDate d || d > x.date) then throw (review .invalid "badAgreementDate" "§351(a)" "invalid agreement date")
   if x.integration != .independent && x.agreementDate.isNone then throw (review .missing "agreementDate" "§351(a)" "establish the date of the binding agreement")
 
@@ -3005,6 +3104,66 @@ private theorem mappedBatches_length (prepare : α → Except ε β)
   | ok rows =>
     simp only [initial, bind, Except.bind] at success
     exact (mappedRows_length _ rows success).trans (mappedRows_length _ owners initial)
+
+private theorem mapM_eq_map_of_successful_rows
+    (post : α → Except ε β) (result : α → β) (owners : List α)
+    (established : ∀ p ∈ owners, post p = .ok (result p)) :
+    owners.mapM post = .ok (owners.map result) := by
+  induction owners with
+  | nil => rfl
+  | cons p tail step =>
+    have first := established p (List.mem_cons_self)
+    have rest := step (fun q h => established q (List.mem_cons_of_mem p h))
+    simp [first, rest, bind, Except.bind, pure, Except.pure]
+
+
+private def postDomesticQualifyingGain (date : Nat) (pooled : Bool)
+    (cash : List (Nat × List (Nat × Nat))) (audit : Transferor → Option Section351Trace)
+    (p : Transferor) : Except FormationReview (Settlement ⊕ PendingQualifiedGain) := do
+  let t := audit p
+  return match (← settleDomesticGain date p pooled ((cash.lookup p.id).getD [])) with
+  | .inl q => Sum.inl {q with section351Trace := t}
+  | .inr q => Sum.inr {q with section351Trace := t}
+
+private def completeDomesticGain : Settlement ⊕ PendingQualifiedGain → Option Settlement
+  | .inl q => some q
+  | .inr _ => none
+
+private def pendingDomesticGain : Settlement ⊕ PendingQualifiedGain → Option PendingQualifiedGain
+  | .inl _ => none
+  | .inr q => some q
+
+private def settleDomesticQualifyingGains (date : Nat) (pooled : Bool)
+    (cash : List (Nat × List (Nat × Nat))) (audit : Transferor → Option Section351Trace)
+    (owners : List Transferor) : Except FormationReview (List Settlement × List PendingQualifiedGain) := do
+  let outcomes ← owners.mapM (postDomesticQualifyingGain date pooled cash audit)
+  return (outcomes.filterMap completeDomesticGain, outcomes.filterMap pendingDomesticGain)
+
+/-- Once group qualification and the per-owner facts have been established,
+permuting the transferors preserves the domestic branch's actual completed
+and pending postings when projected onto an identified owner. -/
+theorem domesticQualifyingPostings_permute
+    (date : Nat) (pooled : Bool) (cash : List (Nat × List (Nat × Nat)))
+    (audit : Transferor → Option Section351Trace)
+    {a b : List Transferor} (order : a.Perm b)
+    (result : Transferor → Settlement ⊕ PendingQualifiedGain)
+    (established : ∀ p ∈ a, postDomesticQualifyingGain date pooled cash audit p = .ok (result p))
+    (owner : Nat) :
+    ∃ left right : List Settlement × List PendingQualifiedGain,
+      settleDomesticQualifyingGains date pooled cash audit a = .ok left ∧
+      settleDomesticQualifyingGains date pooled cash audit b = .ok right ∧
+      (left.1.filter (·.owner == owner)).Perm (right.1.filter (·.owner == owner)) ∧
+      (left.2.filter (·.owner == owner)).Perm (right.2.filter (·.owner == owner)) := by
+  have first := mapM_eq_map_of_successful_rows _ _ _ established
+  have second := mapM_eq_map_of_successful_rows (postDomesticQualifyingGain date pooled cash audit) result b
+    (fun p h => established p (order.mem_iff.mpr h))
+  have postings := order.map result
+  refine ⟨((a.map result).filterMap completeDomesticGain, (a.map result).filterMap pendingDomesticGain),
+    ((b.map result).filterMap completeDomesticGain, (b.map result).filterMap pendingDomesticGain), ?_, ?_, ?_, ?_⟩
+  · simp [settleDomesticQualifyingGains, first, bind, Except.bind, pure, Except.pure]
+  · simp [settleDomesticQualifyingGains, second, bind, Except.bind, pure, Except.pure]
+  · exact (postings.filterMap completeDomesticGain).filter _
+  · exact (postings.filterMap pendingDomesticGain).filter _
 
 /-- Every successful qualifying assessment, including an international
 loss-importation assessment computed across the group, produces as many postings as transferors. -/
@@ -3720,6 +3879,9 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   for p in x.parties do
     if excluded.contains p.id && exempt.contains p.id then
       if !directSplit then
+        if directContractSplit && x.integration == .qualifiedSuccessive then
+          throw (review .missing "successiveContractControl" "§351(a), §368(c), Rev. Rul. 2003-51"
+            "identify the successive closing and both control registers, including the original shares tendered at the next issue")
         if directContractSplit && x.integration == .bindingSale && !tracedDisposition then
           throw (review .missing "bindingContractDisposition" "§351(a), §368(c), TRA 1997 §1002(b)(2)"
             "identify the binding disposition, the matching pre-issue or original-issue share block, and payment separately from the two contract prices")
@@ -3766,14 +3928,9 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let domestic := x.international.isNone && !x.foreignParty &&
     x.founderTransfers.isEmpty && !x.bankruptcyStockForDebt && !x.reorganizationPlan &&
     x.relatedAcquisition.isNone
-  let (full, pending) ← if domestic then do
-    let outcomes ← qualifying.mapM fun p => do
-      let t := audit (propertyRoute .qualified p) p
-      return match (← settleDomesticGain x.date p ordinaryPooled ((cashAllocations.lookup p.id).getD [])) with
-      | .inl q => Sum.inl {q with section351Trace := t}
-      | .inr q => Sum.inr {q with section351Trace := t}
-    pure (outcomes.filterMap (fun | .inl q => some q | _ => none),
-          outcomes.filterMap (fun | .inr q => some q | _ => none))
+  let (full, pending) ← if domestic then
+      settleDomesticQualifyingGains x.date ordinaryPooled cashAllocations
+        (fun p => audit (propertyRoute .qualified p) p) qualifying
     else do
       let rows ← settleQualifying x qualifying
       pure (List.zipWith (fun p q => {q with section351Trace := audit (propertyRoute .qualified p) p}) qualifying rows,[])
@@ -4899,7 +5056,7 @@ def inferredWholeStockNotePrice (x : Exchange) (a : RelatedAcquisition) : Option
     let fullyPaid := if joint then
         a.route != .ordinary && seller.stockValue > 0 && seller.cash > 0 && f.principal < lot.value &&
         a.issuerSaleSchedule.isNone && a.redemptionSchedule.isNone &&
-        a.jointNoteRedemptionSellingCosts.isNone &&
+        a.jointNoteRedemptionSellingCosts.isNone && a.jointNoteShareholderOrganizationCost.isNone &&
         seller.cash * lot.value == (lot.value - f.principal) * total
       else f.principal == lot.value
     if seller.lots.length > 1 && f.principal > 0 && fullyPaid &&
@@ -4945,7 +5102,7 @@ private def jointTargetNote (x : Exchange) (seller : Transferor) (a : RelatedAcq
       a.additionalTargetLots.isNone && (a.redemptionSchedule.isNone || a.corporateDividend.isSome) &&
       a.retainedParentBasis.isNone && a.subsidiaryStockAcquisitionCosts.isNone &&
       x.international.isNone && !x.foreignParty && !x.reorganizationPlan &&
-      !x.bankruptcyStockForDebt && x.founderTransfers.isEmpty && seller.distributedAssets.isNone &&
+      !x.bankruptcyStockForDebt && x.founderTransfers.isEmpty && seller.distributedAssets.all List.isEmpty &&
       seller.earnouts.isNone && seller.expenseSchedule.isNone && seller.preferredIssues.isEmpty &&
       seller.issuerPurchaseRights.isNone && seller.issuerDebtFacts.isNone &&
       seller.debt + seller.deductibleDebt + seller.nonqualifiedPreferred + seller.services +
@@ -4954,6 +5111,31 @@ private def jointTargetNote (x : Exchange) (seller : Transferor) (a : RelatedAcq
       note.qualifyingDebt + note.otherDebt + note.recapture == 0 && note.relatedBuyer.isNone &&
       seller.lots.all (fun l => l.id == a.lot || (match l.exposure with | .operating _ => true | _ => false)) then
     some note else none
+
+/-- The target's known note and ratable cash price leave part of its FMV
+payable in stock or in separately identified noncash boot. Its possible
+boot share is bounded by its own unpaid value and by what the other parcels
+can absorb. These are constraints on evidence, not alternative elections. -/
+private def mixedJointNotePrice (x : Exchange) (seller : Transferor) (a : RelatedAcquisition) (ledger : PurchaseNote) :
+    Except FormationReview (Option JointNotePriceBounds) := do
+  if x.parties.length != 1 || x.integration != .independent || seller.otherBoot ≤ ledger.principal then return none
+  let some note := jointTargetNote x {seller with otherBoot := ledger.principal, distributedAssets := none} a
+    | return none
+  let some target := seller.lots.find? (·.id == a.lot) | return none
+  validatePurchaseIdentity a target
+  checkTransferorIds x
+  let (total,_) ← validateFormationAmounts seller
+  let pieces ← seller.lots.mapM fun l => do
+    let cash ← allocate seller.cash l.value total
+    let face := (ledger.lots.find? (·.lot == l.id)).elim 0 FinancedLot.principal
+    return (l.id,cash,decide (cash+face ≤ l.value),l.value-(cash+face))
+  if !pieces.all (fun (_,_,fits,_) => fits) then return none
+  let some (_,cash,_,residual) := pieces.find? (fun (id,_,_,_) => id == a.lot) | return none
+  let otherCapacity := ((pieces.filter (fun (id,_,_,_) => id != a.lot)).map (fun (_,_,_,room) => room)).sum
+  let property := seller.otherBoot-ledger.principal
+  let lower := property-otherCapacity
+  let upper := min property residual
+  return some ⟨a.owner,a.lot,cash,note.principal,lower,upper,residual-upper,residual-lower⟩
 
 private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := false) : Except FormationReview FormationResult := do
   let ordinary := fun () => if x.founderTransfers.isEmpty then formProportionate x (priorCashSale := priorCashSale) else formDisproportionate x
@@ -5058,6 +5240,13 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
       a.issuerSaleSchedule.isNone || a.redemption.bind RedemptionFacts304.exchangeTreatment != some true) then
     throw (review .invalid "jointNoteRedemptionExpenses" "§§302(a), 453"
       "verify the portion of target-stock expenses charged to the documented shares actually sold")
+  if let some documented := a.jointNoteShareholderOrganizationCost then
+    let invalid := review .invalid "jointNoteOrganizationCostTrace" "§263(a), §§358, 1016"
+      "identify the shareholder-paid organizational cost and reconcile it separately from the expenses of selling the target shares"
+    let some note := jointNote | throw invalid
+    let some expense := a.jointNoteRedemptionSellingCosts | throw invalid
+    if documented.amount == 0 || documented.recordReference.trimAscii.isEmpty ||
+        expense+documented.amount != note.sellingCosts || seller.issuedClasses.length != 1 then throw invalid
   let jointCash := a.ratableCashExchange.getD false && totalDebt + seller.otherBoot + seller.nonqualifiedPreferred +
     seller.services + seller.accruedInterest + seller.nonsecurityClaim == 0 && seller.issuerDebtFacts.isNone &&
     x.founderTransfers.isEmpty && seller.lots.all (fun l => l.id == lot.id || (match l.exposure with
@@ -5360,7 +5549,8 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
           sellerRealizedGain := costs.map (fun costs => (priceProperty : Int)-basis-costs)
           sellerBasisOfStockSold := some basis, acquiredLotBasis := some priceProperty
           stockPurchaseDate := some x.date, issuerStockSales := some sold, redemptionNote := timing}
-        if costs == some note.sellingCosts && supportsCompanion then
+        let organization := a.jointNoteShareholderOrganizationCost.elim 0 (·.amount)
+        if costs.any (fun sold => sold+organization == note.sellingCosts) && supportsCompanion then
           -- Retain the documented gross cash weights after cutting the sold
           -- target block. Reweighting would shift §351 boot to other parcels.
           let remaining := {residual with
@@ -5368,7 +5558,25 @@ private def assessSingleAcquisition (x : Exchange) (priorCashSale : Bool := fals
               {l with value := price.issuerStock, basis := l.basis-basis} else l)}
           let purchased : Position := ⟨a.acquirer,lot.exposure,priceProperty⟩
           let rest ← assessCompanion remaining [purchased]
-          return .stockPurchaseWithFormation (.relatedRedemption known) rest
+          if organization == 0 then return .stockPurchaseWithFormation (.relatedRedemption known) rest
+          -- The documented shareholder bill is a cost of its issued shares.
+          -- It changes neither the disposed share basis nor the note terms.
+          let add := List.map (fun (id,n,b) => (id,n,b+organization))
+          let addStockBasis := fun (row : Settlement) => if row.owner == seller.id then
+              {row with
+                aggregateStockBasis := row.aggregateStockBasis+organization
+                stockClasses := add row.stockClasses, originalPropertyClasses := add row.originalPropertyClasses}
+            else row
+          let addStockCost := fun (row : TaxableSettlement) => if row.owner == seller.id then
+              {row with stockCost := row.stockCost+organization, originalPropertyClasses := add row.originalPropertyClasses}
+            else row
+          let posted (formation : FormationResult) : FormationResult :=
+            .stockPurchaseWithFormation (.relatedRedemption {known with shareholderOrganizationBasis := some organization}) formation
+          match rest with
+          | .qualified q => return posted (.qualified (q.map addStockBasis))
+          | .taxable authority t => return posted (.taxable authority (t.map addStockCost))
+          | .mixed q t => return posted (.mixed (q.map addStockBasis) (t.map addStockCost))
+          | _ => return .stockPurchaseWithFormation (.relatedRedemption known) rest
     let issue := if treatment.isNone then
         review .missing "jointNoteRedemptionCharacter" "§§301, 302, 304"
           "establish whether the traced cash and note redemption is treated as a distribution or a share sale"
@@ -7351,7 +7559,10 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
             throw (review .missing "notePurchasePriceTrace" "§§304, 351, 453"
               "identify the independent stock price and allocation of cash and the purchaser note, or establish a joint price")
           if a.route != .ordinary && (jointTargetNote input p a).isNone then
-            throw splitNoteIssue
+            let issue := splitNoteIssue
+            if let some bounds ← mixedJointNotePrice input p a note then
+              return .pendingJointNotePrice bounds issue
+            throw issue
       if p.zeroValueFacts.any (fun fs => fs.any (fun f => match f.title with
           | .extinguished _ => note.lots.any (fun l => l.lot == f.lot && l.hasEconomicNoteTerms)
           | _ => false)) then
@@ -9388,7 +9599,152 @@ private def assessCashNoncorporatePurchase (x : Exchange) (e : CashNoncorporateI
       "establish whether the purchased interest remained an asset of the formation corporation at the property closing"
   return .cashNoncorporateInterestPurchase e pending portfolio selected alternative
 
+private def successiveScope := review .gap "successiveIssueInteraction" "§351(a), §368(c), Rev. Rul. 2003-51"
+  "determine the steps as a whole with other regimes, nonstock consideration, or a later transfer outside section 351"
+
+private def badSuccessiveIssue := review .invalid "successiveIssueRecord" "§351(a), §368(c), Rev. Rul. 2003-51"
+  "reconcile actual control snapshots, successor share lots, and the dated stock-for-property issues"
+
+private def missingSuccessiveIssue := review .missing "successiveIssueRecordMissing" "§351(a), §368(c), Rev. Rul. 2003-51"
+  "identify all original share blocks tendered, including distinct historical and current stock lots"
+
+private structure SuccessiveOpeningLot where
+  owner : Nat
+  stockClass : Nat
+  sourceContract : Option FounderOriginalContract
+  shares : Nat
+  basis : Nat
+  acquired : Nat
+
+/-- Reconstruct the independently reported successor issue using the
+source costs derived at the original issue. -/
+def successiveExchange (issue : SuccessiveIssue) (carried : List SuccessiveCarryForward)
+    (audit : Option Bool) : Exchange :=
+  let parties := issue.parties.map fun p =>
+    let lots := p.lots.map fun l =>
+      let matched := carried.find? (fun b => b.owner == p.id && b.lot == l.id)
+      matched.elim l (fun b => {l with basis := b.basis, acquired := b.acquired})
+    {p with lots}
+  {
+    date := issue.secondDate
+    parties := parties
+    holdings := issue.holdings
+    investment := issue.investment
+    existingAssets := issue.existingAssets.getD []
+    postLookThrough := issue.postLookThrough
+    reporting := issue.reporting
+    auditSection351 := audit
+  }
+
+private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
+    Except FormationReview FormationResult := do
+  let possibleSuccessive := x.integration == .qualifiedSuccessive || x.integration == .unresolved
+  if !possibleSuccessive || s.firstIssuer == s.secondIssuer ||
+      s.sequenceReference.trimAscii.isEmpty || !calendarDate s.secondDate || x.date > s.secondDate ||
+      x.parties.any (fun p => p.id == s.firstIssuer || p.id == s.secondIssuer) ||
+      s.parties.any (fun p => p.id == s.firstIssuer || p.id == s.secondIssuer) then
+    throw badSuccessiveIssue
+  validateExchangeContext {x with integration := .qualifiedSuccessive}
+  if x.foreignParty || x.international.isSome || x.relatedAcquisition.isSome ||
+      x.stockSaleSeries.isSome || !x.cashUnderwritings.isEmpty || !x.founderTransfers.isEmpty ||
+      x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome || x.reorganizationPlan ||
+      x.bankruptcyStockForDebt || !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
+      x.awardPropertySubscription.isSome || x.priorShareSurrender.isSome || x.inKindRedemption.isSome ||
+      x.stockConduitRedemption.isSome || x.cashDebtPurchase.isSome || x.cashNoncorporateInterestPurchase.isSome ||
+      x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome then throw successiveScope
+  let clean := fun (p : Transferor) =>
+    p.stockValue > 0 && p.nonqualifiedPreferred+p.cash+p.otherBoot+p.services+p.accruedInterest+
+      p.nonsecurityClaim+p.debt+p.deductibleDebt == 0 && p.purchaseNote.isNone &&
+      p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone && p.expenseSchedule.isNone &&
+      p.preferredIssues.isEmpty && !(p.nominalForQualification) && !p.lots.isEmpty
+  if !(x.parties.all clean && s.parties.all clean) then throw successiveScope
+  if x.parties.any (·.issuedClasses.isEmpty) ||
+      !x.parties.all (fun p => s.stockDeliveries.any (·.owner == p.id)) ||
+      !s.parties.any (fun p => !x.parties.any (·.id == p.id)) then throw missingSuccessiveIssue
+  let firstInput := {x with integration := .independent, successiveIssue := none}
+  let firstRegister ← checkedFormationHoldings firstInput
+  let owners := x.parties.map (·.id)
+  let firstControl := controls owners firstRegister
+  let firstIssueRows := x.parties.flatMap fun p =>
+    p.issuedClasses.map fun c => (p.id,c.stockClass,c.shares)
+  let foundingShares := firstRegister.filter (fun h => owners.contains h.owner)
+  if !bindingRegisterMatches (firstIssueRows.map (fun (o,c,n) =>
+      ⟨o,c,n,(foundingShares.find? (fun h => h.owner == o && h.stockClass == c)).elim 0 (·.votesPerShare)⟩))
+      foundingShares then throw missingSuccessiveIssue
+  let first ← formProportionate firstInput (directContractSplit := true)
+  let (qs,ts) := founderIssuanceRows first
+  if qs.isEmpty && ts.isEmpty then throw successiveScope
+  let mut expected : List SuccessiveOpeningLot := []
+  for p in x.parties do
+    let q := qs.find? (·.owner == p.id)
+    let t := ts.find? (·.owner == p.id)
+    let qParts := q.elim [] (·.contractStockBlocks)
+    let tParts := t.elim [] (·.contractStockBlocks)
+    let historicalQualified := q.any (fun row =>
+      row.lots.any (fun b => p.investmentContractLots.any (·.contains b.lot)))
+    let qualifiedAcquired ← if let some row := q then
+      match (row.lots.map (·.stockAcquired)).eraseDups with
+      | [date] => pure date
+      | _ => throw missingSuccessiveIssue
+      else pure x.date
+    let sources ← if q.isNone && t.isSome && p.investmentContract.any (·.protects) &&
+        p.investmentContractLots.any (fun ids => !ids.isEmpty && ids.length < p.lots.length) then do
+      let (historical,current) ← splitContractParty p x.date
+      pure [(historical.2,true,x.date),(current.2,false,x.date)]
+      else pure [(qParts,historicalQualified,qualifiedAcquired),(tParts,!historicalQualified,x.date)]
+    for c in p.issuedClasses do
+      if sources.all (fun (pieces,_,_) => pieces.isEmpty) then
+        let basis ← if let some row := q then do
+          let some (_,_,basis) := row.stockClasses.find? (fun (id,_,_) => id == c.stockClass)
+            | throw missingSuccessiveIssue
+          pure basis
+        else pure c.value
+        expected := expected ++ [⟨p.id,c.stockClass,none,c.shares,basis,qualifiedAcquired⟩]
+      else
+        for (pieces,historical,date) in sources do
+          if let some piece := pieces.find? (·.stockClass == c.stockClass) then
+            if piece.shareDenominator != 1 then throw missingSuccessiveIssue
+            let origin := if historical then FounderOriginalContract.historical else .current
+            expected := expected ++ [⟨p.id,c.stockClass,some origin,piece.shareNumerator,piece.basis,date⟩]
+  let stockKey := fun (d : SuccessiveStockDelivery) => (d.owner,d.stockClass,d.sourceContract)
+  let matchBlock := fun (d : SuccessiveStockDelivery) (b : SuccessiveOpeningLot) =>
+    stockKey d == (b.owner,b.stockClass,b.sourceContract) && d.shares == b.shares
+  let deliveredKeys := s.stockDeliveries.map stockKey
+  if deliveredKeys.eraseDups.length != deliveredKeys.length ||
+      !(s.stockDeliveries.map (·.lot)).Nodup ||
+      s.stockDeliveries.any (fun d => !expected.any (matchBlock d)) then throw badSuccessiveIssue
+  if expected.length != s.stockDeliveries.length then throw missingSuccessiveIssue
+  let awaitLots := fun (p : Transferor) =>
+    p.lots.filter (fun l => match l.exposure with
+      | .security issuer _ => issuer == s.firstIssuer
+      | _ => false)
+  for p in s.parties do
+    if (awaitLots p).any (fun l => !s.stockDeliveries.any (fun d => d.owner == p.id && d.lot == l.id)) then
+      throw badSuccessiveIssue
+  if s.stockDeliveries.any (fun d => !s.parties.any (fun p => p.id == d.owner &&
+        (awaitLots p).any (fun l => l.id == d.lot && l.exposure == .security s.firstIssuer d.stockClass && l.basis == 0))) then
+    throw badSuccessiveIssue
+  let delivered ← s.stockDeliveries.mapM fun d => do
+    let some b := expected.find? (matchBlock d) | throw badSuccessiveIssue
+    let some l := (s.parties.find? (·.id == d.owner)).bind (fun p =>
+      p.lots.find? (·.id == d.lot)) | throw badSuccessiveIssue
+    if l.acquired != x.date then throw badSuccessiveIssue
+    return (d,l,b)
+  if delivered.any (fun (d,l,_) => delivered.any (fun (other,k,_) =>
+      d.stockClass == other.stockClass && l.value*other.shares != k.value*d.shares)) then
+    throw badSuccessiveIssue
+  let carried := delivered.map fun (d,_,b) => (⟨d.owner,d.lot,b.basis,b.acquired⟩ : SuccessiveCarryForward)
+  let successor := successiveExchange s carried x.auditSection351
+  let second ← formProportionate successor
+  let secondControl := match second with
+    | .qualified rows => s.parties.all (fun p => rows.any (·.owner == p.id))
+    | _ => false
+  if !firstControl || qs.isEmpty || !secondControl then
+    return .successiveIssue carried (some successiveScope) first second
+  return .successiveIssue carried none first second
+
 private def assessFormationAtKnownValues (x : Exchange) : Except FormationReview FormationResult := do
+  if let some s := x.successiveIssue then return ← assessSuccessiveIssue x s
   if let some e := x.cashNoncorporateInterestPurchase then return ← assessCashNoncorporatePurchase x e
   if let some r ← assessCashDebtPurchase x then return r
   if let some s := x.awardPropertySubscription then return ← assessAwardSubscription x s

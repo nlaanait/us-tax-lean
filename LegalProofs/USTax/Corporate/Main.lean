@@ -48,7 +48,7 @@ instance : ToJson StatementSet351 where
     ("corporationExceptionReturns",toJson report.corporationExceptionReturns),
     ("permanentRecords",toJson report.permanentRecords),
     ("amountDenominator",toJson report.amountDenominator)]
-deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
+deriving instance FromJson, ToJson for Fraction304, Control304, DividendSource304, AcquisitionDebt, BankFormation304, FamilyWaiver302, WaiverEntityKind, FamilyAttribution302, RelatedWaiver302, EntityWaiver302, RedemptionFacts304, OwnershipLink304, RedemptionBlock304, RedemptionSchedule304, CorporateDividendBlock, CommonStockDividend1059, ControlBlock304, ProprietaryGroup304, JointNoteOrganizationCost, RelatedAcquisition, SaleSnapshot304, SaleYear304, EarningsPeriod304, SourcePeriods304, SaleTimeline304, JointSeriesIssue304, StockSaleSeries304
 deriving instance FromJson, ToJson for PayerOwnership302, PayerCashFacts, FounderPriceProperty, AwardPricePortfolio
 deriving instance FromJson, ToJson for InKindRedemption
 deriving instance FromJson for AwardPriceExchange
@@ -84,11 +84,13 @@ deriving instance ToJson for AcquisitionRoute, Priority304, IssuerSaleSlice304, 
 deriving instance FromJson, ToJson for ExpenseEvent, SellerExpenseMethod, BuyerCostMethod, AssumedPriceRule, ConditionalReceipt, AssumedExpense, ExpenseAllocation, ExpenseSchedule
 deriving instance ToJson for TargetPurchaseAmount304, DeemedTargetBlock304
 deriving instance ToJson for RestrictedFounderPosting
-deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, JointTargetPrice304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
+deriving instance ToJson for FixedSeniorPosting, ContinuingStockBlock, MoneyBounds, ConstructiveBasis304, DividendBasis1059, DeemedLotCategories, DividendProjection304, JointNotePriceBounds, JointTargetPrice304, RelatedPosting, ExpenseTiming, AssumedExpensePosting, ExpenseAssetAmounts, ExpenseAssetPosting
 deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, ConduitDistributionFacts, ConduitDirectValue, StockConduitRedemption
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
+deriving instance FromJson, ToJson for SuccessiveStockDelivery
 deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
-  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase, Exchange
+  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
+deriving instance FromJson, ToJson for SuccessiveIssue, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
   | value => value
@@ -141,16 +143,58 @@ deriving instance ToJson for PendingOutboundBasis
 deriving instance ToJson for CourtJointBasis, CourtSecurityOutcome, CourtLaterAttributes, CourtAttributePosting
 deriving instance ToJson for SaleClosingFiling, RedemptionFilingView, RedemptionFilingAlternatives, AwardPriceClosingFiling, Filing351
 
+open Std.DTreeMap.Internal (Impl) in
+private theorem jsonObjectValueSmallerInTree (tree : Impl String (fun _ => Json))
+    {field : (_key : String) × Json} (mem : field ∈ tree.toListModel) :
+    sizeOf field.2 < sizeOf tree := by
+  induction tree with
+  | leaf => simp at mem
+  | inner sz k v l r ihl ihr =>
+    simp only [Impl.toListModel_inner, List.mem_append, List.mem_cons] at mem
+    rcases mem with h | rfl | h
+    · have := ihl h
+      simp [Impl.inner.sizeOf_spec]
+      omega
+    · simp [Impl.inner.sizeOf_spec]
+      omega
+    · have := ihr h
+      simp [Impl.inner.sizeOf_spec]
+      omega
+
+open Std.DTreeMap.Internal (Impl) in
+private theorem jsonObjectValueSmaller (fields : Std.TreeMap.Raw String Json)
+    {entry : String × Json} (mem : entry ∈ fields.toList) :
+    sizeOf entry.2 < sizeOf (Json.obj fields) := by
+  simp only [Std.TreeMap.Raw.toList, Std.DTreeMap.Raw.Const.toList,
+    Impl.Const.toList_eq_toListModel_map, List.mem_map] at mem
+  obtain ⟨field, belongs, eq⟩ := mem
+  have smaller := jsonObjectValueSmallerInTree fields.inner.inner belongs
+  cases fields with
+  | mk map =>
+    cases map with
+    | mk tree =>
+      subst entry
+      simp [Json.obj.sizeOf_spec, Std.TreeMap.Raw.mk.sizeOf_spec,
+        Std.DTreeMap.Raw.mk.sizeOf_spec] at *
+      omega
+
 /-- Reject extra fields even when a similarly named optional field has a default. -/
-private partial def checkInputKeys (supplied canonical : Json) (path : String) : Except String Unit := do
+private def checkInputKeys (supplied canonical : Json) (path : String) : Except String Unit := do
   match supplied, canonical with
   | .obj fields, .obj _ =>
-    for (key, value) in fields.toList do
-      let child ← (canonical.getObjVal? key).mapError (fun _ => s!"unknown input field {path}.{key}")
-      checkInputKeys value child (path ++ "." ++ key)
+    for _mem : entry in fields.toList do
+      let child ← (canonical.getObjVal? entry.1).mapError (fun _ => s!"unknown input field {path}.{entry.1}")
+      checkInputKeys entry.2 child (path ++ "." ++ entry.1)
   | .arr xs, .arr ys =>
-    for (x,y) in xs.zip ys do checkInputKeys x y path
+    for _mem : pair in xs.zip ys do checkInputKeys pair.1 pair.2 path
   | _, _ => pure ()
+termination_by sizeOf supplied
+decreasing_by
+  · exact jsonObjectValueSmaller _ _mem
+  · obtain ⟨i, bound, eq⟩ := Array.mem_iff_getElem.mp _mem
+    simp only [Array.getElem_zip] at eq
+    rw [← congrArg Prod.fst eq]
+    exact Nat.lt_trans (Array.sizeOf_getElem xs i _) (by simp [Json.arr.sizeOf_spec])
 
 private def withDefault (j : Json) (key : String) (value : Json) : Json :=
   match j with
@@ -185,6 +229,14 @@ private def readExchange (input : Json) : Except String Exchange := do
     | _ => normalized
   let parties ← (← normalized.getObjVal? "parties").getArr?
   let normalized := normalized.setObjVal! "parties" (.arr (parties.map partyDefaults))
+  let normalized := match normalized.getObjVal? "successiveIssue" with
+    | .ok (.obj fields) =>
+      let successor := Json.obj fields
+      match successor.getObjVal? "parties" with
+      | .ok (.arr ps) => normalized.setObjVal! "successiveIssue"
+        (successor.setObjVal! "parties" (.arr (ps.map partyDefaults)))
+      | _ => normalized
+    | _ => normalized
   let transfers ← (← normalized.getObjVal? "founderTransfers").getArr?
   let transfers := transfers.map fun t =>
     let t := match t.getObjVal? "serviceFacts" with
@@ -312,6 +364,14 @@ private def exampleInput : Exchange := {
 
 private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   match result with
+  | .successiveIssue carried qualificationReview first second =>
+    let issue := x.successiveIssue.getD default
+    Json.mkObj [("status","successiveIssue"),("authority","Rev. Rul. 2003-51; §§351, 358, 362, 368(c)"),
+      ("firstIssuer",toJson issue.firstIssuer),("secondIssuer",toJson issue.secondIssuer),("secondDate",toJson issue.secondDate),
+      ("treatment",toJson (if qualificationReview.isSome then "ifSeparateSteps" else "determined")),
+      ("qualificationReview",qualificationReview.elim Json.null reviewJson),
+      ("originalFormation",formationJson x first),
+      ("successorFormation",formationJson (successiveExchange issue carried x.auditSection351) second)]
   | .noncorporatePoolAlternatives values withoutPartial interimPartial =>
     let exactValue (n : Rat) :=
       Json.mkObj [("numerator", toJson n.num), ("denominator", toJson n.den)]
@@ -552,6 +612,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     Json.mkObj [("status","qualifiedPendingRedemptionBasis"),("owner",toJson seller),
       ("preRedemptionPostings",toJson (postings.map qualifiedJson)),("taxablePostings",toJson (taxable.map taxableJson)),("remainingBasisLower",toJson minBasis),
       ("remainingBasisUpper",toJson maxBasis),("review",reviewJson issue)]
+  | .pendingJointNotePrice bounds issue =>
+    Json.mkObj [("status","pendingJointNotePrice"),("jointNotePriceBounds",toJson bounds),("review",reviewJson issue)]
   | .pendingJointRedemption owner lots issue =>
     let rows := lots.map fun (lot,recognized,corporateBasis) =>
       Json.mkObj [("lot",toJson lot),("recognized",toJson recognized),("corporateBasis",toJson corporateBasis)]
@@ -628,6 +690,16 @@ private def assessmentWithFiling (x : Exchange) (audit : Bool) (filing : Option 
       match formationFiling x exact.result facts exact.denominator with
       | .ok r => filingJson r
       | .error issue => reviewJson issue
+    let report := match exact.result, (scaleExchange exact.denominator x).successiveIssue with
+      | .successiveIssue carried none _ second, some issue => match issue.reporting with
+        | none => report
+        | some facts =>
+          let successor := successiveExchange issue carried x.auditSection351
+          let later := match formationFiling successor second facts exact.denominator with
+            | .ok r => filingJson {r with amountDenominator := exact.denominator}
+            | .error issue => reviewJson issue
+          some ((report.getD (Json.mkObj [])).setObjVal! "successorFiling" later)
+      | _, _ => report
     ⟨j, report⟩
 
 def publicFormationResponse (x : Exchange) (audit : Bool) : PublicFormationResponse :=

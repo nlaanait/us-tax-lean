@@ -157,6 +157,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.noncorporatePoolAlternatives ..) => "noncorporatePoolAlternatives"
   | .ok (.pendingOrdinary355Control ..) => "pendingOrdinary355Control"
   | .ok (.pendingCourtGControlGroup ..) => "pendingCourtGControlGroup"
+  | .ok (.successiveIssue ..) => "successiveIssue"
   | .ok (.awardAndPropertyIssue ..) => "awardAndPropertyIssue"
   | .ok (.pendingIndependentAward ..) => "pendingIndependentAward"
   | .ok (.pendingFounderGift ..) | .ok (.pendingFounderGiftPools ..) => "pendingFounderGift"
@@ -164,6 +165,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.pendingPurchasedArrears ..) => "pendingPurchasedArrears"
   | .ok (.pendingPurchasedClaims ..) => "pendingPurchasedClaims"
   | .ok (.pendingMarketDiscount ..) => "pendingMarketDiscount"
+  | .ok (.pendingJointNotePrice ..) => "pendingJointNotePrice"
   | .ok (.forwardTriangular ..) => "forwardTriangular"
   | .ok (.separateForeignAsset ..) => "separateForeignAsset"
   | .ok (.shareSurrender ..) => "shareSurrender"
@@ -2331,5 +2333,51 @@ private def datedBond (first : Nat) : DatedIssuerSecurity := {
 #guard ((datedBond 20250102).post true (some 15)).currentInterest == some 85
 #guard [firstBondHoldingDay 20240228, firstBondHoldingDay 20240229, firstBondHoldingDay 20241231] ==
        [20240229,20240301,20250101]
+
+
+/-- A small first issuance does not cap exact refinements for independent
+class basis allocations in the supported second issuance. -/
+private def successivePrimeClasses (primes : List Nat) (units : Nat := 1) : Exchange :=
+  let divisor := primes.prod
+  let weights := primes.map (divisor / ·)
+  let weights := weights ++ [divisor - weights.sum]
+  let first : List IssuedClass := [⟨0, 1, 10 * units⟩]
+  let extra : List IssuedClass := weights.zipIdx.map fun (w, i) => ⟨i + 1, 1, w * units⟩
+  let founder := fun (lot : Lot) => ({id := 0, lots := [lot], stockValue := 10 * units, issuedClasses := first} : Transferor)
+  let held := fun owner (classes : List IssuedClass) => classes.map fun c =>
+    (⟨owner, c.stockClass, c.shares, 1⟩ : Holding)
+  let date := 20250630
+  let original : Lot := {id := 0, exposure := .operating 0, value := 10 * units, basis := 2 * units, acquired := 20200101}
+  let tender : Lot := {id := 10, exposure := .security 20 0, value := 10 * units, basis := 0, acquired := date}
+  let property : Lot := {id := 11, exposure := .operating 0, value := divisor * units, basis := units, acquired := 20200101}
+  let successor : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := date,
+    sequenceReference := "First and second issuance registers in closing order",
+    stockDeliveries := [{owner := 0, stockClass := 0, lot := 10, shares := 1}],
+    parties := [founder tender, {id := 1, lots := [property], stockValue := divisor * units, issuedClasses := extra}],
+    holdings := held 0 first ++ held 1 extra }
+  { date := date, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [founder original], holdings := held 0 first, successiveIssue := some successor }
+
+private def observesSuccessivePrimeBasis (primes : List Nat) (units : Nat) : Bool :=
+  let divisor := primes.prod
+  let weights := primes.map (divisor / ·)
+  match assessExact (successivePrimeClasses primes units) with
+  | .ok ⟨denominator, .successiveIssue _ none _ (.qualified [first, extra]), _⟩ =>
+    denominator * units == divisor && first.aggregateStockBasis == 2 * divisor &&
+      extra.aggregateStockBasis == divisor &&
+      extra.stockClasses.map (fun (_, _, basis) => basis) == weights ++ [divisor - weights.sum]
+  | _ => false
+
+set_option maxHeartbeats 0 in
+#guard
+  let primes := [13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]
+  observesSuccessivePrimeBasis primes 1 && observesSuccessivePrimeBasis primes primes.prod
+
+/-- The public budget allows eleven distinct refinements even when the
+first issuance has only one owner, one lot and one class. -/
+private theorem successivePrimeBudget :
+    11 ≤ allocationRetryBudget (successivePrimeClasses [13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]) := by
+  decide +kernel
 
 end Legal.USTax.Corporate.FormationTests
