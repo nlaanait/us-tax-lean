@@ -5168,7 +5168,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             x.foreignAssetTransfer.isNone && x.inKindRedemption.isNone && x.stockConduitRedemption.isNone &&
             x.successiveIssue.isNone && x.investment.subsidiaryStructure.isNone &&
             x.investment.underlyingEntities.isNone && original.all (fun p => p.propertyBarters.isNone &&
-              p.operatingPurchaseDebt.isNone && p.expenseSchedule.isNone)
+              p.operatingPurchaseDebt.isNone)
           let operating := (original.flatMap (·.lots) |>.map (·.value)).sum
           let belowInvestmentThreshold := originalRemains && e.portfolioBeforePayment.any (fun portfolio =>
             a.totalPrice + portfolio.otherAssetsValue ≤ 4 * operating)
@@ -8682,7 +8682,7 @@ def barterAndSeparateIssue (p : Transferor) : Option (Transferor × Transferor) 
     let stockLots := p.lots.filter (·.id != swapLot.id)
     if !reconcilesBarterIndependentPrice p ||
         contract.surrenderedKind == .usMoney || swapLot.exposure == .money ||
-        !p.preferredIssues.isEmpty || stockLots.any (fun lot => lot.value == 0 || lot.exposure == .money) ||
+        !p.preferredIssues.isEmpty || stockLots.any (fun lot => lot.value == 0) ||
         p.nominalForQualification || p.avoidance || p.pooledZeroValuePrice.isSome ||
         p.zeroValueFacts.isSome || p.restrictedServiceAwards.isSome || p.operatingPurchaseDebt.isSome ||
         p.investmentContract.isSome || p.investmentContractLots.isSome || p.investmentContractPrice.isSome ||
@@ -8724,9 +8724,11 @@ private def failedControlLandBarter (x : Exchange) (p : Transferor) :
   let [received] := p.distributedAssets.getD [] | return none
   let shares := p.issuedClasses.map (·.stockClass)
   if x.integration == .independent && barterContext x p && x.relatedAcquisition.isNone &&
-    x.distributions.isEmpty && x.cashUnderwritings.isEmpty && x.priorShareSurrender.isNone &&
+    x.distributions.isEmpty &&
+    x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory)) &&
+    x.priorShareSurrender.isNone &&
     x.awardPropertySubscription.isNone && x.stockConduitRedemption.isNone &&
-    !controls (x.parties.map (·.id)) x.holdings &&
+    !controls (x.parties.map (·.id) ++ x.cashUnderwritings.map (·.purchaser)) x.holdings &&
     contract.surrenderedKind == .usLand && contract.receivedKind == .usLand &&
     contract.surrenderedLot == lot.id && contract.receivedLot == received.lot &&
     contract.surrenderedLot != contract.receivedLot && contract.independentPrice.isNone &&
@@ -9289,11 +9291,16 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     s.timeline.isSome && s.purchasesBeforeCompanion == some true && afterIssue.isNone && group.isNone &&
     x.distributions.all (fun d => !ids.contains d.corporateTransferor && !ids.contains d.shareholder &&
       d.corporateTransferor != first.acquirer && d.shareholder != first.acquirer)
+  let separateUnderwrittenSales := !court && !adjustedControl && !x.cashUnderwritings.isEmpty &&
+    s.timeline.isSome && s.purchasesBeforeCompanion == some true && afterIssue.isNone && group.isNone &&
+    x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
+      !ids.contains u.purchaser && u.purchaser != first.acquirer)
   let mixedSeller := x.parties.any (fun p => ids.contains p.id && p.lots.length > 1 && (s.companionParty p).isSome)
   if s.sales.any (fun a => a.potentialAcquiringSource.isSome || a.potentialIssuingSource.isSome || a.proprietaryGroup.isSome) ||
       ((mixedSeller || parties.length != ids.length) && group.isNone && s.purchasesBeforeCompanion != some true && afterIssue.isNone) || x.foreignParty ||
       x.international.isSome || x.soleOwnerContribution.isSome ||
-      !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
+      !x.founderTransfers.isEmpty ||
+      (!x.cashUnderwritings.isEmpty && !separateUnderwrittenSales) ||
       ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales && !separateDistributedSales) ||
       x.integration != .independent || s.sales.any (·.standaloneTargetBlockPrices.isSome) then throw combinedIssue
   let saleDateHoldings ← if court then do
@@ -9310,7 +9317,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     else do
       if x.reorganizationPlan || x.assetPlan.isSome || x.bankruptcyStockForDebt || x.courtPayments.isSome ||
           x.courtG.isSome || x.courtRetainedConsideration.isSome || x.bankruptcyStockUsed.isSome then throw combinedIssue
-      if separateDistributedSales then pure []
+      if separateDistributedSales || separateUnderwrittenSales then pure []
       else if mixedSeller || s.hasTracedCompanionIssue x || afterIssue.isSome then courtOpeningHoldings x else pure x.holdings
   if let some t := s.timeline then
     let invalidDate := review .invalid "saleTimeline304" "§304(a),(c), Reg. §1.304-2(b)"
@@ -9329,7 +9336,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
           let later := s.sellsAfterIssue r.owner
           let atPurchase := if later then x.holdings else saleDateHoldings
           !calendarDate r.date || (if later then r.date < x.date else r.date > x.date) ||
-          ((separateCourtSales || separateDistributedSales) && (r.date == x.date || !saleSnapshotCoversDirectVotes r)) ||
+          ((separateCourtSales || separateDistributedSales || separateUnderwrittenSales) && (r.date == x.date || !saleSnapshotCoversDirectVotes r)) ||
           (afterIssue.isSome && (r.holdings.length != atPurchase.length || !atPurchase.all r.holdings.contains)) ||
           !s.validTable r.issuerBlocks || !s.validTable r.acquirerBlocks || r.holdings.isEmpty ||
           !(r.holdings.map (fun h => (h.owner,h.stockClass))).Nodup ||
@@ -9450,6 +9457,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
       date := snap.elim x.date (·.date), holdings := snap.elim saleDateHoldings (·.holdings), bankruptcyStockForDebt := false, bankruptcyStockUsed := none,
       reorganizationPlan := false, assetPlan := none, courtPayments := none, courtG := none,
       courtRetainedConsideration := none, courtTaxYears := none, distributions := [],
+      cashUnderwritings := [],
       qualified355ControlTable := none, ordinary355ControlTable := none, distributor355 := none}
     -- The earlier-year entry is private to a documented domestic cash purchase.
     -- The surrounding formation still enters through the 2025 evaluator.
@@ -9572,7 +9580,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     if let some why := rows.findSome? (fun (_,r) => r.deemedUncertainty) then
       return .stockPurchaseWithFormation (.stockSaleSeries rows) (.undeterminedLeg why)
   if s.jointFormationIssue.isSome && deemed.isEmpty then throw jointSeriesFacts
-  if companions.isEmpty then return .stockSaleSeries rows
+  if companions.isEmpty && x.cashUnderwritings.isEmpty then return .stockSaleSeries rows
   let parcels := s.sales.flatMap fun a =>
     let named := a.lot :: a.additionalTargetLots.getD []
     let p := x.parties.find? (·.id == a.owner)

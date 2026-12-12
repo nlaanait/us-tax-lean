@@ -3795,4 +3795,168 @@ theorem stockSaleSeries_withCompanionDistribution_settled :
     seriesDistTaxKey (seriesDistributionCase 1) = true := by
   constructor <;> cbv
 
+private def seriesUnderwritingCase (outside : Nat) : Exchange :=
+  let base := pairedDividends304
+  let snapHoldings := [⟨0, 0, 49, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 50, 1⟩]
+  let comp : Transferor := {
+    id := 3, lots := [asset 3 30000 3000], stockValue := 30000, issuedClasses := [⟨0, 300, 30000⟩] }
+  let after := snapHoldings ++ [⟨3, 0, 300, 1⟩, ⟨4, 0, 100, 1⟩] ++
+    (if outside == 0 then [] else [⟨5, 0, outside, 1⟩])
+  { base with
+    parties := base.parties ++ [comp]
+    holdings := after
+    cashUnderwritings := [⟨4, 9, 99, 10000, 0, 100, true, false, none⟩]
+    stockSaleSeries := base.stockSaleSeries.map fun s =>
+      let dated : SaleTimeline304 := {
+        snapshots := [⟨0, 20250601, s.issuerBlocks, s.acquirerBlocks, snapHoldings⟩,
+                      ⟨1, 20250602, s.issuerBlocks, s.acquirerBlocks, snapHoldings⟩]
+        finalIssuer := s.issuerBlocks, finalAcquirer := s.acquirerBlocks, years := [⟨2025, 1000, 2000⟩] }
+      { s with purchasesBeforeCompanion := some true, timeline := some dated } }
+
+private def seriesUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [_, _]) (.qualified [q3, q4])) =>
+    q3.owner == 3 && q3.aggregateStockBasis == 3000 &&
+    q4.owner == 4 && q4.aggregateStockBasis == 10000
+  | _ => false
+
+private def seriesUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [_, _]) (.taxable _ [t3, t4])) =>
+    t3.owner == 3 && t3.assetResults == [(3, 27000, 30000)] && t4.owner == 4
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Domestic dated §304 stock-sale series preceding an independent companion
+formation compose cleanly with disjoint qualified cash underwritings across
+80% and <80% control. -/
+theorem stockSaleSeries_withCashUnderwriting_settled :
+    seriesUnderwritingQualKey (seriesUnderwritingCase 0) = true ∧
+    seriesUnderwritingTaxKey (seriesUnderwritingCase 1) = true := by
+  constructor <;> cbv
+
+private def linkedAwardExpenseCase (avoid : Bool) : Exchange :=
+  let base := documentedFounderPrice false
+  let oblig : AssumedExpense := {
+    id := 911, price := 1000, expense := 1000, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := avoid,
+    allocation := .relativeValues, obligations := [oblig] }
+  let parties := base.parties.map fun p =>
+    if p.id != 0 then p else
+      { p with lots := [asset 0 9000 4000], deductibleDebt := 1000,
+               avoidance := avoid, expenseSchedule := some sched }
+  let ts := base.founderTransfers.map fun t =>
+    { t with serviceFacts := t.serviceFacts.map fun f =>
+      { f with restrictedIssuerAward := f.restrictedIssuerAward.map fun a =>
+        { a with priceExchange := a.priceExchange.map fun e =>
+          { e with independentClosingAfterFounderIssuance := false } } } }
+  { base with parties, founderTransfers := ts }
+
+private def linkedAwardExpenseKey (x : Exchange) (recog insideBasis stockBasis : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [f, _]) =>
+    match f.lots, f.founderServices with
+    | [fl], [svc] =>
+      match svc.restrictedAward with
+      | some a =>
+        fl.recognized == recog && fl.corporateBasis == insideBasis &&
+        f.aggregateStockBasis == stockBasis &&
+        svc.compensationIncome == 5000 && a.priceSection351 == some true
+      | none => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Original founders in a common award closing settle cleanly with itemized
+`expenseSchedule` deductible liabilities across §357(c)(3) exclusion (`avoid = false`)
+and §357(b) avoidance determination (`avoid = true`). -/
+theorem linkedAward_founderExpenseSchedule_settled :
+    linkedAwardExpenseKey (linkedAwardExpenseCase false) 0 4000 4000 = true ∧
+    linkedAwardExpenseKey (linkedAwardExpenseCase true) 1000 5000 4000 = true := by
+  constructor <;> cbv
+
+private def barterCashSubCase (s1 s2 : Nat) : Exchange :=
+  let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
+  let barter : BarterFacts := {
+    surrenderedLot := 1, receivedLot := 8,
+    surrenderedKind := .equipment, receivedKind := .equipment,
+    transferor := u, corporation := u, unrelated := some true,
+    independentPrice := some ⟨"sep-1", [6]⟩ }
+  let moneyLot : Lot := { id := 6, exposure := .money, value := 60, basis := 60, acquired := 20200101 }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 1 100 40, moneyLot], stockValue := 60, otherBoot := 100,
+    issuedClasses := [⟨0, 12, 60⟩],
+    distributedAssets := some [⟨8, 100, 60⟩],
+    propertyBarters := some [barter] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 2 (s1 * 5) 120], stockValue := s1 * 5,
+    issuedClasses := [⟨0, s1, s1 * 5⟩] }
+  { date := 20250630, parties := [p0, p1],
+    holdings := [⟨0, 0, 12, 1⟩, ⟨1, 0, s1, 1⟩, ⟨2, 0, s2, 1⟩] }
+
+private def barterCashSubQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.qualified [q0, q1]))) =>
+    swap.transferor.recognized == some 60 && swap.corporation.recognized == some 40 &&
+    q0.owner == 0 && q0.aggregateStockBasis == 60 &&
+    q0.lots.map (fun l => (l.lot, l.recognized, l.corporateBasis)) == [(6, 0, 60)] &&
+    q1.owner == 1
+  | _ => false
+
+private def barterCashSubTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.taxable _ [t0, t1]))) =>
+    swap.transferor.recognized == some 60 && swap.corporation.recognized == some 40 &&
+    t0.owner == 0 && t0.assetResults == [(6, 0, 60)] && t1.owner == 1
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- An independent documented equipment barter with a separate priced US-money stock
+subscription settles cleanly across 80% and <80% control without treating the money
+lot as zero-value shares. -/
+theorem barterAndSeparateCashSubscription_settled :
+    barterCashSubQualKey (barterCashSubCase 68 20) = true ∧
+    barterCashSubTaxKey (barterCashSubCase 67 21) = true := by
+  constructor <;> cbv
+
+private def failedControlLandBarterUnderwritingCase : Exchange :=
+  let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
+  let barter : BarterFacts := {
+    surrenderedLot := 1, receivedLot := 8,
+    surrenderedKind := .usLand, receivedKind := .usLand,
+    transferor := u, corporation := u, unrelated := some true }
+  let landLot : Lot := asset 1 100 20
+  let p0 : Transferor := {
+    id := 0, lots := [landLot], stockValue := 40, otherBoot := 60,
+    issuedClasses := [⟨0, 8, 40⟩],
+    distributedAssets := some [⟨8, 60, 20⟩],
+    propertyBarters := some [barter] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 2 255 100], stockValue := 255,
+    issuedClasses := [⟨0, 51, 255⟩] }
+  { date := 20250630, parties := [p0, p1],
+    holdings := [⟨0, 0, 8, 1⟩, ⟨1, 0, 51, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 21, 1⟩],
+    cashUnderwritings := [⟨2, 9, 99, 100, 0, 20, true, false, none⟩] }
+
+private def failedControlLandBarterUnderwritingKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.taxable _ [t1, t2]))) =>
+    swap.transferor.recognized == some 40 && swap.transferor.replacementBasis == some 20 &&
+    swap.corporation.recognized == some 0 && swap.corporation.replacementBasis == some 60 &&
+    t1.owner == 1 && t2.owner == 2
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A failed-control US-land barter composes cleanly with qualified cash
+underwritings when total transferor-plus-underwriter voting control remains
+below 80%. -/
+theorem failedControlLandBarter_withCashUnderwriting_settled :
+    failedControlLandBarterUnderwritingKey failedControlLandBarterUnderwritingCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

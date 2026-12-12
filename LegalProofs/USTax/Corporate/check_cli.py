@@ -1349,6 +1349,44 @@ def check_father_and_son(executable: Path) -> None:
             assert res79["status"] == "taxable", res79
             _, _, s79, p79 = paid_rows(res79)
             assert p79["priceSection351"] is False and s79["compensationIncome"] == 2000 * res79["amountDenominator"]
+        for avoid in (False, True):
+            exp_linked = deepcopy(candidate)
+            father_exp = exp_linked["parties"][0]
+            father_exp["lots"][0]["value"] = 9000
+            father_exp["deductibleDebt"] = 1000
+            father_exp["avoidance"] = avoid
+            father_exp["expenseSchedule"] = dict(
+                throughDate=20251231, tradeOrBusiness=False, avoidanceDetermination=avoid,
+                allocation="relativeValues",
+                obligations=[dict(id=911, price=1000, expense=1000, previouslyDeducted=0,
+                                  sellerPrice="closing", sellerMethod={"cash": {"paidThroughPrice": True}},
+                                  buyerMethod="cashPayment", payment={"dated": {"date": 20250630}},
+                                  expresslyAssumed=True, businessExpense=True)])
+            exp80 = cli_json([executable], input=json.dumps(exp_linked), text=True)
+            assert exp80["status"] == "qualified", exp80
+            eu80 = exp80["amountDenominator"]
+            ef80, _, es80, ep80 = paid_rows(exp80)
+            exp_recog = 1000 if avoid else 0
+            assert (ef80["lots"][0]["recognized"], ef80["lots"][0]["corporateBasis"]) == (
+                exp_recog * eu80, (4000 + exp_recog) * eu80), ef80
+            assert ef80["aggregateStockBasis"] == 4000 * eu80, ef80
+            assert ep80["priceSection351"] is True and es80["compensationIncome"] == 5000 * eu80, (ep80, es80)
+            below_exp = deepcopy(exp_linked)
+            below_exp["founderTransfers"][0]["shares"] = 30
+            below_exp["holdings"] = [
+                dict(owner=0, stockClass=0, shares=20, votesPerShare=1),
+                dict(owner=1, stockClass=0, shares=59, votesPerShare=1),
+                dict(owner=2, stockClass=0, shares=21, votesPerShare=1),
+            ]
+            for p_row, lot_v, held_n in zip(below_exp["parties"], (6000, 2900), (20, 59)):
+                p_row["stockValue"] = held_n * 100
+                p_row["lots"][0]["value"] = lot_v
+                p_row["issuedClasses"][0].update(shares=held_n, value=held_n * 100)
+            below_exp["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"]["postAwardTaxHoldings"] = below_exp["holdings"]
+            exp79 = cli_json([executable], input=json.dumps(below_exp), text=True)
+            assert exp79["status"] == "taxable", exp79
+            _, _, es79, ep79 = paid_rows(exp79)
+            assert ep79["priceSection351"] is False and es79["compensationIncome"] == 2000 * exp79["amountDenominator"]
         # Original founders in a linked award closing also settle with ordinary
         # tangible noncash property boot (§351(b), §351(f)/§311(b)).
         for boot_spec in (
@@ -3647,6 +3685,29 @@ def check_property_barters(executable: Path) -> None:
                 assert {p["subject"]["name"] for p in result["reporting"]["transferorStatements"]} == {"A","B"},result
             else:
                 assert owner["assetResults"] == [dict(lot=6,recognized=50,corporateBasis=60)],owner
+    for founder_shares in (68, 67):
+        price = founder_shares * 5
+        subscriber = dict(b, stockValue=price, lots=[lot(2, price, 120)],
+                          issuedClasses=[dict(stockClass=0, shares=founder_shares, value=price)])
+        holdings = [dict(owner=j, stockClass=0, shares=n, votesPerShare=1)
+                    for j, n in ((0, 12), (1, founder_shares), (2, 88 - founder_shares))]
+        money_sub = dict(two_prices, lots=[
+            two_prices["lots"][0],
+            dict(a["lots"][0], id=6, exposure="money", value=60, basis=60)])
+        for parties in ([money_sub, subscriber], [subscriber, money_sub]):
+            result = run(parties, holdings=holdings, reporting=dual_reporting)
+            assert result["status"] == "propertyBarters", result
+            swap, = result["barters"]
+            assert (swap["owner"], swap["surrenderedLot"], swap["receivedLot"]) == (0, 1, 8), swap
+            assert (swap["transferor"]["recognized"], swap["corporation"]["recognized"]) == (60, 30), swap
+            stock_issue = result["companion"]
+            assert stock_issue["status"] == ("qualified" if founder_shares == 68 else "taxable"), stock_issue
+            owner = next(p for p in stock_issue["postings"] if p["owner"] == 0)
+            if founder_shares == 68:
+                assert [(p["lot"], p["recognized"], p["corporateBasis"]) for p in owner["lots"]] == [(6, 0, 60)], owner
+                assert {p["subject"]["name"] for p in result["reporting"]["transferorStatements"]} == {"A", "B"}, result
+            else:
+                assert owner["assetResults"] == [dict(lot=6, recognized=0, corporateBasis=60)], owner
     # Stock and equipment pay for the same parcel, so there is no second
     # exchange to split off. Section 1031 remains a live issue for realty.
     shared = dict(a,lots=[lot(1,100,20)],stockValue=40,otherBoot=60,
@@ -3842,6 +3903,31 @@ def check_property_barters(executable: Path) -> None:
     solo_post, = solo_uw_out["companion"]["postings"]
     assert (solo_post["owner"], solo_post["aggregateStockBasis"]) == (2, 200), solo_post
     assert len(solo_uw_out["reporting"]["transferorStatements"]) == 1 and solo_uw_out["reporting"]["corporationStatement"], solo_uw_out
+    land_fc = dict(
+        barter_seller,
+        lots=[lot(1, 100, 20)],
+        stockValue=40, otherBoot=60,
+        issuedClasses=[dict(stockClass=0, shares=8, value=40)],
+        distributedAssets=[dict(lot=8, value=60, basis=20)],
+        propertyBarters=[dict(barter_seller["propertyBarters"][0], surrenderedKind="usLand", receivedKind="usLand")])
+    land_s = dict(b, stockValue=255, lots=[lot(2, 255, 100)],
+                  issuedClasses=[dict(stockClass=0, shares=51, value=255)])
+    land_uw = run(
+        [land_fc, land_s],
+        holdings=[dict(owner=0, stockClass=0, shares=8, votesPerShare=1),
+                  dict(owner=1, stockClass=0, shares=51, votesPerShare=1),
+                  dict(owner=2, stockClass=0, shares=20, votesPerShare=1),
+                  dict(owner=3, stockClass=0, shares=21, votesPerShare=1)],
+        cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=100,
+                                stockClass=0, shares=20, agent=True, transitory=False)],
+        reporting=uw_rep)
+    assert land_uw["status"] == "propertyBarters" and land_uw["untracedContracts"] == [], land_uw
+    lswap, = land_uw["barters"]
+    assert (lswap["transferor"]["recognized"], lswap["transferor"]["replacementBasis"]) == (40, 20), lswap
+    assert (lswap["corporation"]["recognized"], lswap["corporation"]["replacementBasis"]) == (0, 60), lswap
+    assert land_uw["companion"]["status"] == "taxable", land_uw
+    assert [r["owner"] for r in land_uw["companion"]["postings"]] == [1, 2], land_uw
+    assert land_uw["reporting"]["corporationStatement"] is None, land_uw
     print("Two-party barter amounts, realty use, control, filing, untraced and separate contracts passed")
 
 
@@ -6010,6 +6096,37 @@ def check_related_and_liabilities(executable: Path) -> None:
                           distributions=[dict(corporateTransferor=3, shareholder=0, stockClass=0, shares=150)],
                           stockSaleSeries=dist_series)
     assert bad_dist_series["code"] == "combinedRelatedAcquisition", bad_dist_series
+    for outsider_share in (False, True):
+        uw_cap = (
+            [dict(owner=0, stockClass=0, shares=49, votesPerShare=1),
+             dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+             dict(owner=2, stockClass=0, shares=50, votesPerShare=1),
+             dict(owner=3, stockClass=0, shares=300, votesPerShare=1),
+             dict(owner=4, stockClass=0, shares=100, votesPerShare=1)] +
+            ([dict(owner=5, stockClass=0, shares=1, votesPerShare=1)] if outsider_share else []))
+        uw_eq = dict(dist_eq, stockValue=300000,
+                     lots=[dict(dist_eq["lots"][0], value=300000)],
+                     issuedClasses=[dict(stockClass=0, shares=300, value=300000)])
+        uw_rep = dict(dist_rep, transferors=[t for t in dist_rep["transferors"] if t["owner"] != 4] +
+                      [dict(owner=4, taxpayer=dict(name="4", ownReturn=44))])
+        uw_res = run(sale, parties=sellers+[uw_eq], holdings=uw_cap,
+                     cashUnderwritings=[dict(purchaser=4, underwriter=9, cashLot=99, cash=100000,
+                                             stockClass=0, shares=100, agent=True, transitory=False)],
+                     stockSaleSeries=dist_series, reporting=uw_rep)
+        assert uw_res["status"] == "stockPurchaseWithFormation", uw_res
+        assert uw_res["formation"]["status"] == ("taxable" if outsider_share else "qualified"), uw_res
+        ur = uw_res["reporting"]
+        assert ur["deemedReview"] is None and ur["deemedContribution"]["corporationStatement"]["property"]["other"] == dict(marketValue=5000, adjustedBasis=1000), ur
+        if not outsider_share:
+            assert ur["corporationStatement"]["property"]["other"] == dict(marketValue=400000, adjustedBasis=140000), ur
+            assert [s["subject"]["ownReturn"] for s in ur["transferorStatements"]] == [33, 44], ur
+        else:
+            assert ur["corporationStatement"] is None, ur
+    bad_uw_series = run(sale, parties=sellers+[uw_eq], holdings=uw_cap,
+                        cashUnderwritings=[dict(purchaser=0, underwriter=9, cashLot=99, cash=100000,
+                                                stockClass=0, shares=100, agent=True, transitory=False)],
+                        stockSaleSeries=dist_series)
+    assert bad_uw_series["code"] == "combinedRelatedAcquisition", bad_uw_series
 
     # A later award for one share changes 400/500 to 400/501 only when
     # the employee owns it for tax at issue. Both earlier cash sales are fixed.
