@@ -11328,8 +11328,8 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
       x.stockConduitRedemption.isSome || x.cashDebtPurchase.isSome || x.cashNoncorporateInterestPurchase.isSome ||
       x.cashNoncorporateInterestPurchases.isSome || x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome then throw successiveScope
   let clean := fun (p : Transferor) =>
-    p.stockValue > 0 && p.nonqualifiedPreferred+p.cash+p.otherBoot+p.services+p.accruedInterest+
-      p.nonsecurityClaim+p.debt+p.deductibleDebt == 0 && p.purchaseNote.isNone &&
+    p.stockValue > 0 && p.nonqualifiedPreferred+p.otherBoot+p.services+p.accruedInterest+
+      p.nonsecurityClaim == 0 && p.purchaseNote.isNone &&
       p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone && p.expenseSchedule.isNone &&
       p.preferredIssues.isEmpty && !(p.nominalForQualification) && !p.lots.isEmpty
   if !(x.parties.all clean && s.parties.all clean) then throw successiveScope

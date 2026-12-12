@@ -2690,4 +2690,49 @@ theorem soleOwner_mixedDeductibleAndAvoidance_settled :
     soleOwnerAvoidanceKey soleOwnerDeductibleAvoidanceCase = true := by
   constructor <;> cbv
 
+private def successiveBootDebtCase : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 70, cash := 20, debt := 10,
+    issuedClasses := [⟨0, 70, 70⟩] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 1 10 4], stockValue := 10,
+    issuedClasses := [⟨0, 10, 10⟩] }
+  let s0 : Transferor := {
+    id := 0, lots := [⟨10, .security 20 0, 70, 0, true, 20250630⟩],
+    stockValue := 60, cash := 10, issuedClasses := [⟨0, 60, 60⟩] }
+  let s1 : Transferor := {
+    id := 1, lots := [⟨12, .security 20 0, 10, 0, true, 20250630⟩],
+    stockValue := 10, issuedClasses := [⟨0, 10, 10⟩] }
+  let s2 : Transferor := {
+    id := 2, lots := [asset 2 30 12], stockValue := 30,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let succ : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := 20250630,
+    sequenceReference := "Rev. Rul. 2003-51 closing registers with boot and debt",
+    stockDeliveries := [⟨0, 0, none, 10, 70⟩, ⟨1, 0, none, 12, 10⟩],
+    parties := [s0, s1, s2],
+    holdings := [⟨0, 0, 60, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 30, 1⟩, ⟨3, 0, 10, 1⟩] }
+  { date := 20250630, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [p0, p1],
+    holdings := [⟨0, 0, 70, 1⟩, ⟨1, 0, 10, 1⟩, ⟨4, 0, 20, 1⟩],
+    successiveIssue := some succ }
+
+private def successiveBootDebtKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.successiveIssue _ none (.qualified [q0, _]) (.qualified [r0, _, _])) =>
+    match q0.lots, r0.lots, q0.exchangeGain, r0.exchangeGain with
+    | [ql], [rl], some qg, some rg =>
+      qg.total == 20 && ql.corporateBasis == 60 && q0.aggregateStockBasis == 30 &&
+      rg.total == 10 && rl.corporateBasis == 40 && r0.aggregateStockBasis == 30
+    | _, _, _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A qualifying Rev. Rul. 2003-51 successive §351 exchange with §351(b) cash boot and
+§357(a) assumed debt in Step 1 and cash boot in Step 2 settles cleanly, carrying exact
+§358 basis (`40 + 20 - 20 - 10 = 30`) into Step 2 (`30 + 10 - 10 = 30`). -/
+theorem successiveIssue_cashBootAndDebt_settled :
+    successiveBootDebtKey successiveBootDebtCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

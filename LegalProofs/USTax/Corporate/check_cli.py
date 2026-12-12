@@ -11041,6 +11041,87 @@ def check_investment_instruments(executable: Path) -> None:
                 adjustedBasis=original_report["amountDenominator"]),result
             assert condition["successorFiling"]["corporationStatement"] is None,result
         observed_input_pairs[key] = [[int(v) for v in amounts],at_eighty]
+    # Qualifying Rev. Rul. 2003-51 successive §351 transfers with ordinary cash
+    # boot (§351(b)) and assumed counted/deductible liabilities (§357, §358(h)).
+    boot_p0 = dict(prototype, id=0, stockValue=70, cash=20, debt=10,
+                   lots=[dict(prototype["lots"][0], id=0, value=100, basis=40, exposure=ordinary(1))],
+                   issuedClasses=[dict(stockClass=0, shares=70*share_multiple, value=70)])
+    boot_p1 = dict(prototype, id=1, stockValue=10, cash=0,
+                   lots=[dict(prototype["lots"][0], id=1, value=10, basis=4, exposure=ordinary(2))],
+                   issuedClasses=[dict(stockClass=0, shares=10*share_multiple, value=10)])
+    boot_s0 = dict(prototype, id=0, stockValue=60, cash=10,
+                   lots=[second_stock(10, 70)],
+                   issuedClasses=[dict(stockClass=0, shares=60*share_multiple, value=60)])
+    boot_s1 = dict(prototype, id=1, stockValue=10, cash=0,
+                   lots=[second_stock(12, 10)],
+                   issuedClasses=[dict(stockClass=0, shares=10*share_multiple, value=10)])
+    boot_s2 = dict(prototype, id=2, stockValue=30, cash=0,
+                   lots=[dict(prototype["lots"][0], id=13, value=30, basis=12, exposure=ordinary(7))],
+                   issuedClasses=[dict(stockClass=0, shares=30*share_multiple, value=30)])
+    boot_reporting = dict(gift_reporting, acquirer=dict(name="FirstCorp", ownReturn=20),
+                          transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 1)])
+    boot_succ = dict(firstIssuer=20, secondIssuer=21, secondDate=template["date"],
+        sequenceReference="Same-day successive closing with boot and liabilities",
+        stockDeliveries=[dict(owner=0, stockClass=0, lot=10, shares=70*share_multiple),
+                         dict(owner=1, stockClass=0, lot=12, shares=10*share_multiple)],
+        parties=[boot_s0, boot_s1, boot_s2],
+        holdings=[holding(0, 60), holding(1, 10), holding(2, 30), outsider(3, 100, 80)],
+        investment=template["investment"],
+        reporting=dict(gift_reporting, acquirer=dict(name="SecondCorp", ownReturn=21),
+                       transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 1, 2)]))
+    boot_case = dict(template, integration="qualifiedSuccessive", agreementDate=20250601,
+        parties=[boot_p0, boot_p1],
+        holdings=[holding(0, 70), holding(1, 10), outsider(4, 80, 80)],
+        reporting=boot_reporting,
+        successiveIssue=boot_succ)
+    boot_res = cli_json([executable], input=json.dumps(boot_case), text=True)
+    assert boot_res["status"] == "successiveIssue" and boot_res["qualificationReview"] is None, boot_res
+    bu = boot_res["amountDenominator"]
+    f0 = next(r for r in boot_res["originalFormation"]["postings"] if r["owner"] == 0)
+    assert f0["exchangeGain"]["total"] == 20 * bu and f0["lots"][0]["corporateBasis"] == 60 * bu, f0
+    assert f0["aggregateStockBasis"] == 30 * bu, f0
+    s0 = next(r for r in boot_res["successorFormation"]["postings"] if r["owner"] == 0)
+    assert s0["exchangeGain"]["total"] == 10 * bu and s0["lots"][0]["corporateBasis"] == 40 * bu, s0
+    assert s0["aggregateStockBasis"] == 30 * bu, s0
+    rep1 = boot_res["reporting"]
+    assert rep1["actualReview"] is None and rep1["corporationStatement"]["property"]["recognized"] == dict(
+        marketValue=100 * rep1["amountDenominator"], adjustedBasis=40 * rep1["amountDenominator"]), rep1
+    rep2 = rep1["successorFiling"]
+    assert rep2["corporationStatement"]["property"]["recognized"] == dict(
+        marketValue=70 * rep2["amountDenominator"], adjustedBasis=30 * rep2["amountDenominator"]), rep2
+    # §357(c) excess debt in Step 1 produces gain 10, inside basis 50, carried stock basis 0 into Step 2.
+    excess_case = dict(boot_case,
+        parties=[dict(boot_p0, stockValue=50, cash=0, debt=50,
+                      issuedClasses=[dict(stockClass=0, shares=50*share_multiple, value=50)]), boot_p1],
+        holdings=[holding(0, 50), holding(1, 10), outsider(4, 60, 80)],
+        successiveIssue=dict(boot_succ,
+            stockDeliveries=[dict(owner=0, stockClass=0, lot=10, shares=50*share_multiple),
+                             dict(owner=1, stockClass=0, lot=12, shares=10*share_multiple)],
+            parties=[dict(boot_s0, stockValue=50, cash=0, lots=[second_stock(10, 50)],
+                          issuedClasses=[dict(stockClass=0, shares=50*share_multiple, value=50)]), boot_s1, boot_s2],
+            holdings=[holding(0, 50), holding(1, 10), holding(2, 30), outsider(3, 90, 80)]))
+    excess_res = cli_json([executable], input=json.dumps(excess_case), text=True)
+    assert excess_res["status"] == "successiveIssue" and excess_res["qualificationReview"] is None, excess_res
+    eu = excess_res["amountDenominator"]
+    ef0 = next(r for r in excess_res["originalFormation"]["postings"] if r["owner"] == 0)
+    es0 = next(r for r in excess_res["successorFormation"]["postings"] if r["owner"] == 0)
+    assert ef0["exchangeGain"]["section357c"] == 10 * eu and ef0["lots"][0]["corporateBasis"] == 50 * eu, ef0
+    assert ef0["aggregateStockBasis"] == 0 and es0["lots"][0]["corporateBasis"] == 0 and es0["aggregateStockBasis"] == 0, (ef0, es0)
+    # §357(c)(3) deductible debt + §358(h) exception carries adjusted basis into Step 2
+    # (interacting with §362(e)(2) loss duplication and election when carried basis > $70 FMV).
+    for ex_flag, elect_362, corp_basis, stock_basis in ((True, False, 70, 70), (True, True, 80, 60), (False, False, 70, 60)):
+        ded_case = dict(boot_case, reporting=None, parties=[
+            dict(boot_p0, cash=20, debt=0, deductibleDebt=10, transferredBusinessException=ex_flag,
+                 lots=[dict(boot_p0["lots"][0], basis=90)]), boot_p1],
+            successiveIssue=dict(boot_succ, reporting=None,
+                parties=[dict(boot_s0, reduceStock=elect_362), boot_s1, boot_s2]))
+        ded_res = cli_json([executable], input=json.dumps(ded_case), text=True)
+        du = ded_res["amountDenominator"]
+        df0 = next(r for r in ded_res["originalFormation"]["postings"] if r["owner"] == 0)
+        ds0 = next(r for r in ded_res["successorFormation"]["postings"] if r["owner"] == 0)
+        assert df0["aggregateStockBasis"] == (80 if ex_flag else 70) * du, df0
+        assert ds0["lots"][0]["corporateBasis"] == corp_basis * du, ds0
+        assert ds0["aggregateStockBasis"] == stock_basis * du, ds0
     def position(owner,stock_class,count,votes=1):
         return dict(owner=owner,stockClass=stock_class,shares=int(count*share_multiple),votesPerShare=votes)
 
