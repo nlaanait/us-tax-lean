@@ -2475,4 +2475,53 @@ theorem controlledContingentRatable_isolates_companion_and_filing :
     controlledVariantIsolated 79 = true ∧ controlledVariantIsolated 80 = true := by
   constructor <;> cbv
 
+private def partialContractOnwardCase (inc : Nat) (serviceOnward identified : Bool) : Exchange :=
+  let p0 : Transferor := {
+    id := 0,
+    lots := [⟨0, .preciousMetal 79 (some false), 81, 9, true, 20200101⟩, asset 1 9 9],
+    stockValue := 72,
+    investmentContract := some ⟨19970608, true, true, true, true⟩,
+    investmentContractLots := some [0] }
+  let p1 : Transferor := { id := 1, lots := [asset 2 1 1], stockValue := 13 }
+  let p2 : Transferor := { id := 2, lots := [asset 3 1 1], stockValue := 7 }
+  let t0 : FounderShareTransfer := {
+    payer := 0, recipient := 1, shares := 18, purpose := .gift, giftTaxBasisIncrease := 1,
+    sourceContract := if identified then some .historical else none,
+    sourceIdentification := if identified then some (.certificate "H-1") else none }
+  let t1 : FounderShareTransfer :=
+    if serviceOnward then {
+      payer := 1, recipient := 2, shares := 6, purpose := .compensation, sourceTransfer := some 0,
+      serviceFacts := some { serviceRecipient := .payingFounder, expense := some .ordinaryCurrent } }
+    else {
+      payer := 1, recipient := 2, shares := 6, purpose := .gift, giftTaxBasisIncrease := inc,
+      sourceTransfer := some 0 }
+  { date := 20250630,
+    parties := [p0, p1, p2],
+    holdings := [⟨0, 0, 72, 1⟩, ⟨1, 0, 13, 1⟩, ⟨2, 0, 7, 1⟩],
+    founderTransfers := [t0, t1],
+    investment := { laterDiversification := true } }
+
+/-- An onward gift with a §1015(d) gift-tax basis increase over an unidentified mixed pool
+defers to `founderGiftPoolIdentification` (and rejects increases above gift FMV), while an
+onward service transfer over a mixed contract either requests lot identification or settles once
+the root block is identified. -/
+theorem partialContract_onwardGiftAndService_settled :
+    (match assessFormation (partialContractOnwardCase 1 false false) with
+     | .ok (.pendingFounderGiftPools [pool] r (.mixed _ _)) =>
+       r.code == "founderGiftPoolIdentification" && pool.onwardGifts == [⟨1, 0, 1, 2, 6, 6⟩]
+     | _ => false) = true ∧
+    (match assessFormation (partialContractOnwardCase 7 false false) with
+     | .error r => r.kind == .invalid && r.code == "giftAdjustmentValue"
+     | _ => false) = true ∧
+    (match assessFormation (partialContractOnwardCase 0 true false) with
+     | .ok (.pendingFounderGift _ r (.mixed _ _)) =>
+       r.code == "founderContractGiftIdentification"
+     | _ => false) = true ∧
+    (match assessFormation (partialContractOnwardCase 0 true true) with
+     | .ok (.mixed _ ts) =>
+       ts.any (fun row => row.owner == 1 &&
+         row.founderServices.any (fun s => s.compensationIncome == 6 && s.payingFounderDeduction == some 6))
+     | _ => false) = true := by
+  repeat (first | constructor | decide +kernel | cbv)
+
 end Legal.USTax.Corporate.FormationTests

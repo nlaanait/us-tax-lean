@@ -3678,8 +3678,6 @@ private def contractPriceInvalid := review .invalid "contractPrice" "§351(b),(e
   "reconcile the covered cash, property, assumed debt and issued shares to both transfers"
 private def contractPriceMissing := review .missing "contractPriceTrace" "§351(b),(e), §§358, 362"
   "identify the covered cash, distributed property, assumed debts or stock classes"
-private def contractSplitIssue := review .gap "partialInvestmentContract" "TRA 1997 §1002(b)(2), §351(e)(1)"
-  "trace the original property and stock bases through a linked ownership change or additional transfer obligation"
 
 private def validateContractPrice (p : Transferor) : Except FormationReview Unit := do
   let some c := p.investmentContractPrice | return ()
@@ -4408,7 +4406,7 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
   let tracedDisposition := x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome
   let provedControlRegister := x.integration == .independent ||
     (x.integration == .bindingSale && tracedDisposition)
-  let directSplit := directContractSplit && provedControlRegister
+  let directSplit := provedControlRegister
   let mut splits := []
   if directSplit then
     for p in contributors do
@@ -4487,13 +4485,11 @@ private def formProportionate (x : Exchange) (otherContributions : List Position
           dualContractPending := dualContractPending ++ [{row with section351Trace := trace}]
     else if excluded.contains p.id && exempt.contains p.id then
       if !directSplit then
-        if directContractSplit && x.integration == .qualifiedSuccessive then
+        if x.integration == .qualifiedSuccessive then
           throw (review .missing "successiveContractControl" "§351(a), §368(c), Rev. Rul. 2003-51"
             "identify the successive closing and both control registers, including the original shares tendered at the next issue")
-        if directContractSplit && x.integration == .bindingSale && !tracedDisposition then
-          throw (review .missing "bindingContractDisposition" "§351(a), §368(c), TRA 1997 §1002(b)(2)"
-            "identify the binding disposition, the matching pre-issue or original-issue share block, and payment separately from the two contract prices")
-        throw contractSplitIssue
+        throw (review .missing "bindingContractDisposition" "§351(a), §368(c), TRA 1997 §1002(b)(2)"
+          "identify the binding disposition, the matching pre-issue or original-issue share block, and payment separately from the two contract prices")
       let (covered,rest) ← match splits.lookup p.id with
         | some pair => pure pair
         | none => splitContractParty p x.date
@@ -5185,6 +5181,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
           linked := some (tax,otherOwners,!nominal && controls (otherOwners ++ originals) tax)
   let invalidContractSource := review .invalid "founderContractSource" "§§1012, 1015; Reg. §1.351-1(b)"
     "identify an original historical or current-law stock block of the transferred class"
+  let invalidGiftAdjustment := review .invalid "giftAdjustmentValue" "§351(h)(3), §1015" "invalid gift-tax basis increase"
   if transfers.any (fun (t,_) => (t.sourceContract.isSome && t.sourceTransfer.isSome) ||
       t.sourceContract.isSome != t.sourceIdentification.isSome ||
       t.sourceIdentification.any (!·.valid)) then throw invalidContractSource
@@ -5203,7 +5200,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
         parentClass == cls && parent.recipient == t.payer && parent.shares == t.shares
   let untracedSequence := independentGifts && transfers.length > 1 && !rootGifts.isEmpty &&
     indexedGifts.all (fun ((t,_),i) => t.sourceContract.isNone &&
-      (if t.sourceTransfer.isSome then t.giftTaxBasisIncrease == 0 || wholeGiftChain
+      (if t.sourceTransfer.isSome then true
        else !indexedGifts.any (fun ((other,_),j) => j < i && other.recipient == t.payer) &&
         original.any (fun p => p.id == t.payer && p.investmentContractLots.isSome &&
           !p.investmentContractPrice.any (·.firstAcquiredStock.isSome))))
@@ -5283,6 +5280,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
           else some (origin,remaining,c)
         let some (origin,remaining,c) := available | throw invalidContractSource
         let gross ← allocate c.value t.shares c.shares
+        if t.giftTaxBasisIncrease > gross then throw invalidGiftAdjustment
         root := origin
         balances := (source,remaining-t.shares) :: balances
         onward := onward ++ [(root,(⟨i,source,t.payer,t.recipient,t.shares,gross⟩ : FounderOnwardGift))]
@@ -5389,7 +5387,9 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     let wholeIssuedPool := !earlier && !pool.isEmpty && t.shares == (pool.map (·.shares)).sum
     if t.sourceContract.isNone && t.sourceTransfer.isNone && !wholeIssuedPool &&
         (pool.any (·.contract == some .consolidated) || (earlier && pool.any (·.contract.isSome))) then
-      return .pendingFounderGift ⟨t.payer,t.recipient,cls,t.shares,value,none,none⟩ basisIdentification first
+      if t.purpose == .gift then
+        return .pendingFounderGift ⟨t.payer,t.recipient,cls,t.shares,value,none,none⟩ basisIdentification first
+      throw basisIdentification
     let mut selection : List (FounderBlock × Nat) := []
     if wholeIssuedPool then
       selection := pool.map fun b => (b,b.shares)
@@ -5415,7 +5415,9 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
         let upper ← atEnds dearer cheaper
         let bounds : FounderGiftBasisTrace := ⟨t.payer,t.recipient,cls,t.shares,value,some ⟨lower,upper⟩,
           some ⟨min value lower,min value upper⟩⟩
-        return .pendingFounderGift bounds basisIdentification first
+        if t.purpose == .gift then
+          return .pendingFounderGift bounds basisIdentification first
+        throw basisIdentification
     else
       let some source := pool.head?.orElse (fun _ => blocks.find? candidate)
         | throw (review .invalid "founderSourceBlock" "§1012; Reg. §1.351-1(b)" "identified source block was not issued or previously received by the payer")
@@ -5466,7 +5468,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
     if part.any (fun (gain,loss) => gift > 0 &&
         t.giftTaxBasisIncrease > value - max paid
           (if itemizedWholeReceipt then wholeGiftLoss.getD loss else gain)) then
-      throw (review .invalid "giftAdjustmentValue" "§351(h)(3), §1015" "invalid gift-tax basis increase")
+      throw invalidGiftAdjustment
     let mut posting : Option AwardPosting83 := none
     let mut uncharacterizedAwardBasis := false
     blocks := blocks.map fun b => Id.run do

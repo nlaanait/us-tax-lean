@@ -10673,8 +10673,14 @@ def check_investment_instruments(executable: Path) -> None:
     child_tax = deepcopy(onward)
     child_tax["founderTransfers"][1]["giftTaxBasisIncrease"] = 1
     pending_child_tax = cli_json([executable],input=json.dumps(child_tax),text=True)
-    assert (pending_child_tax["kind"],pending_child_tax["code"]) == (
-        "gap","partialInvestmentContract"),pending_child_tax
+    assert pending_child_tax["status"] == "pendingFounderGiftPools",pending_child_tax
+    assert pending_child_tax["basisReview"]["code"] == "founderGiftPoolIdentification",pending_child_tax
+    assert [(g["shares"],g["grossGift"]) for g in pending_child_tax["giftPools"][0]["onwardGifts"]] == [
+        (3,3*pending_child_tax["amountDenominator"])],pending_child_tax
+    over_fmv_child = deepcopy(child_tax)
+    over_fmv_child["founderTransfers"][1]["giftTaxBasisIncrease"] = 4
+    invalid_child_tax = cli_json([executable],input=json.dumps(over_fmv_child),text=True)
+    assert (invalid_child_tax["kind"],invalid_child_tax["code"]) == ("invalid","giftAdjustmentValue"),invalid_child_tax
     for root_adjustment,addition in product((0,1),(0,1)):
         exhausted = deepcopy(onward)
         for owner, shares in ((0,0),(1,1),(2,101)):
@@ -10752,8 +10758,33 @@ def check_investment_instruments(executable: Path) -> None:
         dict(onward["founderTransfers"][1],purpose="compensation",
              serviceFacts=dict(serviceRecipient="payingFounder",expense="ordinaryCurrent"))])
     unresolved_service = cli_json([executable],input=json.dumps(linked_service),text=True)
-    assert (unresolved_service["kind"],unresolved_service["code"]) == (
-        "gap","partialInvestmentContract"),unresolved_service
+    assert unresolved_service["status"] == "pendingFounderGift",unresolved_service
+    assert unresolved_service["basisReview"]["code"] == "founderContractGiftIdentification",unresolved_service
+    assert unresolved_service["originalFormation"]["status"] == "mixed",unresolved_service
+    identified_service = dict(linked_service,founderTransfers=[
+        dict(linked_service["founderTransfers"][0],sourceContract="historical",
+             sourceIdentification=dict(certificate=dict(delivered="H-1"))),
+        linked_service["founderTransfers"][1]])
+    settled_service = cli_json([executable],input=json.dumps(identified_service),text=True)
+    assert settled_service["status"] == "mixed",settled_service
+    units = settled_service["amountDenominator"]
+    payer_row = next(p for p in settled_service["qualifiedPostings"] + settled_service["taxablePostings"]
+                     if p["owner"] == 1)
+    svc, = payer_row["founderServices"]
+    evt, = payer_row["outgoingFounderTransfers"]
+    assert (svc["serviceRecipient"], svc["compensationIncome"], svc["payingFounderDeduction"]) == (
+        "payingFounder", 3*units, 3*units),settled_service
+    assert evt["payerBasis"] + evt["payerRealizedGain"] == 3*units,settled_service
+    untraced_service = dict(linked_service,founderTransfers=[
+        dict(linked_service["founderTransfers"][0],purpose="compensation",giftTaxBasisIncrease=0,
+             serviceFacts=dict(serviceRecipient="payingFounder",expense="ordinaryCurrent"))],
+        parties=[dict(linked_service["parties"][0],stockValue=82),
+                 dict(linked_service["parties"][1],stockValue=19),
+                 dict(linked_service["parties"][2],stockValue=1)],
+        holdings=[dict(h,shares=n) for h,n in zip(linked_service["holdings"],(82,19,1))])
+    missing_service_id = cli_json([executable],input=json.dumps(untraced_service),text=True)
+    assert (missing_service_id["kind"],missing_service_id["code"]) == (
+        "missing","founderContractGiftIdentification"),missing_service_id
     # Economic entitlements of 8.1 and 1.9 shares do not create
     # fractional voting shares. A single documented share combines the remainders.
     proportional_donee = dict(b,stockValue=20,lots=[dict(b["lots"][0],value=10,exposure=metals[0][0])])
