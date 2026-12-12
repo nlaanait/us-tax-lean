@@ -1553,6 +1553,38 @@ def check_v1_transfers(executable: Path):
     assert (invalid_sched["kind"],invalid_sched["code"]) == ("invalid","assumedExpenseSchedule"), invalid_sched
     invalid_358h = run([owner25,dict(deductible,nonexcepted358hAmount=21)],reg)
     assert (invalid_358h["kind"],invalid_358h["code"]) == ("invalid","inconsistent358hAmount"), invalid_358h
+    # Mixed counted liabilities and §357(c)(3) deductible liabilities on the
+    # same pooled zero-value transfer settle once the pooled price is documented.
+    mixed_debt_base = dict(deductible, stockValue=65, cash=0, otherBoot=0, bootBasisToCorporation=None,
+        debt=15, debtAllocation=[[1, 0], [3, 0], [4, 10], [6, 5]], deductibleDebt=20,
+        issuedClasses=[dict(stockClass=3, shares=15, value=65)])
+    mixed_missing = run([owner25, dict(mixed_debt_base, pooledZeroValuePrice=None)], reg)
+    assert (mixed_missing["kind"], mixed_missing["code"]) == ("missing", "missingPooledZeroValuePrice"), mixed_missing
+    for exempt, expected_stock in ((True, 115), (False, 95)):
+        mixed_debt = dict(mixed_debt_base, transferredBusinessException=exempt,
+            nonexcepted358hAmount=0 if exempt else 20,
+            expenseSchedule=whole_business if exempt else schedule)
+        mixed_ok = run([owner25, mixed_debt], reg, audit=True)
+        assert mixed_ok["status"] == "qualified" and gain(mixed_ok, 0) == 0, mixed_ok
+        mu = mixed_ok["amountDenominator"]
+        mrow = next(r for r in mixed_ok["postings"] if r["owner"] == 1)
+        assert mrow["exchangeGain"]["total"] == 0, mrow
+        assert mrow["aggregateStockBasis"] == expected_stock * mu, mrow
+        assert mrow["reduction358h"] == (0 if exempt else 20) * mu, mrow
+        assert {l["lot"]: l["corporateBasis"] for l in mrow["lots"]} == {
+            1: 14 * mu, 3: 6 * mu, 4: 50 * mu, 6: 30 * mu}, mrow
+    # Excess counted debt + §357(c)(3) deductible debt on a pooled transfer
+    # enters the §357(c) excess-debt pending-range path without spurious worthlessLot.
+    excess_mixed = dict(deductible, lots=[lot(4, 60, 10), lot(6, 40, 20), lot(1, 0, 5), lot(3, 0, 5)],
+        stockValue=25, cash=0, otherBoot=0, bootBasisToCorporation=None,
+        debt=55, debtAllocation=[[1, 0], [3, 0], [4, 35], [6, 20]], deductibleDebt=20,
+        transferredBusinessException=True, expenseSchedule=whole_business,
+        issuedClasses=[dict(stockClass=3, shares=15, value=25)])
+    excess_ok = run([owner25, excess_mixed], reg, audit=True)
+    assert excess_ok["status"] == "qualifiedGainPending", excess_ok
+    ep, = excess_ok["pendingPostings"]
+    assert ep["settlementReview"]["code"] == "pooledZeroValueExcessAllocation", ep
+    assert ep["exchangeGain"]["section357c"] == 15 * excess_ok["amountDenominator"], ep
     # The proved §357(b) finding treats the full $20 expense obligation
     # as money. Independent allocation predicts gain min(10,24)+min(10,16).
     for elect, reverse in product((False,True),repeat=2):

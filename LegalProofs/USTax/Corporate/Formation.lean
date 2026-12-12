@@ -1717,7 +1717,7 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
     if !p.completeZeroShareTrace then throw zeroExchangeEvidence
     -- Rev. Rul. 68-55 allocates each pooled category by relative FMV.
     -- A single valued parcel already identifies the entire noncash price.
-    let deductibleTerms := p.deductibleDebt > 0 && p.debt == 0 &&
+    let deductibleTerms := p.deductibleDebt > 0 &&
       p.expenseSchedule.all (fun e => !e.avoidanceDetermination && e.obligations.all (fun o =>
         o.sellerPrice == .closing && o.expresslyAssumed && o.previouslyDeducted == 0 && o.price == o.expense))
     let singleInvestmentRegime := p.investmentContractLots.all fun ids =>

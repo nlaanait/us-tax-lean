@@ -2735,4 +2735,49 @@ theorem successiveIssue_cashBootAndDebt_settled :
     successiveBootDebtKey successiveBootDebtCase = true := by
   cbv
 
+private def pooledZeroMixedDebtCase : Exchange :=
+  let owner0 : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 78, 100⟩] }
+  let oblig : AssumedExpense := {
+    id := 911, price := 10, expense := 10, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := true, avoidanceDetermination := false,
+    allocation := .residual [(4, 5), (6, 5), (1, 6), (3, 6)],
+    obligations := [oblig] }
+  let holder : Transferor := {
+    id := 1,
+    lots := [asset 1 0 35, asset 3 0 15, asset 4 60 50, asset 6 40 30],
+    stockValue := 75, debt := 15, deductibleDebt := 10,
+    debtAllocation := [(1, 0), (3, 0), (4, 10), (6, 5)],
+    expenseSchedule := some sched,
+    transferredBusinessException := some true,
+    allowableLossLots := [1, 3],
+    zeroValueFacts := some [⟨1, .exchangedForStockAsPackage [1, 3] [(1, 2)], none⟩, ⟨3, .conveyed, none⟩],
+    pooledZeroValuePrice := some ⟨[4, 6], "Executed pooled agreement with mixed debt"⟩,
+    issuedClasses := [⟨3, 15, 75⟩] }
+  { date := 20250630, parties := [owner0, holder],
+    holdings := [⟨0, 0, 78, 1⟩, ⟨1, 1, 2, 1⟩, ⟨1, 3, 15, 0⟩, ⟨2, 0, 20, 1⟩] }
+
+private def pooledZeroMixedDebtKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [_, h]) =>
+    match h.lots, h.exchangeGain with
+    | [l1, l3, l4, l6], some g =>
+      g.total == 0 && h.aggregateStockBasis == 115 &&
+      l1.corporateBasis == 14 && l3.corporateBasis == 6 &&
+      l4.corporateBasis == 50 && l6.corporateBasis == 30
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A pooled zero-value §351 exchange carrying both counted assumed liabilities and
+§357(c)(3) deductible liabilities settles cleanly with §362(e)(2) inside-basis reduction
+and preserved `§358` aggregate stock basis. -/
+theorem pooledZeroValue_mixedCountedAndDeductibleDebt_settled :
+    pooledZeroMixedDebtKey pooledZeroMixedDebtCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests
