@@ -3415,4 +3415,188 @@ theorem pooledZeroValue_avoidanceDebt_settled :
     pooledZeroAvoidanceKey pooledZeroAvoidanceCase = true := by
   cbv
 
+private def conduitUnderwritingDirectCase (extraShares : Nat) : Exchange :=
+  let blocks : List ConduitStockBlock := [
+    ⟨0, 0, 1, some 50, 1⟩,
+    ⟨1, 1, 1, some 60, 1⟩,
+    ⟨2, 2, 1, none, 0⟩]
+  let p3 : Transferor := {
+    id := 3, lots := [asset 3 300 120],
+    stockValue := 300, issuedClasses := [⟨0, 12, 300⟩] }
+  let r : StockConduitRedemption := {
+    character := .shareholderExchange, acquirer := 40, stockClass := 0, sourceIssuer := 50,
+    sourceIssue := 0, sourceSharesOutstanding := 3, departing := 2,
+    redeemedBlock := 10, redeemedShares := 2, redemptionDate := 20250301,
+    blocks := blocks, equalizingCash := 0, companionIssueAfterSwap := some true }
+  let baseHoldings := [⟨0, 0, 1, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 2, 1⟩, ⟨3, 0, 12, 1⟩, ⟨4, 0, 4, 1⟩]
+  let hs := if extraShares == 0 then baseHoldings else baseHoldings ++ [⟨5, 0, extraShares, 1⟩]
+  { date := 20250228, parties := [p3],
+    holdings := hs,
+    cashUnderwritings := [⟨4, 90, 99, 100, 0, 4, true, false, none⟩],
+    stockConduitRedemption := some r }
+
+private def conduitUnderwritingSeparateCase : Exchange :=
+  let blocks : List ConduitStockBlock := [
+    ⟨0, 0, 1, some 50, 1⟩,
+    ⟨1, 1, 1, some 60, 1⟩,
+    ⟨2, 2, 1, none, 0⟩]
+  let p0 : Transferor := {
+    id := 0, lots := [⟨0, .security 50 0, 100, 50, true, 20240101⟩],
+    stockValue := 100, issuedClasses := [⟨0, 1, 100⟩] }
+  let p1 : Transferor := {
+    id := 1, lots := [⟨1, .security 50 0, 100, 60, true, 20240101⟩],
+    stockValue := 100, issuedClasses := [⟨0, 1, 100⟩] }
+  let p2 : Transferor := {
+    id := 2, lots := [⟨2, .security 50 0, 100, 70, true, 20240101⟩],
+    stockValue := 100, issuedClasses := [⟨0, 2, 100⟩] }
+  let p3 : Transferor := {
+    id := 3, lots := [asset 3 300 120],
+    stockValue := 300, issuedClasses := [⟨0, 12, 300⟩] }
+  let r : StockConduitRedemption := {
+    character := .separateSteps, acquirer := 40, stockClass := 0, sourceIssuer := 50,
+    sourceIssue := 0, sourceSharesOutstanding := 3, departing := 2,
+    redeemedBlock := 10, redeemedShares := 2, redemptionDate := 20250301,
+    blocks := blocks, equalizingCash := 0 }
+  { date := 20250228, parties := [p0, p1, p2, p3],
+    holdings := [⟨0, 0, 1, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 2, 1⟩, ⟨3, 0, 12, 1⟩, ⟨4, 0, 4, 1⟩],
+    cashUnderwritings := [⟨4, 90, 99, 100, 0, 4, true, false, none⟩],
+    stockConduitRedemption := some r }
+
+private def conduitUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockConduitRedemption red none (some (.qualified [c3, c4])) none none) =>
+    red.character == .shareholderExchange &&
+    c3.owner == 3 && c3.aggregateStockBasis == 120 &&
+    c4.owner == 4 && c4.aggregateStockBasis == 100
+  | _ => false
+
+private def conduitUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockConduitRedemption red none (some (.taxable _ [t3, t4])) none none) =>
+    red.character == .shareholderExchange &&
+    t3.owner == 3 && t4.owner == 4 && t4.stockCost == 100
+  | _ => false
+
+private def conduitUnderwritingSepKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockConduitRedemption red (some (.qualified [s0, s1, s2, s3, s4])) none none none) =>
+    red.character == .separateSteps &&
+    s0.owner == 0 && s1.owner == 1 && s2.owner == 2 && s3.owner == 3 &&
+    s4.owner == 4 && s4.aggregateStockBasis == 100
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic traced stock-conduit (*Kuper*) redemptions compose cleanly with
+disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across both the
+direct-companion arm (80% vs <80% control) and the separate-steps arm. -/
+theorem stockConduitRedemption_withCashUnderwriting_settled :
+    conduitUnderwritingQualKey (conduitUnderwritingDirectCase 0) = true ∧
+    conduitUnderwritingTaxKey (conduitUnderwritingDirectCase 1) = true ∧
+    conduitUnderwritingSepKey conduitUnderwritingSeparateCase = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def courtDistributionUnderwritingCase (outside : Nat) : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 90, cash := 10,
+    issuedClasses := [⟨0, 90, 90⟩] }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 20,
+    assets := [⟨0, 20, 8⟩], claim := some ⟨30, 25, false, true, none, some true⟩ }
+  { date := 20250630, parties := [debtor],
+    holdings := [⟨0, 0, 40, 1⟩, ⟨3, 0, 30, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 20 + outside, 1⟩],
+    distributions := [⟨0, 3, 0, 30, none⟩],
+    cashUnderwritings := [⟨1, 7, 8, 10, 0, 10, true, false, none⟩],
+    bankruptcyStockForDebt := true, courtPayments := some [pay],
+    courtRetainedConsideration := some [0] }
+
+private def courtDistUnderwritingKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some false) [c] (.qualified [d, buyer])) =>
+    c.assets.map (·.recognized) == [some 12] &&
+    d.owner == 0 && d.lots.map (·.recognized) == [10] &&
+    d.lots.map (·.corporateBasis) == [42] && d.aggregateStockBasis == 32 &&
+    buyer.owner == 1 && buyer.lots.map (·.recognized) == [0] && buyer.aggregateStockBasis == 10
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic ordinary §351(e)(2) court plans combining §351(c)(1) retained-share
+distributions with disjoint Reg. §1.351-1(a)(3) qualified cash underwritings settle
+cleanly across creditor slices, retained postings, and restored control. -/
+theorem courtPlan_distributionAndCashUnderwriting_settled :
+    courtDistUnderwritingKey (courtDistributionUnderwritingCase 0) = true := by
+  cbv
+
+private def successiveExpenseAvoidanceCase : Exchange :=
+  let oblig : AssumedExpense := {
+    id := 911, price := 20, expense := 20, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := true,
+    allocation := .relativeValues, obligations := [oblig] }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 80, deductibleDebt := 20,
+    avoidance := true, expenseSchedule := some sched, issuedClasses := [⟨0, 80, 80⟩] }
+  let s0 : Transferor := {
+    id := 0, lots := [⟨10, .security 20 0, 80, 0, true, 20250630⟩],
+    stockValue := 80, issuedClasses := [⟨0, 80, 80⟩] }
+  let s2 : Transferor := {
+    id := 2, lots := [asset 13 20 12], stockValue := 20, issuedClasses := [⟨0, 20, 20⟩] }
+  let succ : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := 20250630,
+    sequenceReference := "Rev. Rul. 2003-51 with Step 1 itemized §357(b) expense",
+    stockDeliveries := [⟨0, 0, none, 10, 80⟩],
+    parties := [s0, s2],
+    holdings := [⟨0, 0, 80, 1⟩, ⟨2, 0, 20, 1⟩] }
+  { date := 20250630, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [p0],
+    holdings := [⟨0, 0, 80, 1⟩, ⟨4, 0, 20, 1⟩],
+    successiveIssue := some succ }
+
+private def successiveExpenseAvoidanceKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.successiveIssue _ none (.qualified [q0]) (.qualified [r0, _])) =>
+    q0.owner == 0 && q0.lots.map (·.recognized) == [20] &&
+    q0.lots.map (·.corporateBasis) == [60] && q0.aggregateStockBasis == 40 &&
+    r0.owner == 0 && r0.lots.map (·.corporateBasis) == [40] && r0.aggregateStockBasis == 40
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Qualifying Rev. Rul. 2003-51 successive §351 transfers settle itemized
+`expenseSchedule` deductible liabilities (including §357(b) `avoidanceDetermination = true`)
+and carry the exact post-§358(a)/(h)/§357(b) stock basis into Step 2. -/
+theorem successiveIssue_withExpenseScheduleAvoidance_settled :
+    successiveExpenseAvoidanceKey successiveExpenseAvoidanceCase = true := by
+  cbv
+
+private def continuingCouponOnlyUnderwritingCase : Exchange :=
+  let bond : DatedIssuerSecurity := {
+    issuer := 9, instrument := 7, purchasedOn := 20250101, holdingPeriodStart := 20250102,
+    openingBasis := 500, principal := .outstanding, accruals := [⟨20250102, 20⟩] }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 60 25], stockValue := 60 }
+  let p1 : Transferor := {
+    id := 1, lots := [], stockValue := 0, accruedInterest := 20,
+    issuerDebtFacts := some { datedSecurity := some bond, interestPreviouslyIncluded := some 5 } }
+  { date := 20250630, parties := [p0, p1],
+    holdings := [⟨0, 0, 60, 1⟩, ⟨1, 0, 20, 1⟩, ⟨2, 0, 20, 1⟩],
+    cashUnderwritings := [⟨2, 9, 99, 20, 0, 20, true, false, none⟩] }
+
+private def continuingCouponOnlyKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [q0, q1, q2]) =>
+    q0.owner == 0 && q0.aggregateStockBasis == 25 &&
+    q1.owner == 1 && q1.lots.isEmpty &&
+    (q1.issuerDebt.bind (·.security)).any (fun s => s.currentInterest == some 15 && s.excludedInterestStock == 20) &&
+    q2.owner == 2 && q2.aggregateStockBasis == 20
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Pure post-purchase continuing coupon-only creditors (§351(d)(3), zero property lots)
+compose cleanly with disjoint Reg. §1.351-1(a)(3) qualified cash underwritings. -/
+theorem continuingCouponOnly_withCashUnderwriting_settled :
+    continuingCouponOnlyKey continuingCouponOnlyUnderwritingCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

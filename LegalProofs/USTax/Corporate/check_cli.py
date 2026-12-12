@@ -9098,9 +9098,47 @@ def check_zero_value_and_issuer_debt(executable: Path) -> None:
             else:
                 assert uw_res["status"] == "taxable", uw_res
                 u_t = next(p for p in uw_res["postings"] if p["owner"] == 1)
-                assert u_t["assetResults"] == [dict(lot=31, recognized=78, corporateBasis=100)], u_t
+                assert (u_t["lots"][0]["recognized"], u_t["lots"][0]["corporateBasis"]) == (78, 100) if "lots" in u_t else u_t["assetResults"] == [dict(lot=31, recognized=78, corporateBasis=100)], u_t
                 assert u_t["issuerDebt"]["security"]["currentInterest"] == 85, u_t
                 assert uw_res["reporting"]["corporationStatement"] is None, uw_res
+        # Pure post-purchase §351(d)(3) continuing coupon-only creditor (no property lots)
+        # also composes with disjoint Reg. §1.351-1(a)(3) qualified cash underwritings.
+        coupon_only = dict(uw_holder,
+            lots=[], stockValue=0, cash=0, otherBoot=0, debt=0, deductibleDebt=0,
+            accruedInterest=20,
+            issuerDebtFacts=dict(
+                datedSecurity=dict(post_terms, openingBasis=500, accruals=[dict(accruedOn=20250102, amount=20)]),
+                interestPreviouslyIncluded=5))
+        uw_co_rep = dict(report,
+                         classes=[dict(stockClass=0, venue="neither", valuePerShare=1)],
+                         transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 2)])
+        for open_shares in (60, 59):
+            co_ex = dict(template,
+                         parties=[uw_opener, coupon_only],
+                         holdings=[dict(owner=o, stockClass=0, shares=n, votesPerShare=1)
+                                   for o, n in ((0, open_shares), (1, 20), (2, 20), (3, 60 - open_shares)) if n > 0],
+                         cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=20,
+                                                 stockClass=0, shares=20, agent=True, transitory=False)],
+                         reporting=uw_co_rep)
+            co_res = cli_json([executable], input=json.dumps(co_ex), text=True)
+            if open_shares == 60:
+                assert co_res["status"] == "qualified", co_res
+                co_c = next(p for p in co_res["postings"] if p["owner"] == 1)
+                assert co_c["lots"] == [] and co_c["issuerDebt"]["security"]["currentInterest"] == 15, co_c
+                assert co_res["reporting"]["corporationStatement"] and {
+                    s["subject"]["name"] for s in co_res["reporting"]["transferorStatements"]} == {"0", "2"}, co_res["reporting"]
+            else:
+                assert co_res["status"] == "taxable", co_res
+                co_t = next(p for p in co_res["postings"] if p["owner"] == 1)
+                assert co_t["assetResults"] == [] and co_t["issuerDebt"]["security"]["currentInterest"] == 15, co_t
+                assert co_res["reporting"]["corporationStatement"] is None, co_res
+        co_bad = cli_json([executable], input=json.dumps(dict(template,
+            parties=[uw_opener, coupon_only],
+            holdings=[dict(owner=0, stockClass=0, shares=60, votesPerShare=1),
+                      dict(owner=1, stockClass=0, shares=40, votesPerShare=1)],
+            cashUnderwritings=[dict(purchaser=1, underwriter=9, cashLot=99, cash=20,
+                                    stockClass=0, shares=20, agent=True, transitory=False)])), text=True)
+        assert co_bad["code"] == "issuerSecurityInteraction", co_bad
         excess = assess(dict(terms,openingBasis=39))
         assert excess["review"]["code"] == "purchasedArrearsBasis"
         assert excess["excludedInterestStock"] == 60
@@ -9217,6 +9255,29 @@ def check_court_plan(executable: Path) -> None:
     assert run(dict(txn, cashUnderwritings=[dict(subscription, agent=False, transitory=False)]))["code"] == "partialBankruptcy"
     assert run(dict(txn, reorganizationPlan=True))["code"] == "partialBankruptcy"
     assert run(dict(txn, holdings=[holding(0,70),holding(1,11),holding(2,20)]))["code"] == "partialBankruptcy"
+    # Domestic ordinary §351(e)(2) court plans combining §351(c)(1) retained-share
+    # distributions with disjoint Reg. §1.351-1(a)(3) qualified cash underwritings.
+    for outside, through_agent in product((0, 1), (False, True)):
+        dist_hs = [holding(0,40), holding(3,30), holding(1,10), holding(2,20+outside)]
+        dist_txn = dict(base, parties=[debtor], holdings=dist_hs,
+                        courtPayments=[payment(0,1,20,8)], courtRetainedConsideration=[0],
+                        distributions=[dict(corporateTransferor=0, shareholder=3, stockClass=0, shares=30)],
+                        cashUnderwritings=[dict(subscription, agent=through_agent, transitory=not through_agent)],
+                        reporting=report)
+        dist_out = cli_json([executable, "--v1"], input=json.dumps(dist_txn), text=True)
+        assert dist_out["status"] == "courtPlan" and dist_out["typeG"] is False, dist_out
+        dist_rem = dist_out["remainingExchange"]
+        assert dist_rem["status"] == ("taxable" if outside else "qualified"), dist_rem
+        if not outside:
+            d0 = next(r for r in dist_rem["postings"] if r["owner"] == 0)
+            d1 = next(r for r in dist_rem["postings"] if r["owner"] == 1)
+            assert d0["aggregateStockBasis"] == 40 * dist_out["amountDenominator"] and d1["aggregateStockBasis"] == 10 * dist_out["amountDenominator"], dist_rem
+            assert dist_out["reporting"]["corporationStatement"] is not None, dist_out["reporting"]
+            assert {r["subject"]["name"] for r in dist_out["reporting"]["transferorStatements"]} == {"0", "1"}, dist_out["reporting"]
+        else:
+            assert dist_out["reporting"]["corporationStatement"] is None, dist_out["reporting"]
+    assert run(dict(txn, holdings=[holding(0,40),holding(1,40),holding(2,20)],
+                    distributions=[dict(corporateTransferor=0, shareholder=1, stockClass=0, shares=30)]))["code"] == "partialBankruptcy"
     for expected, fields in (
         ("courtHoldings", dict(holdings=[holding(0,80), holding(0,20)])),
         ("courtIssuedClass", dict(courtPayments=[dict(transfer, stockClass=7)])),
@@ -11534,6 +11595,60 @@ def check_investment_instruments(executable: Path) -> None:
     assert uw_step2_79["qualificationReview"]["code"] == "successiveIssueInteraction", uw_step2_79
     assert uw_step2_79["controlFindings"]["originalContributors"] is True, uw_step2_79
     assert uw_step2_79["controlFindings"]["successorContributors"] is False, uw_step2_79
+    # Qualifying Rev. Rul. 2003-51 successive §351 transfers with itemized §357(c)(3)
+    # expenseSchedule (including §357(b) avoidanceDetermination=True) across Steps 1 and 2.
+    def sched_of(amount, avoidance=False):
+        return dict(throughDate=20251231, tradeOrBusiness=False, avoidanceDetermination=avoidance,
+                    allocation="relativeValues",
+                    obligations=[dict(id=911, price=amount, expense=amount, previouslyDeducted=0,
+                                      sellerPrice="closing", sellerMethod={"cash": {"paidThroughPrice": True}},
+                                      buyerMethod="cashPayment", payment={"dated": {"date": 20250630}},
+                                      expresslyAssumed=True, businessExpense=True)])
+    for avoid in (False, True):
+        exp_p0 = dict(prototype, id=0, stockValue=80, cash=0, deductibleDebt=20, avoidance=avoid,
+                      expenseSchedule=sched_of(20, avoidance=avoid),
+                      lots=[dict(prototype["lots"][0], id=0, value=100, basis=40, exposure=ordinary(1))],
+                      issuedClasses=[dict(stockClass=0, shares=80*share_multiple, value=80)])
+        exp_s0 = dict(prototype, id=0, stockValue=80, cash=0,
+                      lots=[second_stock(10, 80)],
+                      issuedClasses=[dict(stockClass=0, shares=80*share_multiple, value=80)])
+        exp_s2 = dict(prototype, id=2, stockValue=20, cash=0,
+                      lots=[dict(prototype["lots"][0], id=13, value=20, basis=12, exposure=ordinary(7))],
+                      issuedClasses=[dict(stockClass=0, shares=20*share_multiple, value=20)])
+        exp_rep1 = dict(gift_reporting, acquirer=dict(name="FirstCorp", ownReturn=20),
+                        transferors=[dict(owner=0, taxpayer=dict(name="0", ownReturn=0))])
+        exp_rep2 = dict(gift_reporting, acquirer=dict(name="SecondCorp", ownReturn=21),
+                        transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 2)])
+        exp_case = dict(template, integration="qualifiedSuccessive", agreementDate=20250601,
+                        parties=[exp_p0],
+                        holdings=[holding(0, 80), outsider(4, 80, 80)],
+                        reporting=exp_rep1,
+                        successiveIssue=dict(boot_succ,
+                            stockDeliveries=[dict(owner=0, stockClass=0, lot=10, shares=80*share_multiple)],
+                            parties=[exp_s0, exp_s2],
+                            holdings=[holding(0, 80), holding(2, 20), outsider(3, 100, 80)],
+                            reporting=exp_rep2))
+        exp_res = cli_json([executable], input=json.dumps(exp_case), text=True)
+        assert (exp_res["status"], exp_res.get("treatment")) == ("successiveIssue", "determined"), exp_res
+        assert exp_res["qualificationReview"] is None, exp_res
+        ed = exp_res["amountDenominator"]
+        e_q0 = exp_res["originalFormation"]["postings"][0]
+        e_r0 = next(r for r in exp_res["successorFormation"]["postings"] if r["owner"] == 0)
+        assert e_q0["lots"][0]["recognized"] == (20 if avoid else 0) * ed, e_q0
+        assert e_q0["aggregateStockBasis"] == 40 * ed, e_q0
+        assert e_r0["lots"][0]["corporateBasis"] == 40 * ed and e_r0["aggregateStockBasis"] == 40 * ed, e_r0
+        assert exp_res["reporting"]["corporationStatement"] is not None, exp_res["reporting"]
+        assert exp_res["reporting"]["successorFiling"]["corporationStatement"] is not None, exp_res["reporting"]
+    step2_exp_s2 = dict(exp_s2, stockValue=15, deductibleDebt=5, expenseSchedule=sched_of(5),
+                        issuedClasses=[dict(stockClass=0, shares=15*share_multiple, value=15)])
+    step2_exp = cli_json([executable], input=json.dumps(dict(exp_case,
+        successiveIssue=dict(exp_case["successiveIssue"],
+                             parties=[exp_s0, step2_exp_s2],
+                             holdings=[holding(0, 80), holding(2, 15), outsider(3, 95, 80)]))), text=True)
+    assert (step2_exp["status"], step2_exp.get("treatment")) == ("successiveIssue", "determined"), step2_exp
+    exp_79 = cli_json([executable], input=json.dumps(dict(exp_case,
+        holdings=[holding(0, 80), outsider(4, 80, 79)])), text=True)
+    assert (exp_79["treatment"], exp_79["qualificationReview"]["code"]) == ("ifSeparateSteps", "successiveIssueInteraction"), exp_79
     def position(owner,stock_class,count,votes=1):
         return dict(owner=owner,stockClass=stock_class,shares=int(count*share_multiple),votesPerShare=votes)
 

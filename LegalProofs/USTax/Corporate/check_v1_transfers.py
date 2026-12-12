@@ -2997,6 +2997,81 @@ def check_v1_transfers(executable: Path):
     missing = run([], cap, date=20250228, stockConduitRedemption=dict(conduit, character="unresolved"))
     assert missing["separateFormation"]["code"] == "independentRedemptionIssue"
 
+    # Domestic traced stock-conduit (Kuper) redemptions compose cleanly with
+    # disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across both
+    # direct-companion and separate-steps arms and their §1.351-3 filings.
+    cu_blocks = [
+        dict(owner=0, lot=0, shares=1, basis=50, redeemedSharesReceived=1),
+        dict(owner=1, lot=1, shares=1, basis=60, redeemedSharesReceived=1),
+        dict(owner=2, lot=2, shares=1, basis=None, redeemedSharesReceived=0),
+    ]
+    cu_parties = [
+        party(i, [dict(lot(i, 100, b), acquired=20240101,
+                       exposure={"security": dict(issuer=50, issue=0)})],
+              stockValue=100, issuedClasses=[dict(stockClass=0, shares=s, value=100)])
+        for i, b, s in ((0, 50, 1), (1, 60, 1), (2, 70, 2))
+    ] + [
+        party(3, [lot(3, 300, 120)], stockValue=300,
+              issuedClasses=[dict(stockClass=0, shares=12, value=300)])
+    ]
+    cu_rep = dict(
+        acquirer=dict(name="AcqCorp", ownReturn=9),
+        classes=[dict(stockClass=0, venue="neither", valuePerShare=25)],
+        transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 1, 2, 3, 4)],
+        completeAttachmentsOn=[], rulings=[], grandfatheredAgreement=False)
+    cu_rep_dir = dict(cu_rep, transferors=[t for t in cu_rep["transferors"] if t["owner"] in (3, 4)])
+    for through_agent, extra_out in product((True, False), (0, 1)):
+        cu_sub = dict(purchaser=4, underwriter=90, cashLot=99, cash=100, stockClass=0,
+                      shares=4, agent=through_agent, transitory=not through_agent)
+        cu_cap = [holding(0, 1), holding(1, 1), holding(2, 2), holding(3, 12), holding(4, 4)] + (
+            [holding(5, 1)] if extra_out else [])
+        cu_dir = dict(character="shareholderExchange", acquirer=40, stockClass=0, sourceIssuer=50,
+                      sourceIssue=0, sourceSharesOutstanding=3, departing=2, redeemedBlock=10,
+                      redeemedShares=2, redemptionDate=20250301, blocks=cu_blocks,
+                      equalizingCash=0, companionIssueAfterSwap=True)
+        res_dir = run([cu_parties[-1]], cu_cap, date=20250228,
+                      cashUnderwritings=[cu_sub], stockConduitRedemption=cu_dir, reporting=cu_rep_dir)
+        dc = res_dir["directCompanion"]
+        assert dc["status"] == ("taxable" if extra_out else "qualified"), res_dir
+        assert [r["owner"] for r in dc["postings"]] == [3, 4], dc
+        assert len(res_dir["reporting"]["transferorStatements"]) == (0 if extra_out else 2), res_dir["reporting"]
+
+        cu_sep = dict(cu_dir, character="separateSteps",
+                      separateDistribution=dict(distributedStockValue=100, departingStockBasis=40, exchangeTreatment302=True))
+        res_sep = run(cu_parties, cu_cap, date=20250228,
+                      cashUnderwritings=[cu_sub], stockConduitRedemption=cu_sep, reporting=cu_rep)
+        sf = res_sep["separateFormation"]
+        assert sf["status"] == "qualified" and [r["owner"] for r in sf["postings"]] == [0, 1, 2, 3, 4], res_sep
+        assert len(res_sep["reporting"]["transferorStatements"]) == 5, res_sep["reporting"]
+
+        res_unres = run(cu_parties, cu_cap, date=20250228,
+                        cashUnderwritings=[cu_sub], stockConduitRedemption=dict(cu_sep, character="unresolved"),
+                        reporting=cu_rep)
+        alts = res_unres["reporting"]["redemptionAlternatives"]
+        assert alts["shareholderExchange"]["issue"]["code"] == "redemptionCompanionTiming", alts
+        assert alts["separateSteps"]["statements"] is not None, alts
+        assert len(alts["separateSteps"]["statements"]["transferorStatements"]) == 5, alts
+
+    cu_cap0 = [holding(0, 1), holding(1, 1), holding(2, 2), holding(3, 12), holding(4, 4)]
+    cu_base = dict(character="unresolved", acquirer=40, stockClass=0, sourceIssuer=50,
+                   sourceIssue=0, sourceSharesOutstanding=3, departing=2, redeemedBlock=10,
+                   redeemedShares=2, redemptionDate=20250301, blocks=cu_blocks,
+                   equalizingCash=0, companionIssueAfterSwap=True)
+    for bad_uw in (
+        dict(purchaser=4, underwriter=90, cashLot=99, cash=100, stockClass=0, shares=4, agent=False, transitory=False),
+        dict(purchaser=0, underwriter=90, cashLot=99, cash=100, stockClass=0, shares=4, agent=True, transitory=False),
+    ):
+        bad_res = run(cu_parties, cu_cap0, date=20250228, cashUnderwritings=[bad_uw], stockConduitRedemption=cu_base)
+        assert bad_res["directCompanion"]["code"] == "inKindRedemptionInteraction", bad_res
+        assert bad_res["separateFormation"]["code"] == "inKindRedemptionInteraction", bad_res
+    foreign_cu = run([loss_asset], cu_cap0, date=20250228, foreignParty=True,
+                     international=inbound_facts,
+                     cashUnderwritings=[dict(purchaser=4, underwriter=90, cashLot=99, cash=100, stockClass=0,
+                                             shares=4, agent=True, transitory=False)],
+                     stockConduitRedemption=dict(cu_base, character="shareholderExchange",
+                                                 foreignScopeConfinedToLaterIssue=True))
+    assert foreign_cu["directCompanion"]["code"] == "inKindRedemptionInteraction", foreign_cu
+
     print("V1 connected transfers passed through the public CLI")
 
 

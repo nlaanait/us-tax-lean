@@ -2296,14 +2296,15 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
   -- excluded non-property under §351(d)(3), so it never shares Rev. Rul. 68-55
   -- boot allocation or §357(c) aggregate basis with the holder's separate
   -- domestic property exchange.
-  let purePostPurchaseCoupon := x.relatedAcquisition.isNone &&
+  let pureContinuingCoupon := x.relatedAcquisition.isNone &&
     s.principal == .outstanding && s.purchasedArrears == 0 &&
     !s.unresolvedPurchasedClaim && !p.nominalForQualification &&
-    p.stockValue > 0 && !p.lots.isEmpty &&
     p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
+  let purePostPurchaseCoupon := pureContinuingCoupon && p.stockValue > 0 && !p.lots.isEmpty
   if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty ||
       (!x.cashUnderwritings.isEmpty &&
-        !(purePostPurchaseCoupon && x.cashUnderwritings.all (fun u => u.underwriter != p.id && u.purchaser != p.id))) ||
+        !((purePostPurchaseCoupon || (pureContinuingCoupon && p.lots.isEmpty && p.stockValue == 0)) &&
+          x.cashUnderwritings.all (fun u => u.underwriter != p.id && u.purchaser != p.id))) ||
       (x.relatedAcquisition.isSome && separateSale.isNone) ||
       x.stockSaleSeries.isSome || x.assetPlan.isSome || x.courtPayments.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || p.investmentContract.isSome ||
@@ -8299,7 +8300,10 @@ private def courtUnderwritingIssuance (x : Exchange) (payments : List CourtPayme
       x.international.isSome || x.foreignAssetTransfer.isSome ||
       x.integration != .independent || x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
-      !x.distributions.isEmpty || !x.founderTransfers.isEmpty ||
+      x.distributions.any (fun d => x.cashUnderwritings.any (fun u =>
+        d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser ||
+        d.corporateTransferor == u.underwriter || d.shareholder == u.underwriter)) ||
+      !x.founderTransfers.isEmpty ||
       x.relatedAcquisition.isSome || x.stockSaleSeries.isSome || x.assetPlan.isSome ||
       !(x.cashUnderwritings.map (fun u => (u.purchaser,u.stockClass))).Nodup ||
       x.cashUnderwritings.any (fun u => (!u.agent && !u.transitory) ||
@@ -10151,15 +10155,18 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
         !r.blocks.any (fun block => block.owner == row.owner && block.owner != r.departing))) ||
       r.separateDistribution.any (fun facts =>
         facts.capitalContributionBasisIncrease.any (· > r.equalizingCash)) then throw issue
+  let participants := r.blocks.map (·.owner)
+  let others := x.parties.filter (fun p => !participants.contains p.id)
+  let domestic := !x.foreignParty && x.international.isNone
   let isolated := x.integration == .independent &&
     x.relatedAcquisition.isNone && x.inKindRedemption.isNone && x.soleOwnerContribution.isNone &&
     x.stockSaleSeries.isNone && !x.reorganizationPlan && x.assetPlan.isNone && !x.bankruptcyStockForDebt &&
     x.courtPayments.isNone && x.forwardTriangularMerger.isNone && x.foreignAssetTransfer.isNone &&
     x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
-    x.founderTransfers.isEmpty && x.cashUnderwritings.isEmpty
-  let participants := r.blocks.map (·.owner)
-  let others := x.parties.filter (fun p => !participants.contains p.id)
-  let domestic := !x.foreignParty && x.international.isNone
+    x.founderTransfers.isEmpty &&
+    (x.cashUnderwritings.isEmpty || (domestic && x.cashUnderwritings.all (fun u =>
+      u.principalResale.isNone && (u.agent || u.transitory) &&
+      !participants.contains u.underwriter && !participants.contains u.purchaser)))
   -- A documented later contribution to the domestic issuer can bring new
   -- property within United States tax jurisdiction. Its separate register
   -- contains no party to the shareholder swap.
@@ -10180,7 +10187,7 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
   let directTaxReview := if domestic then none else directRegime
   let directCompanion ← if r.character == .separateSteps then pure none
     else if let some why := directRegime then pure (some (.undeterminedLeg why))
-    else if others.isEmpty then pure none
+    else if others.isEmpty && x.cashUnderwritings.isEmpty then pure none
     else if r.companionIssueAfterSwap != some true || r.character != .shareholderExchange then
       pure (some (.undeterminedLeg redemptionCompanionTiming))
     else some <$> captureLeg (assessIndividualFormation {x with
@@ -11348,7 +11355,7 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
   let clean := fun (p : Transferor) =>
     p.stockValue > 0 && p.nonqualifiedPreferred+p.services+p.accruedInterest+
       p.nonsecurityClaim == 0 && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
-      p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone && p.expenseSchedule.isNone &&
+      p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone &&
       p.preferredIssues.isEmpty && !(p.nominalForQualification) && !p.lots.isEmpty
   if !(x.parties.all clean && s.parties.all clean) then throw successiveScope
   if x.parties.any (·.issuedClasses.isEmpty) ||
