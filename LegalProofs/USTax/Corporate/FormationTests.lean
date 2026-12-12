@@ -3292,4 +3292,127 @@ theorem successiveIssue_withCashUnderwriting_settled :
     successiveUnderwritingKey successiveUnderwritingCase = true := by
   cbv
 
+private def mergerUnderwritingCase (targetShares : Nat) : Exchange :=
+  let cash := 100 - targetShares
+  let t : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := targetShares, cash := cash }
+  let h : MergerShareholder := {
+    owner := 2, sharesReceived := targetShares, cash := cash, acquirerLots := [],
+    targetProperty := [], blocks := [⟨1, 100, 35, none⟩] }
+  let c : Transferor := {
+    id := 3, lots := [asset 3 20 12], stockValue := 20, issuedClasses := [⟨0, 10, 20⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true, shareholders := [h] }
+  { date := 20250630, reorganizationPlan := true, parties := [t, c],
+    holdings := [⟨2, 0, targetShares, 1⟩, ⟨3, 0, 10, 1⟩, ⟨4, 0, 20, 1⟩, ⟨8, 0, 100 - targetShares - 30, 1⟩],
+    cashUnderwritings := [⟨4, 9, 99, 40, 0, 20, true, false, none⟩],
+    assetPlan := some plan }
+
+private def mergerUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization p (some (.qualified [q3, q4]))) =>
+    p.reorganizationType == "A" && q3.owner == 3 && q3.aggregateStockBasis == 12 &&
+    q4.owner == 4 && q4.aggregateStockBasis == 40
+  | _ => false
+
+private def mergerUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization p (some (.taxable _ [t3, t4]))) =>
+    p.reorganizationType == "A" && t3.owner == 3 && t4.owner == 4
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Domestic direct Type A reorganizations compose cleanly with companion
+Reg. §1.351-1(a)(3) qualified cash underwritings across 80% and 79% control. -/
+theorem merger_withCashUnderwriting_settled :
+    mergerUnderwritingQualKey (mergerUnderwritingCase 50) = true ∧
+    mergerUnderwritingTaxKey (mergerUnderwritingCase 49) = true := by
+  constructor <;> cbv
+
+private def inKindRedemptionUnderwritingCase (holderShares : Nat) : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [⟨0, .security 20 2, 120, 20, true, 20200101⟩],
+    stockValue := 120, issuedClasses := [⟨0, 1, 120⟩] }
+  let c : Transferor := {
+    id := 2, lots := [asset 2 400 50], stockValue := 400, issuedClasses := [⟨0, 4, 400⟩] }
+  let r : InKindRedemption := {
+    contributor := 0, departing := 1, acquirer := 10, sourceIssuer := 20, sourceIssue := 2,
+    contributedLot := 0, redeemedBlock := 32, stockClass := 0, redeemedShares := 1,
+    redeemedBasis := 50, redemptionDate := 20251231, propertyValueAtRedemption := 120,
+    character := .unresolved, attributedSharesAfter := 0, qualifies355 := false,
+    personalPurchaseObligation := false, equalizingCash := 0, companionIssueAfterSwap := some true }
+  { date := 20250630, parties := [p0, c],
+    holdings := [⟨0, 0, holderShares, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 4, 1⟩, ⟨4, 0, 4, 1⟩],
+    cashUnderwritings := [⟨4, 9, 99, 100, 0, 4, true, false, none⟩],
+    inKindRedemption := some r }
+
+private def inKindUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.inKindRedemption .unresolved (some direct) (some separate) (some (.qualified [_, _, _]))
+      (some (.qualified [_, c4])) none none _) =>
+    direct.contributorRecognized == some 100 && separate.corporateGain == some 100 &&
+    c4.owner == 4 && c4.aggregateStockBasis == 100
+  | _ => false
+
+private def inKindUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.inKindRedemption .unresolved _ _ (some (.qualified [_, _, _]))
+      (some (.taxable _ [_, t4])) none none _) =>
+    t4.owner == 4 && t4.stockCost == 100
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic traced in-kind redemptions compose cleanly with disjoint
+Reg. §1.351-1(a)(3) qualified cash underwritings across direct-swap companions
+(at both 80% and <80% control) and the separate-steps formal issuance. -/
+theorem inKindRedemption_withCashUnderwriting_settled :
+    inKindUnderwritingQualKey (inKindRedemptionUnderwritingCase 2) = true ∧
+    inKindUnderwritingTaxKey (inKindRedemptionUnderwritingCase 3) = true := by
+  constructor <;> cbv
+
+private def pooledZeroAvoidanceCase : Exchange :=
+  let owner0 : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 78, 100⟩] }
+  let oblig : AssumedExpense := {
+    id := 911, price := 10, expense := 10, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := true,
+    allocation := .relativeValues, obligations := [oblig] }
+  let holder : Transferor := {
+    id := 1,
+    lots := [asset 1 0 35, asset 3 0 15, asset 4 60 50, asset 6 40 30],
+    stockValue := 70, debt := 20, deductibleDebt := 10, avoidance := true,
+    debtAllocation := [(1, 0), (3, 0), (4, 12), (6, 8)],
+    expenseSchedule := some sched,
+    allowableLossLots := [1, 3],
+    zeroValueFacts := some [⟨1, .exchangedForStockAsPackage [1, 3] [(1, 2)], none⟩, ⟨3, .conveyed, none⟩],
+    pooledZeroValuePrice := some ⟨[4, 6], "Executed pooled agreement with §357(b) avoidance debt"⟩,
+    issuedClasses := [⟨3, 15, 70⟩] }
+  { date := 20250630, parties := [owner0, holder],
+    holdings := [⟨0, 0, 78, 1⟩, ⟨1, 1, 2, 1⟩, ⟨1, 3, 15, 0⟩, ⟨2, 0, 20, 1⟩] }
+
+private def pooledZeroAvoidanceKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [_, h]) =>
+    match h.lots, h.exchangeGain with
+    | [l1, l3, l4, l6], some g =>
+      g.section357bApplies && g.section357bDeemedMoney == 30 && g.section357c == 0 &&
+      g.total == 20 && l1.recognized == 0 && l3.recognized == 0 &&
+      l4.recognized == 10 && l6.recognized == 10 &&
+      l4.corporateBasis == 60 && l6.corporateBasis == 40 && h.aggregateStockBasis == 120
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Pooled zero-value §351 exchanges settle cleanly with §357(b) tax-avoidance
+counted and deductible liabilities (including `avoidanceDetermination = true`). -/
+theorem pooledZeroValue_avoidanceDebt_settled :
+    pooledZeroAvoidanceKey pooledZeroAvoidanceCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

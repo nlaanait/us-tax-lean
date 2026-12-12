@@ -4159,6 +4159,41 @@ def check_authorities(executable: Path) -> None:
         assert (coupled["kind"],coupled["code"]) == ("gap","inKindRedemptionInteraction"), coupled
         stable = run([p],[4,1,1],inKindRedemption=dict(facts,character="unresolved"),reporting=report)["reporting"]
         assert stable["transferorStatements"] == [] and stable["corporationStatement"] is None,stable
+        # A disjoint Reg. §1.351-1(a)(3) qualified cash underwriting composes cleanly
+        # with both the direct-swap companion and separate-steps arms.
+        uw_comp = founder(2, 400, 50, issuedClasses=[dict(stockClass=0, shares=4, value=400)])
+        uw_sub = dict(purchaser=4, underwriter=9, cashLot=99, cash=100, stockClass=0,
+                      shares=4, agent=True, transitory=False)
+        uw_rep = dict(report,
+                      classes=[dict(stockClass=0, valuePerShare=25, venue="neither")],
+                      transferors=report["transferors"] + [
+                          dict(owner=2, taxpayer=dict(name="C2", ownReturn=2)),
+                          dict(owner=4, taxpayer=dict(name="UW", ownReturn=4))])
+        uw_qual = run([p, uw_comp], [], holdings=[dict(owner=0, stockClass=0, shares=2, votesPerShare=1),
+                                                    dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                                                    dict(owner=2, stockClass=0, shares=4, votesPerShare=1),
+                                                    dict(owner=4, stockClass=0, shares=4, votesPerShare=1)],
+                      cashUnderwritings=[uw_sub],
+                      inKindRedemption=dict(facts, character="unresolved", companionIssueAfterSwap=True),
+                      reporting=uw_rep)
+        assert uw_qual["status"] == "inKindRedemption", uw_qual
+        assert uw_qual["shareholderExchange"]["contributorRecognized"] == 100, uw_qual
+        assert uw_qual["separateSteps"]["corporateGain"] == 100, uw_qual
+        assert [(r["owner"], r["aggregateStockBasis"]) for r in uw_qual["directCompanion"]["postings"]] == [(2, 50), (4, 100)], uw_qual
+        assert [r["owner"] for r in uw_qual["separateFormation"]["postings"]] == [0, 2, 4], uw_qual
+        alts = uw_qual["reporting"]["redemptionAlternatives"]
+        assert alts["shareholderExchange"]["statements"]["corporationStatement"] is not None, alts
+        assert [s["subject"]["name"] for s in alts["shareholderExchange"]["statements"]["transferorStatements"]] == ["C2", "UW"], alts
+        assert alts["separateSteps"]["statements"]["corporationStatement"] is not None, alts
+        assert [s["subject"]["name"] for s in alts["separateSteps"]["statements"]["transferorStatements"]] == ["J", "C2", "UW"], alts
+        uw_tax = run([p, uw_comp], [], holdings=[dict(owner=0, stockClass=0, shares=3, votesPerShare=1),
+                                                   dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                                                   dict(owner=2, stockClass=0, shares=4, votesPerShare=1),
+                                                   dict(owner=4, stockClass=0, shares=4, votesPerShare=1)],
+                     cashUnderwritings=[uw_sub],
+                     inKindRedemption=dict(facts, character="unresolved", companionIssueAfterSwap=True))
+        assert uw_tax["directCompanion"]["status"] == "taxable", uw_tax
+        assert uw_tax["separateFormation"]["status"] == "qualified", uw_tax
 
     check_in_kind_redemption()
 
@@ -15379,6 +15414,61 @@ def check_direct_merger(executable: Path) -> None:
             reporting=direct_a_records,mode=mode)["reporting"]
         assert unresolved["actualReview"]["code"] == "compoundReporting",unresolved
         assert "merger-issue register" in unresolved["actualReview"]["message"],unresolved
+    # Direct Type A mergers compose cleanly with companion qualified cash underwritings
+    # across 80%/79% control, solo cash-underwriting companions, and §1.351-3 filings.
+    uw_merg_rep = dict(acquirer=dict(name="Acq", ownReturn=9),
+                       transferors=[dict(owner=1, taxpayer=dict(name="Tgt", ownReturn=1)),
+                                    dict(owner=3, taxpayer=dict(name="Comp", ownReturn=3)),
+                                    dict(owner=4, taxpayer=dict(name="UW", ownReturn=4))],
+                       classes=[dict(stockClass=0, valuePerShare=2, venue="neither")],
+                       rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    uw_sub = dict(purchaser=4, underwriter=9, cashLot=99, cash=40, stockClass=0, shares=20, agent=True, transitory=False)
+    for t_shares in (50, 49):
+        t_cash = 100 - t_shares
+        uw_t = party(1, 100, 40, t_shares, t_cash)
+        uw_h = holder(2, t_shares, t_cash, [block(1, 100, 50)])
+        uw_c = dict(party(3, 20, 12, 20, 0), issuedClasses=[dict(stockClass=0, shares=10, value=20)])
+        uw_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                       shareholders=[uw_h],
+                       targetPreDistributionHoldings=table([(1, t_shares), (3, 10), (4, 20), (8, 100 - t_shares - 30)]))
+        uw_res = run([uw_t, uw_c], [uw_h], [(2, t_shares), (3, 10), (4, 20), (8, 100 - t_shares - 30)],
+                     assetPlan=uw_plan, cashUnderwritings=[uw_sub], reporting=uw_merg_rep)
+        assert uw_res["merger"]["reorganizationType"] == "A", uw_res
+        if t_shares == 50:
+            assert uw_res["companion"]["status"] == "qualified", uw_res
+            assert [(r["owner"], r["aggregateStockBasis"]) for r in uw_res["companion"]["postings"]] == [(3, 12), (4, 40)], uw_res
+            assert uw_res["reporting"]["corporationStatement"] is None, uw_res
+            assert uw_res["reporting"]["actualReview"]["code"] == "compoundReporting", uw_res
+            assert {s["subject"]["name"] for s in uw_res["reporting"]["transferorStatements"]} == {"Comp", "UW"}, uw_res
+        else:
+            assert uw_res["companion"]["status"] == "taxable", uw_res
+            assert uw_res["reporting"].get("corporationStatement") is None, uw_res
+            assert uw_res["reporting"]["code"] == "compoundReporting", uw_res
+    c_uw_t = party(1, 98, 40, 98, 0)
+    c_uw_h = holder(2, 49, 0, [block(1, 98, 35)])
+    c_uw_c = dict(party(3, 22, 12, 22, 0), issuedClasses=[dict(stockClass=0, shares=11, value=22)])
+    c_uw_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                     shareholders=[c_uw_h],
+                     acquisitiveTransfer=dict(substantiallyAll=True, completeDistribution=True, votingStockFor368=True,
+                                              targetGroupAfter=dict(votes=dict(owned=49, outstanding=100),
+                                                                    value=dict(owned=49, outstanding=100))),
+                     targetPreDistributionHoldings=table([(1, 49), (3, 11), (4, 20), (8, 20)]))
+    c_uw_res = run([c_uw_t, c_uw_c], [c_uw_h], [(2, 49), (3, 11), (4, 20), (8, 20)],
+                   assetPlan=c_uw_plan, cashUnderwritings=[uw_sub], reporting=uw_merg_rep)
+    assert c_uw_res["merger"]["reorganizationType"] == "C" and c_uw_res["companion"]["status"] == "qualified", c_uw_res
+    c_rep = c_uw_res["reporting"]
+    assert c_rep.get("actualReview") is None and c_rep["corporationStatement"] is not None, c_rep
+    assert c_rep["corporationStatement"]["property"]["other"] == dict(marketValue=160, adjustedBasis=92), c_rep
+    assert {s["subject"]["name"] for s in c_rep["transferorStatements"]} == {"Tgt", "Comp", "UW"}, c_rep
+    solo_t = party(1, 100, 40, 60, 40)
+    solo_h = holder(2, 60, 40, [block(1, 100, 50)])
+    solo_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                     shareholders=[solo_h])
+    solo_uw = run([solo_t], [solo_h], [(2, 60), (4, 20), (8, 20)],
+                  assetPlan=solo_plan, cashUnderwritings=[uw_sub])
+    assert solo_uw["merger"]["reorganizationType"] == "A" and solo_uw["companion"]["status"] == "qualified", solo_uw
+    sp4, = solo_uw["companion"]["postings"]
+    assert (sp4["owner"], sp4["aggregateStockBasis"]) == (4, 40), sp4
     print("Four §356 examples, combined §351 merger, shareholder boot and 54 direct C/D priority combinations passed")
 
 

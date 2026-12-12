@@ -1596,6 +1596,24 @@ def check_v1_transfers(executable: Path):
             section357bApplies=True,section357bDeemedMoney=20), row
         assert {l["lot"]:l["recognized"] for l in row["lots"]} == {1:0,3:0,4:10,6:10}, row
         assert row["aggregateStockBasis"] == (60 if elect else 110), row
+    # Pooled zero-value exchanges also settle §357(b) avoidance with mixed counted
+    # and deductible debt (including avoidanceDetermination=True on expenseSchedule).
+    avoid_sched = dict(schedule, tradeOrBusiness=False, avoidanceDetermination=True)
+    for elect in (False, True):
+        avoid_mixed = dict(deductible, avoidance=True, reduceStock=elect,
+            stockValue=70, cash=0, otherBoot=0, bootBasisToCorporation=None,
+            debt=20, debtAllocation=[[1, 0], [3, 0], [4, 12], [6, 8]], deductibleDebt=10,
+            expenseSchedule=dict(avoid_sched, obligations=[dict(owing, price=10, expense=10)]),
+            issuedClasses=[dict(stockClass=3, shares=15, value=70)])
+        am_res = run([owner25, avoid_mixed], reg)
+        assert am_res["status"] == "qualified", am_res
+        am_row = next(r for r in am_res["postings"] if r["owner"] == 1)
+        assert am_row["exchangeGain"] == dict(total=20, section351b=20, section357c=0,
+            section357bApplies=True, section357bDeemedMoney=30), am_row
+        assert {l["lot"]: l["recognized"] for l in am_row["lots"]} == {1: 0, 3: 0, 4: 10, 6: 10}, am_row
+        assert am_row["aggregateStockBasis"] == (70 if elect else 120), am_row
+        assert {l["lot"]: l["corporateBasis"] for l in am_row["lots"]} == (
+            {1: 35, 3: 15, 4: 60, 6: 40} if elect else {1: 0, 3: 0, 4: 60, 6: 40}), am_row
     # The same pool can include priced nonqualified preferred as §351(b) boot.
     preferred = dict(deductible,deductibleDebt=0,expenseSchedule=None,nonqualifiedPreferred=20)
     preferred_result = run([owner25,preferred],reg+[holding(1,1,stock_class=4,votes=0)])

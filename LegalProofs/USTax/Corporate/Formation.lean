@@ -1718,7 +1718,7 @@ private def validateZeroShareTrace (p : Transferor) (table : List Holding)
     -- Rev. Rul. 68-55 allocates each pooled category by relative FMV.
     -- A single valued parcel already identifies the entire noncash price.
     let deductibleTerms := p.deductibleDebt > 0 &&
-      p.expenseSchedule.all (fun e => !e.avoidanceDetermination && e.obligations.all (fun o =>
+      p.expenseSchedule.all (fun e => e.obligations.all (fun o =>
         o.sellerPrice == .closing && o.expresslyAssumed && o.previouslyDeducted == 0 && o.price == o.expense))
     let singleInvestmentRegime := p.investmentContractLots.all fun ids =>
       ids.length == p.lots.length && p.lots.all (fun lot => ids.contains lot.id)
@@ -7345,6 +7345,46 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
       saleRealized,recognizedSale,saleLoss,outcome.corporateResult,
       lot.value,0,cash,holder.sharesReceived,stockAtDistribution,gain,basis⟩
 
+/-- Reconstruct the cash subscribers and property at the issue date.
+The same lots and owners determine formation treatment and statement duties. -/
+def underwritingIssuance (x : Exchange) : Except FormationReview Exchange := do
+  let mut parties := x.parties
+  for u in x.cashUnderwritings do
+    let principal := !u.agent && !u.transitory
+    if principal && u.principalResale.isNone then
+      throw (review .missing "principalResaleFacts" "Reg. §1.351-1(a)(3)" "supply the issue price, resale date and intervening basis adjustment")
+    if let some r := u.principalResale then
+      if !principal || r.issuerCash == 0 || !calendarDate r.resaleDate || r.resaleDate < x.date then
+        throw (review .invalid "principalResaleTerms" "Reg. §1.351-1(a)(3)" "principal resale terms require a valid issue price and a sale on or after the issue date")
+    let contributor := if principal then u.underwriter else u.purchaser
+    let issueCash := (u.principalResale.map (·.issuerCash)).getD u.cash
+    if u.purchaser == u.underwriter || u.cash == 0 || u.shares == 0 then
+      throw (review .invalid "underwritingParties" "Reg. §1.351-1(a)(3)" "invalid cash purchaser, intermediary, price or share quantity")
+    let prior := parties.find? fun p => p.id == contributor
+    let buyer := prior.getD {id := contributor, lots := [], stockValue := 0}
+    if buyer.stockValue > 0 && buyer.issuedClasses.isEmpty then
+      throw (review .missing "cashPurchaserBlocks" "Reg. §1.351-1(a)(3)" "supply the existing purchaser's issued share blocks")
+    let oldBlock := buyer.issuedClasses.find? fun c => c.stockClass == u.stockClass
+    let block : IssuedClass := ⟨u.stockClass, u.shares + (oldBlock.map (·.shares)).getD 0,
+                                 issueCash + (oldBlock.map (·.value)).getD 0⟩
+    let binding := principal && x.integration == .bindingSale
+    let holder := if binding then u.purchaser else contributor
+    let required := if binding then (x.cashUnderwritings.filterMap fun v =>
+      if v.purchaser == holder && v.stockClass == u.stockClass then some v.shares else none).sum else block.shares
+    if !x.holdings.any (fun h => h.owner == holder && h.stockClass == u.stockClass && h.shares >= required) then
+      throw (review .invalid "underwritingHoldings" "Reg. §1.351-1(a)(3)" "purchaser must hold the documented issuer shares")
+    let cashLot : Lot := ⟨u.cashLot,.money,issueCash,issueCash,false,x.date⟩
+    let blocks := (buyer.issuedClasses.filter (fun c => c.stockClass != u.stockClass)) ++ [block]
+    let note := buyer.purchaseNote.map fun n => {n with lots := n.lots ++ [FinancedLot.unfinanced cashLot.id]}
+    let costs := buyer.expenseSchedule.map fun s => match s.allocation with
+      | .residual cs => {s with allocation := .residual (cs ++ [(cashLot.id,1)])}
+      | _ => s
+    let updated := {buyer with
+      lots := buyer.lots ++ [cashLot], purchaseNote := note, expenseSchedule := costs,
+      stockValue := buyer.stockValue + issueCash, issuedClasses := blocks}
+    parties := if prior.isSome then parties.map (fun p => if p.id == contributor then updated else p) else parties ++ [updated]
+  return {x with parties, cashUnderwritings := []}
+
 /-- Direct domestic statutory merger. The target distributes all consideration,
 and its shareholders take bases by reference to their own surrendered shares.
 Reg. §1.362-4(c)(1) consequently preserves the transferred asset bases even
@@ -7390,7 +7430,11 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
   if (courtAssets.isNone && m.commonRequirements != some true) || m.commonRequirements == some false ||
       x.relatedAcquisition.isSome || x.bankruptcyStockForDebt || x.courtG.isSome ||
       x.courtPayments.isSome || x.bankruptcyStockUsed.isSome || x.courtRetainedConsideration.isSome ||
-      !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty || !x.distributions.isEmpty ||
+      !x.founderTransfers.isEmpty ||
+      (!x.cashUnderwritings.isEmpty && (courtAssets.isSome || x.foreignParty || x.international.isSome ||
+        x.cashUnderwritings.any (fun u => u.principalResale.isSome || (!u.agent && !u.transitory) ||
+          u.purchaser == m.target || u.purchaser == m.acquirer || m.shareholders.any (·.owner == u.purchaser)))) ||
+      !x.distributions.isEmpty ||
       x.qualified355ControlTable.isSome || x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.integration != .independent || t.purchaseNote.isSome || t.issuerDebtFacts.isSome || t.expenseSchedule.isSome ||
       t.avoidance || !t.debtAllocation.isEmpty ||
@@ -7494,11 +7538,12 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
         "document whether §351(f) applies to the separately priced companion or establish the issuer's treatment under the plan")
   let evaluateCompanion : Except FormationReview FormationResult := do
     let merged := t.lots.map fun l => (⟨t.id,l.exposure,l.value⟩ : Position)
-    let closing := {x with
+    let baseClosing := {x with
       parties := companion
       holdings := table
       reorganizationPlan := false
       assetPlan := none}
+    let closing ← if baseClosing.cashUnderwritings.isEmpty then pure baseClosing else underwritingIssuance baseClosing
     let evaluate := fun owners => captureLeg (formProportionate closing
       (courtAssets.getD [] ++ merged) owners (issuerBootReviews := bootReviews)
       (separateMergerCompanions := courtAssets.isNone))
@@ -7551,7 +7596,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       let finding := review .missing "courtGCompanionControl" "§351(a), §368(a)(3)(C)"
         "establish whether the G transferor's property-for-stock exchange belongs to the companion's section 351 control group"
       return .pendingCourtGControlGroup t.id finding actualCash (removeCash withoutTarget) (removeCash withTarget)
-  let rest ← if companion.isEmpty then pure none else some <$> evaluateCompanion
+  let rest ← if companion.isEmpty && x.cashUnderwritings.isEmpty then pure none else some <$> evaluateCompanion
   let targetGain := (holders.flatMap (·.property)).map (·.targetDistributionGain)
   let carryover := t.lots.map (fun l => (⟨l.id,l.basis⟩ : MergerAssetBasis))
   let excess := t.debt - (t.lots.map (·.basis)).sum
@@ -8243,46 +8288,6 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
       if why.kind != .missing then throw why
       pending := pending ++ [(y.debtor,why)]
   return .courtAttributeReductions plan annual pending
-
-/-- Reconstruct the cash subscribers and property at the issue date.
-The same lots and owners determine formation treatment and statement duties. -/
-def underwritingIssuance (x : Exchange) : Except FormationReview Exchange := do
-  let mut parties := x.parties
-  for u in x.cashUnderwritings do
-    let principal := !u.agent && !u.transitory
-    if principal && u.principalResale.isNone then
-      throw (review .missing "principalResaleFacts" "Reg. §1.351-1(a)(3)" "supply the issue price, resale date and intervening basis adjustment")
-    if let some r := u.principalResale then
-      if !principal || r.issuerCash == 0 || !calendarDate r.resaleDate || r.resaleDate < x.date then
-        throw (review .invalid "principalResaleTerms" "Reg. §1.351-1(a)(3)" "principal resale terms require a valid issue price and a sale on or after the issue date")
-    let contributor := if principal then u.underwriter else u.purchaser
-    let issueCash := (u.principalResale.map (·.issuerCash)).getD u.cash
-    if u.purchaser == u.underwriter || u.cash == 0 || u.shares == 0 then
-      throw (review .invalid "underwritingParties" "Reg. §1.351-1(a)(3)" "invalid cash purchaser, intermediary, price or share quantity")
-    let prior := parties.find? fun p => p.id == contributor
-    let buyer := prior.getD {id := contributor, lots := [], stockValue := 0}
-    if buyer.stockValue > 0 && buyer.issuedClasses.isEmpty then
-      throw (review .missing "cashPurchaserBlocks" "Reg. §1.351-1(a)(3)" "supply the existing purchaser's issued share blocks")
-    let oldBlock := buyer.issuedClasses.find? fun c => c.stockClass == u.stockClass
-    let block : IssuedClass := ⟨u.stockClass, u.shares + (oldBlock.map (·.shares)).getD 0,
-                                 issueCash + (oldBlock.map (·.value)).getD 0⟩
-    let binding := principal && x.integration == .bindingSale
-    let holder := if binding then u.purchaser else contributor
-    let required := if binding then (x.cashUnderwritings.filterMap fun v =>
-      if v.purchaser == holder && v.stockClass == u.stockClass then some v.shares else none).sum else block.shares
-    if !x.holdings.any (fun h => h.owner == holder && h.stockClass == u.stockClass && h.shares >= required) then
-      throw (review .invalid "underwritingHoldings" "Reg. §1.351-1(a)(3)" "purchaser must hold the documented issuer shares")
-    let cashLot : Lot := ⟨u.cashLot,.money,issueCash,issueCash,false,x.date⟩
-    let blocks := (buyer.issuedClasses.filter (fun c => c.stockClass != u.stockClass)) ++ [block]
-    let note := buyer.purchaseNote.map fun n => {n with lots := n.lots ++ [FinancedLot.unfinanced cashLot.id]}
-    let costs := buyer.expenseSchedule.map fun s => match s.allocation with
-      | .residual cs => {s with allocation := .residual (cs ++ [(cashLot.id,1)])}
-      | _ => s
-    let updated := {buyer with
-      lots := buyer.lots ++ [cashLot], purchaseNote := note, expenseSchedule := costs,
-      stockValue := buyer.stockValue + issueCash, issuedClasses := blocks}
-    parties := if prior.isSome then parties.map (fun p => if p.id == contributor then updated else p) else parties ++ [updated]
-  return {x with parties, cashUnderwritings := []}
 
 /-- A new, independent cash subscriber through a qualified underwriter
 contributes directly to the issuer under Reg. §1.351-1(a)(3). Normalize
@@ -9821,7 +9826,11 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       x.bankruptcyStockForDebt || x.courtPayments.isSome || x.courtG.isSome || x.courtTaxYears.isSome ||
       x.courtRetainedConsideration.isSome || x.bankruptcyStockUsed.isSome || x.soleOwnerContribution.isSome ||
       !x.distributions.isEmpty || x.qualified355ControlTable.isSome || x.distributor355.isSome ||
-      x.ordinary355ControlTable.isSome || !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty then
+      x.ordinary355ControlTable.isSome || !x.founderTransfers.isEmpty ||
+      (!x.cashUnderwritings.isEmpty && (x.foreignParty ||
+        x.cashUnderwritings.any (fun u => u.principalResale.isSome || (!u.agent && !u.transitory) ||
+          u.purchaser == r.contributor || u.purchaser == r.departing || u.purchaser == r.acquirer ||
+          u.underwriter == r.contributor || u.underwriter == r.departing))) then
     throw redemptionRegimeReview
   let some p := x.parties.find? (·.id == r.contributor) | throw trace
   let ([l],[c]) := (p.lots,p.issuedClasses) | throw redemptionRegimeReview
@@ -9907,7 +9916,7 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       (if r.character == .separateSteps then none else directReview.orElse (fun _ => some why))
       (if r.character == .shareholderExchange then none else some why) paid
   let others := x.parties.filter (·.id != r.contributor)
-  let directCompanion ← if r.character == .separateSteps || others.isEmpty then pure none
+  let directCompanion ← if r.character == .separateSteps || (others.isEmpty && x.cashUnderwritings.isEmpty) then pure none
     else if r.companionIssueAfterSwap != some true then
       pure (some (.undeterminedLeg redemptionCompanionTiming))
     else some <$> captureLeg (assessIndividualFormation {x with
