@@ -165,22 +165,29 @@ def check_ratable_contracts(executable):
         assert_gap(posted)
         assert posted["contingentSales"] == []
 
-    # Compare the entire independent posting while the seller crosses the
-    # supported-debt boundary. These exact-unit contracts use one denominator.
+    # Compare the entire independent posting and §1.351-3 reporting while the seller
+    # exercises every controlledContingentRatable trigger.
     from copy import deepcopy
-    for owned in (79,80):
+    report = dict(acquirer=dict(name="Buyer",ownReturn=10),
+        transferors=[dict(owner=0,taxpayer=dict(name="Seller",ownReturn=20))],
+        classes=[dict(stockClass=i,valuePerShare=1,venue="neither") for i in (0,1)],
+        rulings=[],completeAttachmentsOn=[],grandfatheredAgreement=False)
+    for owned, use_v1 in product((79,80), (True, False)):
         _, split = next((key, value) for key,value in cases(executable) if key[0] == owned)
         seller, = split["parties"]
         seller.update(cash=10,otherBoot=0)
         seller["lots"][1] = deepcopy(asset)
         contract = deepcopy(right)
         seller["earnouts"] = [contract]
-        outcomes = []
+        split["reporting"] = deepcopy(report)
+        flags = [executable, "--v1"] if use_v1 else [executable]
+        baseline_companions = []
+        baseline_filings = []
         for debt in (0,10,30,31):
             seller["debt"] = contract["qualifyingDebt"] = debt
             seller["operatingPurchaseDebt"]["recourseAssumed"] = debt
-            result = cli_json([executable,"--v1"], input=json.dumps(split),text=True)
-            assert result["status"] == "operatingAssetPurchase",result
+            result = cli_json(flags, input=json.dumps(split), text=True)
+            assert result["status"] == "operatingAssetPurchase", result
             sale, = result["purchases"]
             if debt:
                 assert_gap(sale)
@@ -188,18 +195,34 @@ def check_ratable_contracts(executable):
             else:
                 assert len(sale["contingentSales"]) == 1 and not sale["contingentSaleReviews"]
             assert result["amountDenominator"] == 1
-            outcomes.append(result["companion"])
-        assert all(outcome == outcomes[0] for outcome in outcomes)
-        assert outcomes[0]["status"] == ("qualified" if owned == 80 else "taxable")
+            baseline_companions.append(result["companion"])
+            baseline_filings.append(result["reporting"])
+        assert all(outcome == baseline_companions[0] for outcome in baseline_companions)
+        assert all(filing == baseline_filings[0] for filing in baseline_filings)
+        assert baseline_companions[0]["status"] == ("qualified" if owned == 80 else "taxable")
 
-        seller["debt"] = contract["qualifyingDebt"] = 0
-        seller["operatingPurchaseDebt"]["recourseAssumed"] = 0
-        contract["terms"] = dict(incomeForecast=dict(totalPayments=120))
-        forecast = cli_json([executable,"--v1"], input=json.dumps(split),text=True)
-        sale, = forecast["purchases"]
-        assert_gap(sale)
-        assert sale["contingentSales"] == []
-        assert forecast["amountDenominator"] == 1 and forecast["companion"] == outcomes[0]
+        variants = [
+            dict(terms=dict(fixedTerm=dict(firstYear=2025,weights=[1,2,1]))),
+            dict(terms=dict(fixedTerm=dict(firstYear=2026,weights=[1,1,1]))),
+            dict(terms=dict(incomeForecast=dict(totalPayments=120))),
+            dict(buyerRightCost=9),
+        ]
+        for patch in variants:
+            seller["debt"] = contract["qualifyingDebt"] = 0
+            seller["operatingPurchaseDebt"]["recourseAssumed"] = 0
+            contract.update(terms=dict(fixedTerm=dict(firstYear=2025,weights=[1,1,1])), buyerRightCost=0)
+            contract.update(patch)
+            variant = cli_json(flags, input=json.dumps(split), text=True)
+            sale, = variant["purchases"]
+            assert_gap(sale)
+            if "buyerRightCost" in patch:
+                flow, = sale["contingentSales"]
+                assert flow["buyerCostAtClosing"] is None
+            else:
+                assert sale["contingentSales"] == []
+            assert variant["amountDenominator"] == 1
+            assert variant["companion"] == baseline_companions[0], variant
+            assert variant["reporting"] == baseline_filings[0], variant
 
     # With no seller recovery pool, fixed cash remains current before the
     # contingent term begins. Forecast receipts still need a valid ledger.

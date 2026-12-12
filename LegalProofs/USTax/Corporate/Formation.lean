@@ -10785,6 +10785,30 @@ theorem assessPurchaseAndIssuance_companion (x remaining : Exchange) (sales : Li
         Except.bind, Except.pure, bind, pure] at assessed
       rw [assessed.2]
 
+/-- Two valid domestic operating-purchase exchanges that partition to the same
+remaining contribution produce identical companion determinations, regardless
+of `controlledContingentRatable` or buyer-cost differences on the sold parcel. -/
+theorem assessPurchaseAndIssuance_companion_eq_of_remaining
+    (x₁ x₂ remaining : Exchange) (sales₁ sales₂ : List Transferor)
+    (otherOwner : Option Nat) (rows₁ rows₂ : List TaxableSettlement) (comp₁ comp₂ : FormationResult)
+    (split₁ : x₁.parties.any (fun p => p.operatingPurchaseDebt.any (·.purchasedLots.isSome)) = true)
+    (split₂ : x₂.parties.any (fun p => p.operatingPurchaseDebt.any (·.purchasedLots.isSome)) = true)
+    (valid₁ : validateExchangeContext x₁ = .ok ()) (valid₂ : validateExchangeContext x₂ = .ok ())
+    (ids₁ : checkTransferorIds x₁ = .ok ()) (ids₂ : checkTransferorIds x₂ = .ok ())
+    (dom₁ : (x₁.foreignParty || x₁.international.isSome) = false)
+    (dom₂ : (x₂.foreignParty || x₂.international.isSome) = false)
+    (part₁ : separateOperatingPurchases x₁ = .ok (sales₁,remaining))
+    (part₂ : separateOperatingPurchases x₂ = .ok (sales₂,remaining))
+    (eval₁ : assessPurchaseAndIssuance x₁ otherOwner = .ok (.operatingAssetPurchase rows₁ comp₁))
+    (eval₂ : assessPurchaseAndIssuance x₂ otherOwner = .ok (.operatingAssetPurchase rows₂ comp₂)) :
+    comp₁ = comp₂ := by
+  have h₁ := assessPurchaseAndIssuance_companion x₁ remaining sales₁ otherOwner rows₁ comp₁ split₁ valid₁ ids₁ dom₁ part₁ eval₁
+  have h₂ := assessPurchaseAndIssuance_companion x₂ remaining sales₂ otherOwner rows₂ comp₂ split₂ valid₂ ids₂ dom₂ part₂ eval₂
+  rw [h₁] at h₂
+  cases h₂
+  rfl
+
+
 private def assessAfterSurrender (x : Exchange)
     (unsettledForeignOwner : Option Nat := none) : Except FormationReview FormationResult := do
   let losses ← abandonmentRows x

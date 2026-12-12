@@ -2414,4 +2414,65 @@ private theorem successivePrimeBudget :
     11 ≤ allocationRetryBudget (successivePrimeClasses [13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]) := by
   decide +kernel
 
+private def controlledRatableVariant (owned qDebt : Nat) (terms : ContingentTerms)
+    (buyerCost : Option Nat) : Exchange :=
+  let e : Earnout := {
+    lot := 1, rightValue := none, fixedCashAtClosing := some 10,
+    qualifyingDebt := qDebt, sellingCosts := 2, recapture := 2, ended := false,
+    buyerRightCost := buyerCost,
+    controlledContingentFacts := some ⟨true, true, false⟩,
+    relatedBuyer := some ⟨owned, 100, false, true, false⟩,
+    terms := terms,
+    years := [⟨2025, 0, 0, none⟩, ⟨2026, 30, 0, none⟩, ⟨2027, 30, 0, none⟩] }
+  let p : Transferor := {
+    id := 0,
+    lots := [asset 0 100 30, asset 1 100 26],
+    stockValue := 100, cash := 10, debt := qDebt,
+    operatingPurchaseDebt := some ⟨qDebt, 0, some [1], none⟩,
+    earnouts := some [e] }
+  { date := 20250630, parties := [p], holdings := [⟨0, 0, owned, 1⟩, ⟨1, 0, 100 - owned, 1⟩] }
+
+private def companionKey : FormationResult → Option (Bool × Nat × List Int × List (Nat × Int × Nat))
+  | .qualified [q] => some (true, q.aggregateStockBasis, q.lots.map (·.recognized), [])
+  | .taxable _ [t] => some (false, t.stockCost, [], t.assetResults)
+  | _ => none
+
+private def controlledCompanionAndFiling (owned qDebt : Nat) (terms : ContingentTerms)
+    (buyerCost : Option Nat) : Option (Nat × Option (Bool × Nat × List Int × List (Nat × Int × Nat)) × Filing351) := do
+  let x := controlledRatableVariant owned qDebt terms buyerCost
+  let exact ← (assessExact x).toOption
+  let .operatingAssetPurchase _ companion := exact.result | none
+  let taxpayer (name : String) (n : Nat) : ReportTaxpayer := ⟨name, none, some n, none⟩
+  let facts : ReportingFacts := {
+    toIssueStatementFacts := ⟨taxpayer "Buyer" 9, [⟨0, taxpayer "Seller" 0, none⟩], [⟨0, 1, .neither⟩], [], [], false⟩ }
+  let filing ← (formationFiling x exact.result facts exact.denominator).toOption
+  return (exact.denominator, companionKey companion, filing)
+
+private def controlledVariantIsolated (owned : Nat) : Bool :=
+  let baseline := controlledCompanionAndFiling owned 0 (.fixedTerm 2025 [1, 1, 1]) (some 0)
+  baseline.any (fun (d, c, f) =>
+    d == 1 &&
+    (if owned == 80 then
+      c == some (true, 30, [0], []) &&
+        f.corporationStatement.any (fun s => s.property.any (·.other == ⟨100, 30⟩))
+     else
+      c == some (false, 100, [], [(0, 70, 100)]) &&
+        f.corporationStatement.isNone && f.transferorStatements.isEmpty)) &&
+  [ controlledCompanionAndFiling owned 0 (.fixedTerm 2025 [1, 2, 1]) (some 0),
+    controlledCompanionAndFiling owned 0 (.fixedTerm 2026 [1, 1, 1]) (some 0),
+    controlledCompanionAndFiling owned 10 (.fixedTerm 2025 [1, 1, 1]) (some 0),
+    controlledCompanionAndFiling owned 0 (.incomeForecast 120) (some 0),
+    controlledCompanionAndFiling owned 0 (.fixedTerm 2025 [1, 1, 1]) (some 9)
+  ].all (· == baseline)
+
+#guard controlledVariantIsolated 79 && controlledVariantIsolated 80
+
+/-- Every `controlledContingentRatable` trigger (nonuniform weights, pre-term fixed cash,
+assumed qualifying debt, income forecast, and positive buyer closing cost for an unvalued
+right) leaves the companion §351 determination and §1.351-3 filing identically unchanged
+across the 79%/80% control boundary. -/
+theorem controlledContingentRatable_isolates_companion_and_filing :
+    controlledVariantIsolated 79 = true ∧ controlledVariantIsolated 80 = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

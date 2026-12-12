@@ -1788,4 +1788,62 @@ def formationFiling (x : Exchange) (result : FormationResult) (f : ReportingFact
   awardFilingResult x base (awardFilings x f result)
     x.awardPropertySubscription.isSome f.awardPriceClosings.isSome
 
+/-- When two operating-asset purchase exchanges separate into the same
+remaining §351 exchange with identical companion results and award context,
+their §1.351-3 filings are identical even if the sold purchase parcels diverge
+on `controlledContingentRatable` or buyer-cost determinations. -/
+theorem formationFiling_operatingAssetPurchase_invariant
+    (x₁ x₂ remaining : Exchange) (sales₁ sales₂ : List Transferor)
+    (rows₁ rows₂ : List TaxableSettlement) (companion : FormationResult)
+    (f : ReportingFacts) (d s : Nat)
+    (hDate : x₁.date = x₂.date)
+    (hPart₁ : separateOperatingPurchases x₁ = .ok (sales₁, remaining))
+    (hPart₂ : separateOperatingPurchases x₂ = .ok (sales₂, remaining))
+    (hTransfers : x₁.founderTransfers = x₂.founderTransfers)
+    (hSub : x₁.awardPropertySubscription = x₂.awardPropertySubscription)
+    (hAwards : awardFilings x₁ f companion = awardFilings x₂ f companion) :
+    formationFiling x₁ (.operatingAssetPurchase rows₁ companion) f d s =
+      formationFiling x₂ (.operatingAssetPurchase rows₂ companion) f d s := by
+  have hClosing : ∀ i, awardPriceClosingDate x₁ i = awardPriceClosingDate x₂ i := fun i => by
+    simp [awardPriceClosingDate, hTransfers, hDate]
+  have hIndices : independentPriceIndices x₁ = independentPriceIndices x₂ := by
+    simp [independentPriceIndices, hTransfers]
+  have hBase : ∀ bf,
+      formationFilingCore x₁ (.operatingAssetPurchase rows₁ companion) bf d s =
+      formationFilingCore x₂ (.operatingAssetPurchase rows₂ companion) bf d s := by
+    intro bf
+    unfold formationFilingCore
+    cases companion <;> simp [hPart₁, hPart₂, Except.bind, bind]
+  unfold formationFiling
+  simp only [hTransfers, hSub, hIndices]
+  have hResult :
+      awardFilingResult x₁
+        (formationFilingCore x₁ (.operatingAssetPurchase rows₁ companion)
+          {f with awardProperty := none, awardPriceProperty := none, awardPriceClosings := none} d s)
+        (awardFilings x₁ f (.operatingAssetPurchase rows₁ companion))
+        x₂.awardPropertySubscription.isSome f.awardPriceClosings.isSome =
+      awardFilingResult x₂
+        (formationFilingCore x₂ (.operatingAssetPurchase rows₂ companion)
+          {f with awardProperty := none, awardPriceProperty := none, awardPriceClosings := none} d s)
+        (awardFilings x₂ f (.operatingAssetPurchase rows₂ companion))
+        x₂.awardPropertySubscription.isSome f.awardPriceClosings.isSome := by
+    have hAw : awardFilings x₁ f (.operatingAssetPurchase rows₁ companion) =
+        awardFilings x₂ f (.operatingAssetPurchase rows₂ companion) := by
+      simpa [awardFilings] using hAwards
+    rw [hAw]
+    unfold awardFilingResult
+    have hBaseEq := hBase {f with awardProperty := none, awardPriceProperty := none, awardPriceClosings := none}
+    have hClosingsFun : (fun (row : Nat × AwardFiling) =>
+        (⟨row.1, awardPriceClosingDate x₁ row.1, row.2.statement, row.2.issue⟩ : AwardPriceClosingFiling)) =
+        (fun (row : Nat × AwardFiling) =>
+        (⟨row.1, awardPriceClosingDate x₂ row.1, row.2.statement, row.2.issue⟩ : AwardPriceClosingFiling)) := by
+      funext row
+      simp [hClosing row.1]
+    simp [hClosingsFun, hBaseEq]
+  split
+  · rfl
+  · split
+    · split <;> simp [hResult]
+    · simp [hResult]
+
 end Legal.USTax.Corporate
