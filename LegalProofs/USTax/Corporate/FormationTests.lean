@@ -5129,4 +5129,236 @@ theorem standaloneTargetBlocks_withCompanionDistributionAndCashUnderwriting_sett
     standaloneDistUWGapKey (standaloneTargetDistUWCase 0 false) = true := by
   refine ⟨?_, ?_, ?_⟩ <;> cbv
 
+private def stocklessOperatingDistUWCase (outsideShares distRecipient : Nat) : Exchange :=
+  let seller : Transferor := {
+    id := 1, lots := [asset 1 9200 6900], cash := 0, stockValue := 0, debt := 9200 }
+  let comp : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 70, 100⟩] }
+  { date := 20250630,
+    parties := [comp, seller],
+    holdings :=
+      if distRecipient == 5 then
+        [⟨0, 0, 50, 1⟩, ⟨5, 0, 20, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 10, 1⟩, ⟨3, 0, outsideShares, 1⟩]
+      else
+        [⟨0, 0, 50, 1⟩, ⟨1, 0, 21, 1⟩, ⟨2, 0, 10, 1⟩, ⟨3, 0, outsideShares, 1⟩],
+    distributions := [⟨0, distRecipient, 0, 20, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 10, 0, 10, true, false, none⟩] }
+
+private def stocklessOpDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stocklessOperatingTransfer [⟨1, [1], 9200⟩] issue (.qualified [q0, q2])) =>
+    issue.code == "stocklessOperatingDebt" &&
+    q0.owner == 0 && q0.aggregateStockBasis == 40 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 10
+  | _ => false
+
+private def stocklessOpDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stocklessOperatingTransfer [⟨1, [1], 9200⟩] issue (.taxable _ [t0, t2])) =>
+    issue.code == "stocklessOperatingDebt" &&
+    t0.owner == 0 && t0.assetResults == [(0, 60, 100)] && t2.owner == 2
+  | _ => false
+
+private def stocklessOpDistUWBlockedKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stocklessReferral [⟨1, [1]⟩] _ _ _ _) => true
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Stockless operating-property transfers compose cleanly with disjoint
+corporate companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+qualified cash underwritings across 80% and 79% control, while overlapping
+distributions touching the pending owner preserve `stocklessReferral`. -/
+theorem stocklessOperatingCompanion_withDistributionAndCashUnderwriting_settled :
+    stocklessOpDistUWQualKey (stocklessOperatingDistUWCase 19 5) = true ∧
+    stocklessOpDistUWTaxKey (stocklessOperatingDistUWCase 20 5) = true ∧
+    stocklessOpDistUWBlockedKey (stocklessOperatingDistUWCase 19 1) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def poolAltDistUWCase (outsideShares distRecipient : Nat) : Exchange :=
+  let comp : Transferor := {
+    id := 0,
+    lots := [⟨0, .security 12 0, 69, 40, true, 20200101⟩, asset 1 19 10],
+    stockValue := 88, issuedClasses := [⟨0, 88, 88⟩] }
+  let poolOwner : Transferor := {
+    id := 1,
+    lots := [⟨2, .interest 8 0 (.otherEntity (some false)), 2, 1, true, 20200101⟩],
+    stockValue := 2, issuedClasses := [⟨0, 2, 2⟩] }
+  let hs :=
+    if distRecipient == 5 then
+      [⟨0, 0, 68, 1⟩, ⟨5, 0, 20, 1⟩, ⟨1, 0, 2, 1⟩, ⟨2, 0, 10, 1⟩] ++
+        (if outsideShares > 0 then [⟨8, 0, outsideShares, 1⟩] else [])
+    else
+      [⟨0, 0, 68, 1⟩, ⟨1, 0, 2, 1⟩, ⟨2, 0, 30, 1⟩] ++
+        (if outsideShares > 0 then [⟨8, 0, outsideShares, 1⟩] else [])
+  { date := 20250630,
+    auditSection351 := some true,
+    parties := [comp, poolOwner],
+    holdings := hs,
+    investment := {
+      underlyingEntities := some [⟨8, [⟨.security 13 0, 60⟩, ⟨.operating 4, 40⟩]⟩],
+      noncorporatePoolInterestTerms := some [⟨1, 2, 8, true, "OA s4"⟩] },
+    distributions := [⟨0, distRecipient, 0, 20, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 10, 0, 10, true, false, none⟩] }
+
+private def poolAltDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.noncorporatePoolAlternatives values (.qualified [q0, q1, q2]) (.taxable _ [t0, t1, t2])) =>
+    values.entity == 8 &&
+    q0.owner == 0 && q0.aggregateStockBasis == 50 &&
+    q1.owner == 1 && q1.aggregateStockBasis == 1 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 10 &&
+    t0.owner == 0 && t1.owner == 1 && t2.owner == 2
+  | _ => false
+
+private def poolAltDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxable _ [t0, t1, t2]) => t0.owner == 0 && t1.owner == 1 && t2.owner == 2
+  | _ => false
+
+private def poolAltDistUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "investmentAssetUse"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Noncorporate-pool look-through alternatives (`noncorporatePoolAlternatives`)
+compose cleanly with disjoint corporate companion §351(c)(1) stock distributions
+and disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across 80% and 79%
+control, while distribution overlap with an underwriter leaves `investmentAssetUse`. -/
+theorem poolAlternatives_withDistributionAndCashUnderwriting_settled :
+    poolAltDistUWQualKey (poolAltDistUWCase 25 5) = true ∧
+    poolAltDistUWTaxKey (poolAltDistUWCase 26 5) = true ∧
+    poolAltDistUWGapKey (poolAltDistUWCase 25 2) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def seriesPropGroupDistUWCase (outsiderShares distRecipient : Nat) (joint : Bool) : Exchange :=
+  let base := proprietarySeries304 true
+  let comp : Transferor := {
+    id := 6, lots := [asset 6 30 15], stockValue := 30, issuedClasses := [⟨0, 30, 30⟩] }
+  let sellerShare := if joint then 10 else 1
+  let baseHs :=
+    [⟨0, 0, 40, 1⟩, ⟨6, 0, 10, 1⟩, ⟨1, 0, sellerShare, 1⟩, ⟨3, 0, 10, 1⟩, ⟨8, 0, outsiderShares, 1⟩]
+  let hs := if distRecipient == 7 then baseHs ++ [⟨7, 0, 20, 1⟩]
+    else baseHs.map fun h => if h.owner == distRecipient then {h with shares := h.shares + 20} else h
+  let series := base.stockSaleSeries.map fun s => {s with
+    acquirerBlocks := if joint then
+      [⟨0, 40, 40, [0]⟩, ⟨6, 10, 10, []⟩, ⟨7, 20, 20, []⟩, ⟨1, 10, 10, [1]⟩, ⟨3, 10, 10, []⟩,
+        ⟨8, outsiderShares, outsiderShares, []⟩]
+      else s.acquirerBlocks,
+    jointFormationIssue := if joint then some (.atIssuePrice 0) else none,
+    sales := if !joint then s.sales else s.sales.map fun a =>
+      if a.owner != 1 then a else {a with
+        sellersInAcquirer := stake304 10 10,
+        redemption := some ⟨⟨10, 100⟩, ⟨10, 100⟩, ⟨10, 100⟩, ⟨10, 100⟩, true, false, some false, none, none⟩} }
+  { base with
+    date := 20250630,
+    parties := (base.parties.map fun p => if p.id == 0 then {p with issuedClasses := [⟨0, 40, 40⟩]} else p) ++ [comp],
+    holdings := hs,
+    stockSaleSeries := series,
+    distributions := [⟨6, distRecipient, 0, 20, none⟩],
+    cashUnderwritings := [⟨3, 9, 99, 10, 0, 10, true, false, none⟩] }
+
+private def seriesPropGroupDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [(1, .redemption b), (2, .ordinarySale _)])
+      (.qualified [q0, q6, q3])) =>
+    b.exchangeTreatment == some true &&
+    q0.owner == 0 && q0.aggregateStockBasis == 8 &&
+    q6.owner == 6 && q6.aggregateStockBasis == 15 &&
+    q3.owner == 3 && q3.aggregateStockBasis == 10
+  | _ => false
+
+private def seriesPropGroupDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [(1, .redemption b), (2, .ordinarySale _)])
+      (.taxable _ [t0, t6, t3])) =>
+    b.exchangeTreatment == some true &&
+    t0.owner == 0 && t6.owner == 6 && t6.assetResults == [(6, 15, 30)] && t3.owner == 3
+  | _ => false
+
+private def seriesPropGroupDistUWJointKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [(1, .redemption b), (2, .ordinarySale _)])
+      (.qualified [q0, q6, q3])) =>
+    b.exchangeTreatment == some false && b.acquiredLotBasis == some 4 &&
+    q0.owner == 0 &&
+    q6.owner == 6 && q6.aggregateStockBasis == 15 &&
+    q3.owner == 3 && q3.aggregateStockBasis == 10
+  | _ => false
+
+private def seriesPropGroupDistUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "combinedRelatedAcquisition"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Same-closing `StockSaleSeries304` `seriesProprietaryGroup` exchanges compose
+cleanly with BOTH disjoint corporate companion §351(c)(1) stock distributions and
+disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across §302(a)
+(80%/79%) and `jointFormationIssue` deemed §301 closings, while seller-overlapping
+distributions keep `combinedRelatedAcquisition`. -/
+theorem seriesProprietaryGroup_withDistributionAndCashUnderwriting_settled :
+    seriesPropGroupDistUWQualKey (seriesPropGroupDistUWCase 19 7 false) = true ∧
+    seriesPropGroupDistUWTaxKey (seriesPropGroupDistUWCase 20 7 false) = true ∧
+    seriesPropGroupDistUWJointKey (seriesPropGroupDistUWCase 10 7 true) = true ∧
+    seriesPropGroupDistUWGapKey (seriesPropGroupDistUWCase 19 1 false) = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def earnoutRangeDistUWCase (outsideShares : Nat) (qualified : Bool) : Exchange :=
+  let e : Earnout := {
+    lot := 0, rightValue := some 10, qualifyingDebt := 0, sellingCosts := 0, recapture := 0,
+    terms := .fixedTerm 2026 [1, 1], ended := false, years := [],
+    rightValueLower := some 6 }
+  let holder : Transferor := {
+    id := 0, lots := [asset 0 100 30], stockValue := 90, otherBoot := 10,
+    issuedClasses := [⟨0, 90, 90⟩], earnouts := some [e] }
+  let comp : Transferor := {
+    id := 1, lots := [asset 1 50 20], stockValue := 50, issuedClasses := [⟨0, 50, 50⟩] }
+  { date := 20250630,
+    parties := [holder, comp],
+    holdings := [⟨0, 0, 90, 1⟩, ⟨1, 0, 30, 1⟩, ⟨5, 0, 20, 1⟩, ⟨2, 0, 10, 1⟩, ⟨8, 0, outsideShares, 1⟩],
+    distributions := [⟨1, 5, 0, 20, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 10, 0, 10, qualified, false, none⟩] }
+
+private def earnoutRangeDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.contingentRightValueRange 0 0 6 10
+      (.qualifiedGainPending [gLow] (.qualified [q1Low, q2Low]))
+      (.qualifiedGainPending [gHigh] (.qualified [q1High, q2High]))) =>
+    gLow.owner == 0 && gHigh.owner == 0 &&
+    q1Low.owner == 1 && q1Low.aggregateStockBasis == 20 &&
+    q2Low.owner == 2 && q2Low.aggregateStockBasis == 10 &&
+    q1High.owner == 1 && q2High.owner == 2
+  | _ => false
+
+private def earnoutRangeDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.contingentRightValueRange 0 0 6 10
+      (.taxable _ [t0Low, t1Low, t2Low])
+      (.taxable _ [t0High, t1High, t2High])) =>
+    t0Low.owner == 0 && t1Low.owner == 1 && t1Low.assetResults == [(1, 30, 50)] && t2Low.owner == 2 &&
+    t0High.owner == 0 && t1High.owner == 1 && t2High.owner == 2
+  | _ => false
+
+private def earnoutRangeDistUWInvalidKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "earnoutValueRange"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Single-parcel earnout valuation ranges (`contingentRightValueRange`) compose
+cleanly with disjoint corporate companion §351(c)(1) stock distributions and
+disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across 80% and 79% control,
+while non-qualified principal underwritings preserve `earnoutValueRange`. -/
+theorem earnoutValueRange_withDistributionAndCashUnderwriting_settled :
+    earnoutRangeDistUWQualKey (earnoutRangeDistUWCase 37 true) = true ∧
+    earnoutRangeDistUWTaxKey (earnoutRangeDistUWCase 38 true) = true ∧
+    earnoutRangeDistUWInvalidKey (earnoutRangeDistUWCase 37 false) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

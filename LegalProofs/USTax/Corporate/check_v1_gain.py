@@ -446,6 +446,51 @@ def check_exchange_gain(executable: Path) -> None:
     inverted_range = dict(p, earnouts=[earnout(0, rightValueLower=11)])
     assert run(inverted_range)["code"] == "earnoutValueRange"
 
+    # Single-parcel contingent right valuation ranges compose cleanly with
+    # disjoint corporate companion §351(c)(1) stock distributions and disjoint
+    # Reg. §1.351-1(a)(3) qualified cash underwritings across 80%/79% control.
+    duw_rep = dict(acquirer=dict(name="Issuer", ownReturn=9),
+        transferors=[dict(owner=0, taxpayer=dict(name="Owner0", ownReturn=8)),
+                     dict(owner=1, taxpayer=dict(name="Comp1", ownReturn=7)),
+                     dict(owner=2, taxpayer=dict(name="UW2", ownReturn=6))],
+        classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+        rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for outsider, qualified_uw in ((37, True), (38, True), (37, False)):
+        holder = dict(base, id=0, lots=[asset(0, 100, 30)], stockValue=90, cash=0, otherBoot=10,
+            issuedClasses=[dict(stockClass=0, shares=90, value=90)],
+            earnouts=[earnout(0, rightValueLower=6)])
+        comp1 = dict(base, id=1, lots=[asset(1, 50, 20)], stockValue=50, cash=0,
+            issuedClasses=[dict(stockClass=0, shares=50, value=50)])
+        hs = [dict(owner=0, stockClass=0, shares=90, votesPerShare=1),
+              dict(owner=1, stockClass=0, shares=30, votesPerShare=1),
+              dict(owner=5, stockClass=0, shares=20, votesPerShare=1),
+              dict(owner=2, stockClass=0, shares=10, votesPerShare=1),
+              dict(owner=8, stockClass=0, shares=outsider, votesPerShare=1)]
+        dists = [dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=20)]
+        uws = [dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                    agent=qualified_uw, transitory=False)]
+        if not qualified_uw:
+            err = run(holder, comp1, holdings=hs, distributions=dists, cashUnderwritings=uws)
+            assert err["code"] == "earnoutValueRange", err
+            continue
+        out = run(holder, comp1, holdings=hs, distributions=dists, cashUnderwritings=uws, reporting=duw_rep)
+        assert out["status"] == "contingentRightValueRange", out
+        denom = out["amountDenominator"]
+        for amount, key in ((6, "atLower"), (10, "atUpper")):
+            completed = run(dict(holder, stockValue=100-amount, otherBoot=amount,
+                                 issuedClasses=[dict(stockClass=0, shares=90, value=100-amount)],
+                                 earnouts=[dict(earnout(0, right=amount), buyerRightCost=10)]),
+                            comp1, holdings=hs, distributions=dists, cashUnderwritings=uws)
+            assert out[key] == {k: v for k, v in completed.items() if k != "amountDenominator"}, (amount, out[key], completed)
+            if outsider == 37:
+                assert gain(out[key], denominator=denom) == (amount, False, 0, amount)
+        rep = out["reporting"]
+        if outsider == 37:
+            assert rep["corporationStatement"] is None, rep
+            assert {r["subject"]["name"] for r in rep["transferorStatements"]} == {"Comp1", "UW2"}, rep
+        else:
+            assert rep["corporationStatement"] is None and rep["transferorStatements"] == [], rep
+
     # The binding contract protects the transfer to which it applies. Moving
     # the protection leaves the equipment's fixed sale price unchanged.
     old = dict(bindingSince=19970608, written=True, continuouslyBinding=True,

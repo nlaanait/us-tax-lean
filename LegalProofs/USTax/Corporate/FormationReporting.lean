@@ -1520,15 +1520,17 @@ share counts, pretax parcel amounts and qualification stay fixed. The
 §351(b) gain is the lesser of boot and realized gain, so its recognition
 category can change only if the endpoint categories differ. -/
 private def singleParcelContingentFiling (x : Exchange) (owner lot : Nat) : Bool :=
-  match x.parties with
-  | [p] => match p.lots with
+  match x.parties.find? (·.id == owner) with
+  | some p => match p.lots with
     | [asset] => p.id == owner && asset.id == lot &&
       (match asset.exposure with | .operating _ => true | _ => false) &&
       p.debt + p.deductibleDebt + p.nonsecurityClaim + p.accruedInterest + p.services == 0 &&
       p.investmentContract.isNone && p.expenseSchedule.isNone && p.issuerDebtFacts.isNone &&
       p.restrictedServiceAwards.isNone && p.distributedAssets.isNone && p.propertyBarters.isNone &&
       x.investment.plannedCompany.isNone && !x.investment.ricOrReit && !x.investment.laterDiversification &&
-      x.existingAssets.isEmpty && x.distributions.isEmpty && x.postLookThrough.isNone &&
+      x.existingAssets.isEmpty && x.postLookThrough.isNone &&
+      x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
+        u.purchaser != owner && u.underwriter != owner) &&
       x.distributor355.isNone && x.qualified355ControlTable.isNone && x.ordinary355ControlTable.isNone &&
       x.preferredTransition.isNone &&
       !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.inKindRedemption.isNone &&
@@ -1662,12 +1664,13 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
         return {toStatementSet351 := emptyStatements, actualReview := some why}
       primary
   | .noncorporatePoolAlternatives _ first second =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     agreeFiling compoundReport (formationFilingCore x first f denominator snapshotToAssessmentScale) (formationFilingCore x second f denominator snapshotToAssessmentScale)
   | .contingentRightValueRange owner lot _ _ first second =>
     if !singleParcelContingentFiling x owner lot then throw compoundReport
     -- The grandfathered statement needs only pre-transfer value and basis.
     -- An open installment settlement cannot change those amounts.
-    if f.grandfatheredAgreement then
+    if f.grandfatheredAgreement && x.parties.length == 1 && x.distributions.isEmpty && x.cashUnderwritings.isEmpty then
       if let (.qualifiedGainPending [_] (.qualified []), .qualifiedGainPending [_] (.qualified [])) := (first, second) then
         if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
         let some parcel := (x.parties.head?).bind (fun p => p.lots.head?) | throw compoundReport
@@ -1721,6 +1724,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     return {toStatementSet351 := emptyStatements, actualReview := some issue}
   | .stocklessOperatingTransfer transfers issue other =>
     if let .undeterminedLeg why := other then throw why
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
       throw reportIdentityIssue
     let owners := transfers.map (·.owner)

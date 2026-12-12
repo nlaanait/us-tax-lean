@@ -8480,14 +8480,22 @@ private def stocklessOperatingCompanion (x : Exchange) (maximumFailureOnly := fa
       x.relatedAcquisition.isSome || x.stockSaleSeries.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || x.soleOwnerContribution.isSome ||
       x.postLookThrough.isSome || x.investment.subsidiaryStructure.isSome ||
-      !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
+      x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
-      !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty then return none
+      !x.founderTransfers.isEmpty ||
+      x.cashUnderwritings.any (fun u => u.principalResale.isSome || !(u.agent || u.transitory)) then return none
+  let (pending0, rest0) := x.parties.partition (fun p => unclassifiedOperatingTransfer p && !cashAssetSeller x p)
+  let underwrittenIds := x.cashUnderwritings.flatMap fun u => [u.purchaser, u.underwriter]
+  if pending0.isEmpty || pending0.any (fun p => underwrittenIds.contains p.id) ||
+      x.distributions.any (fun d =>
+        pending0.any (fun p => p.id == d.corporateTransferor || p.id == d.shareholder) ||
+        underwrittenIds.contains d.corporateTransferor || underwrittenIds.contains d.shareholder) ||
+      rest0.any (fun p =>
+        !(cashAssetSeller x p) && (!operatingLots p || p.stockValue == 0 ||
+          p.nominalForQualification || p.zeroValueFacts.isSome ||
+          p.investmentContract.isSome || p.investmentContractLots.isSome)) then return none
+  let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
   let (pending, rest) := x.parties.partition (fun p => unclassifiedOperatingTransfer p && !cashAssetSeller x p)
-  if pending.isEmpty || rest.any (fun p =>
-      !(cashAssetSeller x p) && (!operatingLots p || p.stockValue == 0 ||
-        p.nominalForQualification || p.zeroValueFacts.isSome ||
-        p.investmentContract.isSome || p.investmentContractLots.isSome)) then return none
   validateExchangeContext x
   checkTransferorIds x
   let table ← checkedFormationHoldings x
@@ -8619,14 +8627,18 @@ private def assessPoolAlternatives (x : Exchange) (baseline : Except FormationRe
     | _ => false
   if !check || x.integration != .independent || x.foreignParty || x.international.isSome ||
       x.relatedAcquisition.isSome || x.stockSaleSeries.isSome || !x.existingAssets.isEmpty ||
-      x.postLookThrough.isSome || !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
+      x.postLookThrough.isSome || x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome || !x.founderTransfers.isEmpty ||
       x.bankruptcyStockForDebt || x.reorganizationPlan || x.priorShareSurrender.isSome ||
-      x.courtPayments.isSome || x.preferredTransition.isSome || !x.cashUnderwritings.isEmpty ||
+      x.courtPayments.isSome || x.preferredTransition.isSome ||
+      x.cashUnderwritings.any (fun u => u.principalResale.isSome || !(u.agent || u.transitory) ||
+        x.distributions.any (fun d => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser ||
+          d.corporateTransferor == u.underwriter || d.shareholder == u.underwriter)) ||
       x.foreignAssetTransfer.isSome || x.forwardTriangularMerger.isSome || x.assetPlan.isSome ||
       x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
       x.awardPropertySubscription.isSome then return ← baseline
-  if x.parties.any (fun p => p.stockValue == 0 ||
+  let direct ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
+  if direct.parties.any (fun p => p.stockValue == 0 ||
       p.cash+p.otherBoot+p.nonqualifiedPreferred+p.debt+p.deductibleDebt+p.services+
         p.nonsecurityClaim+p.accruedInterest > 0 ||
       p.nominalForQualification || !p.preferredIssues.isEmpty || p.investmentContract.isSome ||
@@ -8634,22 +8646,22 @@ private def assessPoolAlternatives (x : Exchange) (baseline : Except FormationRe
       p.earnouts.isSome || p.expenseSchedule.isSome || p.propertyBarters.isSome ||
       p.operatingPurchaseDebt.isSome || p.restrictedServiceAwards.isSome ||
       p.issuerPurchaseRights.isSome) then return ← baseline
-  let holdings := x.parties.flatMap fun p => p.lots.map fun l => (⟨p.id,l.exposure,l.value⟩ : Position)
-  let some values ← noncorporatePoolAlternatives holdings x.investment (documentedRatablePositions x) | return ← baseline
-  let interests := x.parties.flatMap fun p => p.lots.filterMap fun l =>
+  let holdings := direct.parties.flatMap fun p => p.lots.map fun l => (⟨p.id,l.exposure,l.value⟩ : Position)
+  let some values ← noncorporatePoolAlternatives holdings direct.investment (documentedRatablePositions direct) | return ← baseline
+  let interests := direct.parties.flatMap fun p => p.lots.filterMap fun l =>
     match l.exposure with
     | .interest id _ (.otherEntity _) => if id == values.entity && l.value > 0 then some (p.id,l.id) else none
     | _ => none
-  let terms : List NoncorporatePoolInterestTerms := x.investment.noncorporatePoolInterestTerms.getD []
+  let terms : List NoncorporatePoolInterestTerms := direct.investment.noncorporatePoolInterestTerms.getD []
   if terms.length != interests.length || !(interests.all fun pair =>
       (terms.filter fun t => t.owner == pair.1 && t.lot == pair.2 && t.entity == values.entity &&
         t.ratable && !t.reference.trimAscii.isEmpty).length == 1) then
     return ← baseline
-  if x.auditSection351 != some true || 5*values.withoutPartial > 4*values.totalAssetValue ||
+  if direct.auditSection351 != some true || 5*values.withoutPartial > 4*values.totalAssetValue ||
       5*values.interimPartial ≤ 4*values.totalAssetValue then return ← baseline
-  let without ← formProportionate x (poolScenario :=
+  let without ← formProportionate direct (poolScenario :=
     some (values.entity,some .noApplicablePartialLookThrough2025))
-  let interim ← formProportionate x (poolScenario :=
+  let interim ← formProportionate direct (poolScenario :=
     some (values.entity,some .interimLegislativeHistory2025))
   match without, interim with
   | .qualified _, .taxable .. => pure (.noncorporatePoolAlternatives values without interim)
@@ -9311,6 +9323,7 @@ private def seriesProprietaryGroup (x : Exchange) (s : StockSaleSeries304) (issu
   if s.timeline.isSome || !(s.corporateLinks.getD []).isEmpty || !(s.intermediaryBlocks.getD []).isEmpty ||
       s.sales.any (fun a => !(a.indirectOwnership.getD []).isEmpty) then throw combinedIssue
   let votes := fun (hs : List Holding) => (hs.map (fun h => h.shares*h.votesPerShare)).sum
+  let holdings ← if x.distributions.isEmpty then pure x.holdings else checkedFormationHoldings x
   let lots ← x.parties.mapM fun p => do
     let cashSeller := sellers.contains p.id
     let targets := p.lots.filter fun l => l.exposure.stockIssuer? == some issuer
@@ -9320,10 +9333,10 @@ private def seriesProprietaryGroup (x : Exchange) (s : StockSaleSeries304) (issu
     if p.lots.isEmpty || p.lots.any (·.value == 0) ||
         (targets.isEmpty && (cashSeller || retained.contains p.id || !p.lots.all (fun l => ordinarySubscriptionAsset l.exposure))) ||
         (!targets.isEmpty && (blockControl304 s.issuerBlocks [p.id]).value.owned == 0) then throw invalid
-    let owned := x.holdings.filter fun h => h.owner == p.id && h.shares > 0
+    let owned := holdings.filter fun h => h.owner == p.id && h.shares > 0
     let attributed := blockControl304 s.acquirerBlocks [p.id]
     if !targets.isEmpty && ((!owned.isEmpty && !retained.contains p.id) || (retained.contains p.id && attributed.value.owned == 0) ||
-        votes owned * attributed.votes.outstanding > votes x.holdings * attributed.votes.owned) then throw invalid
+        votes owned * attributed.votes.outstanding > votes holdings * attributed.votes.owned) then throw invalid
     if !cashSeller then
       let nonStock := p.cash+p.otherBoot+p.debt+p.deductibleDebt
       if (!targets.isEmpty && (nonStock > 0 || p.expenseSchedule.isSome)) ||
@@ -9358,6 +9371,15 @@ private def jointSeriesTiming := review .missing "jointSeriesTiming" "§304(a)(1
 in this table use one common subdivision per physical share. It is used only
 for control and reporting thresholds. The actual share blocks retain their
 original share counts on the tax postings. -/
+private def jointSeriesUnits (x : Exchange) (s : StockSaleSeries304) (issue : JointSeriesIssue304) : Nat :=
+  match issue with
+  | .recorded d _ => d
+  | .atIssuePrice cls =>
+    let classes := (x.parties.filterMap s.companionParty).flatMap (·.issuedClasses)
+    match classes.find? (·.stockClass == cls) with
+    | some c => (deemedShareUnits304 c.value c.shares 1).1
+    | none => 1
+
 def jointSeriesHoldings (x : Exchange) (owners : List Nat) (issue : JointSeriesIssue304) :
     Except FormationReview (List Holding) := do
   let some s := x.stockSaleSeries | throw jointSeriesFacts
@@ -9445,8 +9467,19 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     s.timeline.isSome && s.purchasesBeforeCompanion == some true && afterIssue.isNone && group.isNone &&
     x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
       !ids.contains u.purchaser && u.purchaser != first.acquirer)
+  let groupDistributedSales := !court && !adjustedControl && !x.distributions.isEmpty &&
+    group.isSome && afterIssue.isNone &&
+    x.distributions.all (fun d =>
+      !ids.contains d.corporateTransferor && !ids.contains d.shareholder &&
+      !(s.proprietaryOwners.getD []).contains d.corporateTransferor &&
+      !(s.proprietaryOwners.getD []).contains d.shareholder &&
+      d.corporateTransferor != first.issuer && d.corporateTransferor != first.acquirer &&
+      d.shareholder != first.issuer && d.shareholder != first.acquirer &&
+      x.cashUnderwritings.all (fun u =>
+        d.corporateTransferor != u.purchaser && d.shareholder != u.purchaser &&
+        d.corporateTransferor != u.underwriter && d.shareholder != u.underwriter))
   let groupUnderwrittenSales := !court && !adjustedControl && !x.cashUnderwritings.isEmpty &&
-    group.isSome && afterIssue.isNone && x.distributions.isEmpty &&
+    group.isSome && afterIssue.isNone &&
     x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
       !parties.contains u.purchaser && !parties.contains u.underwriter &&
       u.purchaser != first.issuer && u.purchaser != first.acquirer &&
@@ -9457,7 +9490,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
       x.international.isSome || x.soleOwnerContribution.isSome ||
       !x.founderTransfers.isEmpty ||
       (!x.cashUnderwritings.isEmpty && !separateUnderwrittenSales && !groupUnderwrittenSales) ||
-      ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales && !separateDistributedSales) ||
+      ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales && !separateDistributedSales && !groupDistributedSales) ||
       x.integration != .independent || s.sales.any (·.standaloneTargetBlockPrices.isSome) then throw combinedIssue
   if groupUnderwrittenSales then
     let norm ← underwritingIssuance x
@@ -9477,7 +9510,13 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
       if x.reorganizationPlan || x.assetPlan.isSome || x.bankruptcyStockForDebt || x.courtPayments.isSome ||
           x.courtG.isSome || x.courtRetainedConsideration.isSome || x.bankruptcyStockUsed.isSome then throw combinedIssue
       if separateDistributedSales || separateUnderwrittenSales then pure []
-      else if mixedSeller || s.hasTracedCompanionIssue x || afterIssue.isSome then courtOpeningHoldings x else pure x.holdings
+      else if mixedSeller || s.hasTracedCompanionIssue x || afterIssue.isSome then do
+        let openingInput ← if groupDistributedSales then
+            pure {x with holdings := ← checkedFormationHoldings x, distributions := []}
+          else pure x
+        courtOpeningHoldings openingInput
+      else if groupDistributedSales then checkedFormationHoldings x
+      else pure x.holdings
   if let some t := s.timeline then
     let invalidDate := review .invalid "saleTimeline304" "§304(a),(c), Reg. §1.304-2(b)"
       "identify the seller, actual closing date, physical shares and attributed ownership at each sale and at both endpoints"
@@ -9754,8 +9793,11 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
       let norm ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
       let normCompanions := norm.parties.filterMap s.companionParty
       let atIssue ← jointSeriesHoldings norm deemed issue
+      let units := jointSeriesUnits norm s issue
       let actual := {norm with
-        holdings := atIssue, stockSaleSeries := none, parties := normCompanions,
+        holdings := atIssue,
+        distributions := norm.distributions.map (fun d => {d with shares := d.shares * units}),
+        stockSaleSeries := none, parties := normCompanions,
         existingAssets := x.existingAssets ++ acquired}
       formProportionate actual incoming eligible)
     return .stockPurchaseWithFormation (.stockSaleSeries rows) formation
@@ -11993,7 +12035,11 @@ def assessFormation (x : Exchange) : Except FormationReview FormationResult := d
       p.purchaseNote.isSome || p.issuerPurchaseRights.isSome || !p.preferredIssues.isEmpty ||
       p.nonqualifiedPreferred > 0 || x.foreignParty || x.international.isSome ||
       x.integration != .independent || !x.founderTransfers.isEmpty ||
-      !x.cashUnderwritings.isEmpty || p.operatingPurchaseDebt.isSome ||
+      x.cashUnderwritings.any (fun u => u.principalResale.isSome || !(u.agent || u.transitory) ||
+        u.purchaser == p.id || u.underwriter == p.id ||
+        x.distributions.any (fun d => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser ||
+          d.corporateTransferor == u.underwriter || d.shareholder == u.underwriter)) ||
+      p.operatingPurchaseDebt.isSome ||
       x.relatedAcquisition.isSome || x.stockSaleSeries.isSome then throw bad
   let evaluate := fun amount : Nat => assessFormationAtKnownValues {x with
     parties := x.parties.map fun t => if t.id != p.id then t else

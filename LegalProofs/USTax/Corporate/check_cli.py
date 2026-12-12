@@ -5303,7 +5303,7 @@ def check_related_and_liabilities(executable: Path) -> None:
 
     # Same target, one exchange. B and C sell for cash and A takes only P
     # stock. Holding B's old P share changes the §304 group at exactly 50%.
-    def cash_and_stock_group(target_a, held_b, buyer_a=80, reverse=False, reporting=None, disqualifying=False, dividend=0, seller_basis=4, held_c=0, other_ground=False, prior_independent=False, stock_blocks=None, cash_blocks=None, contributor_fields=None, formation_fields=None, seller_fields=None, sale_fields=None, **overrides):
+    def cash_and_stock_group(target_a, held_b, buyer_a=80, reverse=False, reporting=None, disqualifying=False, dividend=0, seller_basis=4, held_c=0, other_ground=False, prior_independent=False, stock_blocks=None, cash_blocks=None, contributor_fields=None, formation_fields=None, seller_fields=None, sale_fields=None, extra_parties=None, **overrides):
         target_b = 10
         target_c = 100-target_a-target_b
         interest = [0]+([1] if held_b else [])+([2] if held_c else [])
@@ -5351,6 +5351,8 @@ def check_related_and_liabilities(executable: Path) -> None:
         group.update(overrides)
         if group.get("currentYearOnly"):
             group["sales"] = [dict(row,acquiringAvailableEP=None,issuingAvailableEP=None) for row in group["sales"]]
+        if extra_parties:
+            parties.extend(extra_parties)
         if reverse:
             group["sales"] = group["sales"][::-1]
             parties.reverse()
@@ -5639,6 +5641,87 @@ def check_related_and_liabilities(executable: Path) -> None:
                                     agent=False, transitory=False)]),
         acquirerBlocks=blocks([(70, [0]), (1, [1]), (29, [])]))
     assert bad_uw_series["code"] == "combinedRelatedAcquisition", bad_uw_series
+    # Same-closing StockSaleSeries304 proprietaryGroup exchanges compose cleanly
+    # with BOTH disjoint corporate companion §351(c)(1) stock distributions and
+    # disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across §302(a)
+    # companion formations and jointFormationIssue deemed §301 closings.
+    duw_series_rep = dict(acquirer=dict(name="P", ownReturn=10),
+        transferors=[dict(owner=i, taxpayer=dict(name=name, ownReturn=20+i))
+                     for i, name in ((0, "A"), (1, "B"), (2, "C"), (3, "U"), (6, "D"))],
+        classes=[dict(stockClass=0, valuePerShare=1, venue="neither")], rulings=[],
+        completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for buyer_d, retain_d in product((19, 20), (0, 10)):
+        out_shares = 100 - 50 - buyer_d - 1 - 10
+        d_dist = [dict(corporateTransferor=6, shareholder=7, stockClass=0, shares=buyer_d - retain_d)]
+        d_uw = [dict(purchaser=3, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                     agent=True, transitory=False)]
+        d_cap = ([dict(owner=0, stockClass=0, shares=50, votesPerShare=1)]
+                 + ([dict(owner=6, stockClass=0, shares=retain_d, votesPerShare=1)] if retain_d else [])
+                 + [dict(owner=7, stockClass=0, shares=buyer_d - retain_d, votesPerShare=1),
+                    dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                    dict(owner=3, stockClass=0, shares=10, votesPerShare=1),
+                    dict(owner=8, stockClass=0, shares=out_shares, votesPerShare=1)])
+        comp6 = dict(original, id=6, lots=[dict(equipment, id=6, value=buyer_d, basis=15)],
+                     stockValue=buyer_d, cash=0, issuedClasses=[dict(stockClass=0, shares=buyer_d, value=buyer_d)])
+        d_out = cash_and_stock_group(40, 1, buyer_a=50, reporting=duw_series_rep,
+            extra_parties=[comp6],
+            contributor_fields=dict(lots=[whole_target, dict(equipment, value=10, basis=5)], stockValue=50,
+                                    issuedClasses=[dict(stockClass=0, shares=50, value=50)]),
+            formation_fields=dict(holdings=d_cap, distributions=d_dist, cashUnderwritings=d_uw),
+            acquirerBlocks=blocks([(50, [0]), (1, [1]), (49, [])]))
+        assert d_out["status"] == "stockPurchaseWithFormation", d_out
+        assert indexed(d_out["stockPurchase"])[1]["posting"]["exchangeTreatment"] is True, d_out
+        d_form = d_out["formation"]
+        assert d_form["status"] == ("qualified" if buyer_d == 20 else "taxable"), d_form
+        assert {r["owner"] for r in d_form["postings"]} == {0, 6, 3}, d_form
+        assert (d_out["reporting"]["corporationStatement"] is not None) == (buyer_d == 20), d_out["reporting"]
+        if buyer_d == 20:
+            expected_names = {"A", "U"} if retain_d == 0 else {"A", "D", "U"}
+            assert {r["subject"]["name"] for r in d_out["reporting"]["transferorStatements"]} == expected_names, d_out["reporting"]
+    for buyer_d, retain_d in product((17, 18), (0, 10)):
+        out_shares = 100 - 40 - buyer_d - 10 - 10
+        j_dist = [dict(corporateTransferor=6, shareholder=7, stockClass=0, shares=buyer_d - retain_d)]
+        j_uw = [dict(purchaser=3, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                     agent=True, transitory=False)]
+        j_cap = ([dict(owner=0, stockClass=0, shares=40, votesPerShare=1)]
+                 + ([dict(owner=6, stockClass=0, shares=retain_d, votesPerShare=1)] if retain_d else [])
+                 + [dict(owner=7, stockClass=0, shares=buyer_d - retain_d, votesPerShare=1),
+                    dict(owner=1, stockClass=0, shares=10, votesPerShare=1),
+                    dict(owner=3, stockClass=0, shares=10, votesPerShare=1),
+                    dict(owner=8, stockClass=0, shares=out_shares, votesPerShare=1)])
+        comp6 = dict(original, id=6, lots=[dict(equipment, id=6, value=buyer_d, basis=10)],
+                     stockValue=buyer_d, cash=0, issuedClasses=[dict(stockClass=0, shares=buyer_d, value=buyer_d)])
+        dj_out = cash_and_stock_group(40, 10, buyer_a=40, reporting=duw_series_rep,
+            extra_parties=[comp6],
+            contributor_fields=dict(lots=[whole_target], stockValue=40,
+                                    issuedClasses=[dict(stockClass=0, shares=40, value=40)]),
+            formation_fields=dict(holdings=j_cap, distributions=j_dist, cashUnderwritings=j_uw,
+                                  existingAssets=[dict(opening_machine, value=40)]),
+            jointFormationIssue={"atIssuePrice": {"stockClass": 0}},
+            acquirerBlocks=blocks([(40, [0]), (10, [1]), (50, [])]))
+        assert dj_out["status"] == "stockPurchaseWithFormation", dj_out
+        assert indexed(dj_out["stockPurchase"])[1]["posting"]["exchangeTreatment"] is False, dj_out
+        assert dj_out["formation"]["status"] == ("qualified" if buyer_d == 18 else "taxable"), dj_out["formation"]
+        assert {r["owner"] for r in dj_out["formation"]["postings"]} == {0, 6, 3}, dj_out["formation"]
+        expected_names = (({"A", "B", "U"} if retain_d == 0 else {"A", "B", "D", "U"})
+                          if buyer_d == 18 else {"B"})
+        assert {r["subject"]["name"] for r in dj_out["reporting"]["transferorStatements"]} == expected_names, dj_out["reporting"]
+    overlap_dist_series = cash_and_stock_group(40, 1, buyer_a=50,
+        extra_parties=[dict(original, id=6, lots=[dict(equipment, id=6, value=20, basis=15)],
+                            stockValue=20, cash=0, issuedClasses=[dict(stockClass=0, shares=20, value=20)])],
+        contributor_fields=dict(lots=[whole_target, dict(equipment, value=10, basis=5)], stockValue=50,
+                                issuedClasses=[dict(stockClass=0, shares=50, value=50)]),
+        formation_fields=dict(
+            holdings=[dict(owner=0, stockClass=0, shares=50, votesPerShare=1),
+                      dict(owner=6, stockClass=0, shares=10, votesPerShare=1),
+                      dict(owner=1, stockClass=0, shares=11, votesPerShare=1),
+                      dict(owner=3, stockClass=0, shares=10, votesPerShare=1),
+                      dict(owner=8, stockClass=0, shares=19, votesPerShare=1)],
+            distributions=[dict(corporateTransferor=6, shareholder=1, stockClass=0, shares=10)],
+            cashUnderwritings=[dict(purchaser=3, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                    agent=True, transitory=False)]),
+        acquirerBlocks=blocks([(50, [0]), (1, [1]), (49, [])]))
+    assert overlap_dist_series["code"] == "combinedRelatedAcquisition", overlap_dist_series
     def interleaved(c_after, equipment=False, same_day=False):
         def owning(owner,shares):
             return dict(owner=owner,stockClass=0,shares=shares,votesPerShare=1)
@@ -13030,6 +13113,51 @@ def check_investment_instruments(executable: Path) -> None:
     assert filed.pop("reporting")["code"]=="compoundReporting",filed
     assert filed==assessed(decisive)
 
+    # Noncorporate-pool look-through alternatives compose cleanly with disjoint
+    # corporate companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+    # qualified cash underwritings across 80% and 79% control boundaries.
+    for outsider, dist_recipient in ((25, 5), (26, 5), (25, 2)):
+        comp = dict(prototype, id=0, cash=0, stockValue=88,
+            lots=[dict(prototype["lots"][0], id=0, exposure=equity(12), value=69, basis=40),
+                  dict(prototype["lots"][0], id=1, exposure=ordinary(1), value=19, basis=10)],
+            issuedClasses=[dict(stockClass=0, shares=88, value=88)])
+        pool_owner = dict(prototype, id=1, cash=0, stockValue=2,
+            lots=[dict(prototype["lots"][0], id=2, exposure=opaque(8, False), value=2, basis=1)],
+            issuedClasses=[dict(stockClass=0, shares=2, value=2)])
+        hs = ([dict(owner=0, stockClass=0, shares=68, votesPerShare=1)]
+              + ([dict(owner=5, stockClass=0, shares=20, votesPerShare=1)] if dist_recipient == 5 else [])
+              + [dict(owner=1, stockClass=0, shares=2, votesPerShare=1),
+                 dict(owner=2, stockClass=0, shares=10 if dist_recipient == 5 else 30, votesPerShare=1),
+                 dict(owner=8, stockClass=0, shares=outsider, votesPerShare=1)])
+        pool_facts = dict(template["investment"],
+            underlyingEntities=[books(8, [(equity(13), 60), (ordinary(4), 40)])],
+            noncorporatePoolInterestTerms=[ratable])
+        pool_duw = dict(template, parties=[comp, pool_owner], holdings=hs, investment=pool_facts,
+            distributions=[dict(corporateTransferor=0, shareholder=dist_recipient, stockClass=0, shares=20)],
+            cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                    agent=True, transitory=False)])
+        res_duw = assessed(pool_duw)
+        if dist_recipient != 5:
+            assert res_duw["code"] == "investmentAssetUse", res_duw
+        elif outsider == 25:
+            assert res_duw["status"] == "noncorporatePoolAlternatives" and res_duw["entity"] == 8, res_duw
+            units_duw = res_duw["amountDenominator"]
+            assert res_duw["totalAssetValue"] == 100 * units_duw, res_duw
+            for field, expected_frac in (("withoutPartialInvestmentValue", Fraction(79)),
+                                         ("interimPartialInvestmentValue", Fraction(401, 5))):
+                ratio = res_duw[field]
+                assert Fraction(ratio["numerator"], units_duw * ratio["denominator"]) == expected_frac, res_duw
+            assert res_duw["ifNoPartialLookThrough"]["status"] == "qualified", res_duw
+            assert {r["owner"] for r in res_duw["ifNoPartialLookThrough"]["postings"]} == {0, 1, 2}, res_duw
+            assert res_duw["ifInterimLookThrough"]["status"] == "taxable", res_duw
+            pool_rep = dict(acquirer=dict(name="Issuer", ownReturn=9),
+                transferors=[dict(owner=i, taxpayer=dict(name=f"Owner {i}", ownReturn=i+1)) for i in (0, 1, 2)],
+                classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+                rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+            assert assessed(dict(pool_duw, reporting=pool_rep))["reporting"]["code"] == "compoundReporting"
+        else:
+            assert res_duw["status"] == "taxable" and {r["owner"] for r in res_duw["postings"]} == {0, 1, 2}, res_duw
+
     for terms in ([], [dict(ratable,ratable=False)], [dict(ratable,reference="  ")],
                   [dict(ratable,lot=1)], [ratable,ratable]):
         unsupported = pool_exchange(60)
@@ -14255,6 +14383,53 @@ def check_assumed_expenses(executable: Path) -> None:
             incomplete = evaluate({}, reporting=filing)
             assert incomplete.pop("reporting")["code"] == "reportIdentity"
             assert incomplete==pending
+
+    # Stockless operating transfers compose cleanly with disjoint corporate
+    # companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+    # qualified cash underwritings across both 80%/79% control and §1.351-3 filings.
+    sl_op_rep = dict(acquirer=dict(name="P", ownReturn=3),
+        transferors=[dict(owner=0, taxpayer=dict(name="C", ownReturn=4)),
+                     dict(owner=1, taxpayer=dict(name="B", ownReturn=None)),
+                     dict(owner=2, taxpayer=dict(name="U", ownReturn=5))],
+        classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+        rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for outside, dist_recipient in ((19, 5), (20, 5), (19, 1)):
+        lot0 = template["parties"][0]["lots"][0]
+        proto0 = template["parties"][0]
+        sl_seller = dict(proto0, id=1, cash=0, stockValue=0, debt=9200,
+            lots=[dict(lot0, id=1, value=9200, basis=6900)])
+        sl_comp = dict(proto0, id=0, cash=0, stockValue=100,
+            lots=[dict(lot0, id=0, value=100, basis=40)],
+            issuedClasses=[dict(stockClass=0, shares=70, value=100)])
+        sl_hs = ([dict(owner=0, shares=50, stockClass=0, votesPerShare=1),
+                  dict(owner=5, shares=20, stockClass=0, votesPerShare=1),
+                  dict(owner=1, shares=1, stockClass=0, votesPerShare=1),
+                  dict(owner=2, shares=10, stockClass=0, votesPerShare=1),
+                  dict(owner=3, shares=outside, stockClass=0, votesPerShare=1)]
+                 if dist_recipient == 5 else
+                 [dict(owner=0, shares=50, stockClass=0, votesPerShare=1),
+                  dict(owner=1, shares=21, stockClass=0, votesPerShare=1),
+                  dict(owner=2, shares=10, stockClass=0, votesPerShare=1),
+                  dict(owner=3, shares=outside, stockClass=0, votesPerShare=1)])
+        sl_rec = dict(template, parties=[sl_comp, sl_seller], holdings=sl_hs,
+            distributions=[dict(corporateTransferor=0, shareholder=dist_recipient, stockClass=0, shares=20)],
+            cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                    agent=True, transitory=False)],
+            reporting=sl_op_rep if dist_recipient == 5 else None)
+        sl_res = cli_json([executable, "--v1"], input=json.dumps(sl_rec), text=True)
+        if dist_recipient == 1:
+            assert sl_res["status"] == "pendingStocklessDisposition", sl_res
+        else:
+            assert sl_res["status"] == "stocklessOperatingTransfer", sl_res
+            assert sl_res["review"]["code"] == "stocklessOperatingDebt", sl_res
+            assert sl_res["companion"]["status"] == ("qualified" if outside == 19 else "taxable"), sl_res
+            assert {r["owner"] for r in sl_res["companion"]["postings"]} == {0, 2}, sl_res
+            rep = sl_res["reporting"]
+            assert bool(rep["corporationStatement"]) == (outside == 19), rep
+            if outside == 19:
+                assert {r["subject"]["name"] for r in rep["transferorStatements"]} == {"C", "U"}, rep
+            else:
+                assert rep["transferorStatements"] == [], rep
 
     for owned, cash, selected, reverse in product((79,80),(0,20,100),(0,1),(False,True)):
         lots = [(0,100,30),(1,100,90)]
