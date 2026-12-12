@@ -4120,4 +4120,161 @@ theorem failedControlLandBarter_withCompanionDistribution_settled :
     landBarterDistGapKey (failedControlLandBarterDistCase 57 72) = true := by
   constructor <;> cbv
 
+private def mergerExpenseCase (stat : Option Bool) (stock debt ded received : Nat)
+    (acq : Option AcquisitiveTransfer := none)
+    (div : Option MergerDivisiveDistributionFinding := none)
+    (preHoldings : Option (List Holding) := none) : Exchange :=
+  let base := mergerDeductibleCase stat stock debt ded received acq div preHoldings
+  let oblig : AssumedExpense := {
+    id := 911, price := ded, expense := ded, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := false,
+    allocation := .relativeValues, obligations := [oblig] }
+  { base with parties := base.parties.map fun p =>
+      if p.id == 1 then { p with expenseSchedule := some sched } else p }
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Target itemized `expenseSchedule` deductible liabilities settle cleanly in
+qualifying direct Type A, C, and divisive Type D reorganizations. -/
+theorem merger_targetExpenseSchedule_settled :
+    mergerDeductibleKey (mergerExpenseCase (some true) 60 20 20 60) "A" 0 40 = true ∧
+    mergerDeductibleKey (mergerExpenseCase (some false) 50 20 30 1 (some acq49)) "C" 0 40 = true ∧
+    mergerDeductibleKey (mergerExpenseCase (some false) 50 30 20 80 (some acq80) (some divD)
+      (some [⟨1, 0, 80, 1⟩, ⟨8, 0, 20, 1⟩])) "D" 0 40 = true ∧
+    mergerDeductibleKey (mergerExpenseCase (some false) 40 45 15 80 (some acq80) (some divD)
+      (some [⟨1, 0, 80, 1⟩, ⟨8, 0, 20, 1⟩])) "D" 5 45 = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def cashNoncorporateUnderwritingCase (s1 : Nat) : Exchange :=
+  let seller : Transferor := {
+    id := 0,
+    lots := [{ id := 0, exposure := .interest 91 10 (.otherEntity (some true)),
+               value := 100, basis := 40, acquired := 20200101 }],
+    cash := 100, stockValue := 0 }
+  let comp : Transferor := {
+    id := 1, lots := [asset 1 400 120], stockValue := 400, issuedClasses := [⟨0, s1, 400⟩] }
+  let purchase : CashNoncorporateInterestPurchase := {
+    seller := 0, lot := 0, buyer := 92, entity := 91, closing := 20250630,
+    closingReference := "cash settlement",
+    domesticNoncorporateInterest := true, separateCashOnlyNoStock := true,
+    buyerForOwnAccount := true, retainedByFormation := some true }
+  { date := 20250630,
+    parties := [seller, comp],
+    holdings := [⟨1, 0, s1, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 80 - s1, 1⟩],
+    cashUnderwritings := [⟨2, 9, 99, 100, 0, 20, true, false, none⟩],
+    cashNoncorporateInterestPurchase := some purchase }
+
+private def cashNoncorporateUnderwritingKey (x : Exchange) (qual : Bool) : Bool :=
+  match assessFormation x with
+  | .ok (.cashNoncorporateInterestPurchase _ _ _ companion none) =>
+    match qual, companion with
+    | true, .qualified [q1, q2] =>
+      q1.owner == 1 && q1.aggregateStockBasis == 120 &&
+      q2.owner == 2 && q2.aggregateStockBasis == 100
+    | false, .taxable _ [t1, t2] =>
+      t1.owner == 1 && t1.assetResults == [(1, 280, 400)] && t2.owner == 2
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic cash purchases of noncorporate equity interests compose cleanly
+with disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across 80%
+and 79% control. -/
+theorem cashNoncorporatePurchase_withCashUnderwriting_settled :
+    cashNoncorporateUnderwritingKey (cashNoncorporateUnderwritingCase 60) true = true ∧
+    cashNoncorporateUnderwritingKey (cashNoncorporateUnderwritingCase 59) false = true := by
+  constructor <;> cbv
+
+private def pendingZeroUnderwritingCase (s1 : Nat) : Exchange :=
+  let zero : Transferor := {
+    id := 0,
+    lots := [{ id := 0, exposure := .operating 0, value := 0, basis := 10, acquired := 20200101 }],
+    stockValue := 0,
+    zeroValueFacts := some [⟨0, .conveyed, none⟩] }
+  let comp : Transferor := {
+    id := 1, lots := [asset 1 400 120], stockValue := 400, issuedClasses := [⟨0, s1, 400⟩] }
+  { date := 20250630,
+    parties := [zero, comp],
+    holdings := [⟨0, 0, 1, 1⟩, ⟨1, 0, s1, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 79 - s1, 1⟩],
+    cashUnderwritings := [⟨2, 9, 99, 100, 0, 20, true, false, none⟩] }
+
+private def pendingZeroUnderwritingLowKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.pendingZeroOwners [0] _ (.taxable _ [t1, t2]) _) =>
+    t1.owner == 1 && t1.assetResults == [(1, 280, 400)] && t2.owner == 2
+  | _ => false
+
+private def pendingZeroUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.pendingZeroOwners [0] _ (.qualified [q1, q2]) none) =>
+    q1.owner == 1 && q1.aggregateStockBasis == 120 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 100
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Unresolved zero-value transferors compose cleanly with Reg. §1.351-1(a)(3)
+qualified cash underwritings across both sides of the 80% control boundary. -/
+theorem pendingZeroOwner_withCashUnderwriting_settled :
+    pendingZeroUnderwritingLowKey (pendingZeroUnderwritingCase 59) = true ∧
+    pendingZeroUnderwritingQualKey (pendingZeroUnderwritingCase 60) = true := by
+  constructor <;> cbv
+
+private def propGroupUnderwritingCase (s0 : Nat) : Exchange :=
+  let stake (n d : Nat) : Control304 := ⟨⟨n, d⟩, ⟨n, d⟩⟩
+  let a : Transferor := {
+    id := 0, stockValue := 40,
+    lots := [⟨10, .security 4 0, 40, 8, true, 20200101⟩],
+    issuedClasses := [⟨0, s0, 40⟩] }
+  let b : Transferor := {
+    id := 1, cash := 60, stockValue := 0,
+    lots := [⟨11, .security 4 0, 60, 10, true, 20200101⟩] }
+  let group : ProprietaryGroup304 := {
+    stockTransfers := [(0, 10), (1, 11)],
+    proprietaryOwners := [0, 1],
+    issuerBefore := [⟨0, 40, 40, [0]⟩, ⟨1, 60, 60, [1]⟩],
+    acquirerAfter := [⟨0, s0, s0, [0]⟩, ⟨1, 1, 1, [1]⟩, ⟨2, 20, 20, [2]⟩, ⟨8, 79 - s0, 79 - s0, []⟩] }
+  let rel : RelatedAcquisition := {
+    owner := 1, lot := 11, acquirer := 9, issuer := 4,
+    sellersInIssuer := stake 60 100, sellersInAcquirer := stake 1 100,
+    issuerInAcquirer := stake 0 100, debts := [],
+    acquiringAvailableEP := some 60, issuingAvailableEP := some 0,
+    separateCashPrice := some 60, proprietaryGroup := some group,
+    redemption := some ⟨⟨60, 100⟩, ⟨1, 100⟩, ⟨60, 100⟩, ⟨1, 100⟩, true, false, some false, none, none⟩ }
+  { date := 20250630,
+    parties := [a, b],
+    holdings := [⟨0, 0, s0, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 20, 1⟩, ⟨8, 0, 79 - s0, 1⟩],
+    existingAssets := [⟨8, .operating 20, 20⟩],
+    investment := { existingPoolDiversifies := some false },
+    cashUnderwritings := [⟨2, 9, 99, 20, 0, 20, true, false, none⟩],
+    relatedAcquisition := some rel }
+
+private def propGroupUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.qualified [q0, q2])) =>
+    r.priority.route == .brotherSister && r.sellerRealizedGain == some 50 &&
+    q0.owner == 0 && q0.aggregateStockBasis == 8 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 20
+  | _ => false
+
+private def propGroupUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.taxable _ [t0, t2])) =>
+    r.priority.route == .brotherSister && r.sellerRealizedGain == some 50 &&
+    t0.owner == 0 && t0.assetResults == [(10, 32, 40)] && t2.owner == 2
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- A single `relatedAcquisition` §304 `proprietaryGroup` composes cleanly with
+disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across 80% and 79%
+control. -/
+theorem proprietaryGroup_withCashUnderwriting_settled :
+    propGroupUnderwritingQualKey (propGroupUnderwritingCase 60) = true ∧
+    propGroupUnderwritingTaxKey (propGroupUnderwritingCase 59) = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

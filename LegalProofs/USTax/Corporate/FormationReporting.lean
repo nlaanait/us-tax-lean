@@ -1627,6 +1627,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     formationFilingCore remaining other f denominator snapshotToAssessmentScale
   | .cashDebtInstrumentPurchase seller _ _ _ _ scenario companion alternative
   | .cashNoncorporateInterestPurchase {seller, ..} _ scenario companion alternative =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     validateReportedOwners x f
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
     let soldOnly := x.parties.any (fun p => p.id == seller && p.lots.length == 1 && p.stockValue == 0)
@@ -1662,6 +1663,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
         return {toStatementSet351 := ← statementSet x f [⟨owner,{},amount⟩]}
     agreeFiling compoundReport (formationFilingCore x first f denominator snapshotToAssessmentScale) (formationFilingCore x second f denominator snapshotToAssessmentScale)
   | .pendingZeroOwners owners issue first alternative =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     validateReportedOwners x f
     let invariant := invariantZeroOwnerTotals x f owners
     let records := if invariant then f else {f with completeAttachmentsOn := []}
@@ -1672,6 +1674,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       | some other => agreeFiling issue primary (formationFilingCore remaining other facts denominator snapshotToAssessmentScale)
     if invariant then known else incompleteActualFiling issue known
   | .pendingZeroControlViews owners _ _ _ issue views =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     validateReportedOwners x f
     let invariant := invariantZeroOwnerTotals x f owners
     let records := if invariant then f else {f with completeAttachmentsOn := []}
