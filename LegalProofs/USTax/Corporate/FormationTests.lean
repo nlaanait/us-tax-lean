@@ -3363,6 +3363,7 @@ private def inKindUnderwritingTaxKey (x : Exchange) : Bool :=
     t4.owner == 4 && t4.stockCost == 100
   | _ => false
 
+set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1500000 in
 /-- Domestic traced in-kind redemptions compose cleanly with disjoint
 Reg. §1.351-1(a)(3) qualified cash underwritings across direct-swap companions
@@ -3669,6 +3670,7 @@ private def inKindDistTaxKey (x : Exchange) : Bool :=
     t2.owner == 2 && t2.assetResults == [(2, 350, 400)]
   | _ => false
 
+set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1500000 in
 /-- Domestic traced in-kind redemptions compose cleanly with disjoint companion
 §351(c)(1) stock distributions across direct-swap companions (80% vs <80%) and
@@ -4276,5 +4278,253 @@ theorem proprietaryGroup_withCashUnderwriting_settled :
     propGroupUnderwritingQualKey (propGroupUnderwritingCase 60) = true ∧
     propGroupUnderwritingTaxKey (propGroupUnderwritingCase 59) = true := by
   constructor <;> cbv
+
+private def surrenderedSecurityUnderwritingCase (openerShares purchaser : Nat) : Exchange :=
+  let bond : DatedIssuerSecurity := {
+    issuer := 9, instrument := 7, purchasedOn := 20250101, holdingPeriodStart := 20250102,
+    openingBasis := 40, principal := .surrendered 100 100 false,
+    accruals := [⟨20250102, 20⟩],
+    marketDiscount := some (.excluded "par") }
+  let opener : Transferor := {
+    id := 3, lots := [asset 0 60 25], stockValue := 60 }
+  let holder : Transferor := {
+    id := 0, lots := [], stockValue := 0, accruedInterest := 20,
+    issuerDebtFacts := some { datedSecurity := some bond, interestPreviouslyIncluded := some 5 } }
+  { date := 20250630,
+    parties := [opener, holder],
+    holdings := [⟨3, 0, openerShares, 1⟩, ⟨0, 0, 20, 1⟩, ⟨1, 0, 20, 1⟩, ⟨2, 0, 60 - openerShares, 1⟩],
+    cashUnderwritings := [⟨purchaser, 9, 99, 50, 0, 20, true, false, none⟩] }
+
+private def surrenderedSecurityUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [q3, q0, q1]) =>
+    q3.owner == 3 && q3.aggregateStockBasis == 25 &&
+    q0.owner == 0 &&
+    q0.issuerDebt.any (fun d => d.security.any (fun sec =>
+      sec.propertyStockBasis == 40 && sec.currentInterest == some 15)) &&
+    q1.owner == 1 && q1.aggregateStockBasis == 50
+  | _ => false
+
+private def surrenderedSecurityUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxable _ [t3, t0, t1]) =>
+    t3.owner == 3 && t3.assetResults == [(0, 35, 60)] &&
+    t0.owner == 0 &&
+    t0.issuerDebt.any (fun d => d.security.any (fun sec =>
+      sec.recognizedOnProperty == some 60 && sec.propertyStockBasis == 100 &&
+      sec.currentInterest == some 15)) &&
+    t1.owner == 1
+  | _ => false
+
+private def surrenderedSecurityUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "issuerSecurityInteraction"
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Whole-bond surrendered issuer securities with settled market-discount scope
+compose cleanly with disjoint Reg. §1.351-1(a)(3) qualified cash underwritings
+across 80% and 79% control, while overlapping purchasers keep the gap review. -/
+theorem surrenderedSecurity_withCashUnderwriting_settled :
+    surrenderedSecurityUWQualKey (surrenderedSecurityUnderwritingCase 40 1) = true ∧
+    surrenderedSecurityUWTaxKey (surrenderedSecurityUnderwritingCase 39 1) = true ∧
+    surrenderedSecurityUWGapKey (surrenderedSecurityUnderwritingCase 40 0) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def successiveStep2NqpServiceCase : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 80 30], stockValue := 80, issuedClasses := [⟨0, 80, 80⟩] }
+  let s0 : Transferor := {
+    id := 0, lots := [⟨10, .security 20 0, 80, 0, true, 20250630⟩],
+    stockValue := 60, nonqualifiedPreferred := 20, issuedClasses := [⟨0, 60, 60⟩] }
+  let s2 : Transferor := {
+    id := 2, lots := [asset 13 20 12], stockValue := 20, services := 10,
+    issuedClasses := [⟨0, 20, 20⟩] }
+  let succ : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := 20250630,
+    sequenceReference := "Rev. Rul. 2003-51 Step 2 NQP boot and vested services",
+    stockDeliveries := [⟨0, 0, none, 10, 80⟩],
+    parties := [s0, s2],
+    holdings := [⟨0, 0, 60, 1⟩, ⟨2, 0, 30, 1⟩, ⟨3, 0, 20, 1⟩] }
+  { date := 20250630, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [p0],
+    holdings := [⟨0, 0, 80, 1⟩, ⟨4, 0, 20, 1⟩],
+    successiveIssue := some succ }
+
+private def successiveStep2NqpOnlyCase (step1Nqp : Bool) : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 80 30],
+    stockValue := if step1Nqp then 60 else 80,
+    nonqualifiedPreferred := if step1Nqp then 20 else 0,
+    issuedClasses := [⟨0, if step1Nqp then 60 else 80, if step1Nqp then 60 else 80⟩] }
+  let s0 : Transferor := {
+    id := 0, lots := [⟨10, .security 20 0, 80, 0, true, 20250630⟩],
+    stockValue := 80, issuedClasses := [⟨0, 80, 80⟩] }
+  let s2 : Transferor := {
+    id := 2, lots := [asset 13 20 12], stockValue := 0, nonqualifiedPreferred := 20 }
+  let succ : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := 20250630,
+    sequenceReference := "Rev. Rul. 2003-51 Step 2 NQP-only co-transferor",
+    stockDeliveries := [⟨0, 0, none, 10, 80⟩],
+    parties := [s0, s2],
+    holdings := [⟨0, 0, 80, 1⟩, ⟨2, 0, 20, 1⟩] }
+  { date := 20250630, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [p0],
+    holdings := [⟨0, 0, if step1Nqp then 60 else 80, 1⟩, ⟨4, 0, if step1Nqp then 40 else 20, 1⟩],
+    successiveIssue := some succ }
+
+private def successiveStep2NqpServiceKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.successiveIssue _ none (.qualified [q0]) (.qualified [r0, r2])) =>
+    q0.owner == 0 && q0.aggregateStockBasis == 30 &&
+    r0.owner == 0 && r0.lots.map (·.recognized) == [20] && r0.aggregateStockBasis == 30 &&
+    r2.owner == 2 && r2.serviceIncome == 10 && r2.aggregateStockBasis == 12
+  | _ => false
+
+private def successiveStep2NqpOnlyMixedKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.successiveIssue _ none (.qualified [q0]) (.mixed [r0] [t2])) =>
+    q0.owner == 0 && r0.owner == 0 && r0.aggregateStockBasis == 30 &&
+    t2.owner == 2 && t2.assetResults == [(13, 8, 20)]
+  | _ => false
+
+private def successiveStep1NqpGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "successiveIssueInteraction"
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Rev. Rul. 2003-51 successive §351 transfers settle Step 2 §351(g) nonqualified
+preferred stock (both boot alongside qualifying stock and an NQP-only Step 2
+co-transferor producing `.mixed`) and Step 2 §351(d)(1) vested service stock,
+while Step 1 delivering NQP keeps the `successiveIssueInteraction` review. -/
+theorem successiveIssue_step2NonqualifiedPreferredAndServices_settled :
+    successiveStep2NqpServiceKey successiveStep2NqpServiceCase = true ∧
+    successiveStep2NqpOnlyMixedKey (successiveStep2NqpOnlyCase false) = true ∧
+    successiveStep1NqpGapKey (successiveStep2NqpOnlyCase true) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def linkedAwardExistingUWCase (outsiderShares purchaser : Nat) : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 6000 3000], stockValue := 5000,
+    issuedClasses := [⟨0, 50, 5000⟩] }
+  let p1 : Transferor := {
+    id := 1, lots := [], stockValue := 1000,
+    issuedClasses := [⟨0, 10, 1000⟩] }
+  let facts : PayerCashFacts := {
+    availableEP := some 1000,
+    ownership := some ⟨⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,true,false,some false⟩ }
+  let finalHoldings : List Holding :=
+    [⟨0, 0, 50, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 20, 1⟩, ⟨8, 0, outsiderShares, 1⟩]
+  let priceEx : AwardPriceExchange := {
+    propertyShares := 6, independentClosingAfterFounderIssuance := false,
+    domesticOperatingIssuer := true, noBindingStockDisposition := true,
+    portfolioBeforePayment := some ⟨20250630, 10000, 0⟩,
+    linkedRelativelySmallProperty := some false,
+    postAwardTaxHoldings := some finalHoldings }
+  let award : RestrictedFounderAward := {
+    validElection := true,
+    priceProperties := [⟨17, 600, 300, none, none, none, none⟩],
+    providerYearEndMonth := some 12, issuerYearEndMonth := some 12,
+    payerCashFacts := some facts, priceExchange := some priceEx }
+  let tr : FounderShareTransfer := {
+    payer := 0, recipient := 1, shares := 10, purpose := .compensation,
+    serviceFacts := some { serviceRecipient := .issuer, expense := some .ordinaryCurrent,
+                           restrictedIssuerAward := some award } }
+  { date := 20250630, parties := [p0, p1],
+    holdings := finalHoldings,
+    existingAssets := [⟨9, .operating 77, 10000⟩],
+    cashUnderwritings := [⟨purchaser, 9, 99, 2000, 0, 20, true, false, none⟩],
+    founderTransfers := [tr] }
+
+private def linkedAwardExistingUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [q0, q1, q2]) =>
+    q0.owner == 0 && q0.lots.map (·.corporateBasis) == [3000] &&
+    (q0.founderServices.findSome? fun s => s.restrictedAward.bind (·.priceSection351)) == some true &&
+    q1.owner == 1 && q2.owner == 2 && q2.aggregateStockBasis == 2000
+  | _ => false
+
+private def linkedAwardExistingUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxable _ [t0, t1, t2]) =>
+    t0.owner == 0 && t0.assetResults == [(0, 3000, 6000)] &&
+    (t0.founderServices.findSome? fun s => s.restrictedAward.bind (·.priceSection351)) == some false &&
+    t1.owner == 1 && t2.owner == 2
+  | _ => false
+
+private def linkedAwardExistingUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "awardPriceLinkedClosing"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Common award closings support documented preexisting corporate operating/money
+`existingAssets` and disjoint Reg. §1.351-1(a)(3) qualified cash underwritings
+across 80% and 79% control under the §351(e)(1) prepayment investment bound. -/
+theorem awardPriceLinkedClosing_existingAssetsAndCashUnderwriting_settled :
+    linkedAwardExistingUWQualKey (linkedAwardExistingUWCase 20 2) = true ∧
+    linkedAwardExistingUWTaxKey (linkedAwardExistingUWCase 21 2) = true ∧
+    linkedAwardExistingUWGapKey (linkedAwardExistingUWCase 20 0) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def barterExpenseCase (s0 priorDed debt : Nat) : Exchange :=
+  let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
+  let barter : BarterFacts := {
+    surrenderedLot := 1, receivedLot := 8,
+    surrenderedKind := .equipment, receivedKind := .equipment,
+    transferor := u, corporation := u, unrelated := some true,
+    independentPrice := some ⟨"sep-exp", [6]⟩ }
+  let oblig : AssumedExpense := {
+    id := 701, price := 20, expense := 20, previouslyDeducted := priorDed,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := false,
+    allocation := .relativeValues, obligations := [oblig] }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 1 100 40, asset 6 100 90],
+    stockValue := 80, otherBoot := 100, debt := debt, deductibleDebt := 20 - priorDed,
+    debtAllocation := if debt == 0 then [] else [(6, debt)],
+    transferredBusinessException := some false,
+    expenseSchedule := some sched,
+    issuedClasses := [⟨0, s0, 80⟩],
+    distributedAssets := some [⟨8, 100, 60⟩],
+    propertyBarters := some [barter] }
+  { date := 20250630, parties := [p0],
+    holdings := [⟨0, 0, s0, 1⟩, ⟨2, 0, 100 - s0, 1⟩] }
+
+private def barterExpenseQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.qualified [q0]))) =>
+    swap.transferor.recognized == some 60 && swap.corporation.recognized == some 40 &&
+    q0.owner == 0 && q0.lots.map (fun l => (l.lot, l.recognized, l.corporateBasis)) == [(6, 0, 90)] &&
+    q0.reduction358h == 10 && q0.aggregateStockBasis == 80
+  | _ => false
+
+private def barterExpenseTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.taxable _ [t0]))) =>
+    swap.transferor.recognized == some 60 &&
+    t0.owner == 0 && t0.assetResults == [(6, 10, 100)]
+  | _ => false
+
+private def barterExpenseTraceErrKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "barterTrace"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Same-owner two-price closings compose an independent equipment barter with a
+separate stock subscription leg carrying §357(c)(3) deductible liabilities and an
+itemized `expenseSchedule` (with §358(h) stock-basis reduction) across 80% and 79% control. -/
+theorem barterSeparateIssue_withDeductibleExpenseSchedule_settled :
+    barterExpenseQualKey (barterExpenseCase 80 0 0) = true ∧
+    barterExpenseTaxKey (barterExpenseCase 79 0 0) = true ∧
+    barterExpenseTraceErrKey (barterExpenseCase 80 5 5) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
 
 end Legal.USTax.Corporate.FormationTests

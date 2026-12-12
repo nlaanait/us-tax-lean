@@ -1054,7 +1054,8 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
               if r.transferIndex == 0 then r.restrictedAward.bind (·.priceSection351) else none) then
             let some holdings := e.postAwardTaxHoldings | throw compoundReport
             let extra := if posted then [awardPriceReportProperty t.recipient a denominator] else []
-            let atIssue := {physical with holdings, founderTransfers := []}
+            let issued ← if physical.cashUnderwritings.isEmpty then pure physical else underwritingIssuance physical
+            let atIssue := {issued with holdings, founderTransfers := []}
             return {toStatementSet351 := ← actualStatements atIssue assessed f [] denominator extra}
   let x ← preparePreferred physical
   let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x

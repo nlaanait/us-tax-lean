@@ -2301,10 +2301,16 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
     !s.unresolvedPurchasedClaim && !p.nominalForQualification &&
     p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
   let purePostPurchaseCoupon := pureContinuingCoupon && p.stockValue > 0 && !p.lots.isEmpty
+  let settledSurrenderedSecurity := x.relatedAcquisition.isNone &&
+    (match s.principal with | .surrendered .. => true | .outstanding => false) &&
+    s.purchasedArrears == 0 && !s.unresolvedPurchasedClaim && !s.needsMarketDiscountReview &&
+    !p.nominalForQualification && p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
   if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty ||
       (!x.cashUnderwritings.isEmpty &&
-        !((purePostPurchaseCoupon || (pureContinuingCoupon && p.lots.isEmpty && p.stockValue == 0)) &&
-          x.cashUnderwritings.all (fun u => u.underwriter != p.id && u.purchaser != p.id))) ||
+        !((purePostPurchaseCoupon || (pureContinuingCoupon && p.lots.isEmpty && p.stockValue == 0) ||
+            settledSurrenderedSecurity) &&
+          x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
+            u.underwriter != p.id && u.purchaser != p.id))) ||
       (x.relatedAcquisition.isSome && separateSale.isNone) ||
       x.stockSaleSeries.isSome || x.assetPlan.isSome || x.courtPayments.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || p.investmentContract.isSome ||
@@ -5171,8 +5177,13 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               p.operatingPurchaseDebt.isNone)
           let operating := ((original.flatMap (·.lots)).filter (fun l => match l.exposure with | .operating _ => true | _ => false) |>.map (·.value)).sum
           let moneyLots := ((original.flatMap (·.lots)).filter (fun l => l.exposure == .money) |>.map (·.value)).sum
+          let existingOperating := (x.existingAssets.filter (fun pos => match pos.exposure with | .operating _ => true | _ => false) |>.map (·.value)).sum
+          let existingOther := (x.existingAssets.filter (fun pos => match pos.exposure with | .operating _ => false | _ => true) |>.map (·.value)).sum
+          let validExisting := x.existingAssets.all fun pos => pos.value > 0 && match pos.exposure with
+            | .operating _ | .money => true
+            | _ => false
           let belowInvestmentThreshold := originalRemains && e.portfolioBeforePayment.any (fun portfolio =>
-            a.totalPrice + moneyLots + portfolio.otherAssetsValue ≤ 4 * operating)
+            a.totalPrice + moneyLots + existingOther + portfolio.otherAssetsValue ≤ 4 * (operating + existingOperating))
           if !singleAwardClosing || classes.length != 1 || x.holdings.any (·.stockClass != cls) ||
               !a.validElection ||
               a.firstEvent.any (fun | .forfeiture .. => true | _ => false) ||
@@ -5182,7 +5193,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome ||
               x.investment.ricOrReit || x.investment.plannedCompany.isSome ||
               x.investment.laterDiversification || x.postLookThrough.isSome ||
-              !x.cashUnderwritings.isEmpty || !x.existingAssets.isEmpty ||
+              !x.cashUnderwritings.isEmpty || !validExisting ||
               !otherContributions.isEmpty || !original.all plain ||
               a.priceProperties.isEmpty || (originals.contains t.recipient && a.priceProperties.any (fun p => p.employeeBasis > p.marketValue)) then
             throw linkedIssue
@@ -8623,6 +8634,12 @@ private def assessOrdinaryLeg (x : Exchange) (priorCashSale : Bool)
     if !fixedStocklessRegister || priorCashSale || unsettledForeignOwner.isSome then return result
     stocklessCompanionResult x result
   else do
+    let linkedAward := x.founderTransfers.any fun t =>
+      (t.serviceFacts.bind (·.restrictedIssuerAward)).any fun a =>
+        a.priceExchange.any (!·.independentClosingAfterFounderIssuance)
+    if linkedAward && x.cashUnderwritings.any (fun u => u.principalResale.isSome ||
+        !(u.agent || u.transitory) || x.parties.any (fun p => p.id == u.purchaser || p.id == u.underwriter)) then
+      return ← assessDirect x
     let direct ← underwritingIssuance x
     let issuance ← assessDirect direct
     let principals := x.cashUnderwritings.filterMap fun u => u.principalResale.map (fun r => (u,r))
@@ -8684,9 +8701,13 @@ private def reconcilesBarterIndependentPrice (p : Transferor) : Bool := Id.run d
     price.stockLots.length == stockLots.length && stockLots.all (fun lot => price.stockLots.contains lot.id) &&
     contract.receivedLot == replacement.lot && replacement.value == p.otherBoot &&
     p.stockValue > 0 && !p.issuedClasses.isEmpty && !stockLots.isEmpty &&
-    (stockLots.map (·.value)).sum == p.stockValue &&
+    (stockLots.map (·.value)).sum == p.stockValue + p.deductibleDebt &&
     swapLot.value == replacement.value+p.cash+p.debt &&
-    p.debtAllocation.all (fun (lot,_) => lot == swapLot.id)
+    p.debtAllocation.all (fun (lot,_) => lot == swapLot.id) &&
+    p.expenseSchedule.all (fun s => expensePreviouslyDeductedPrice s.obligations == 0 &&
+      match s.allocation with
+      | .residual classes => classes.all (fun (lot,_) => lot != swapLot.id)
+      | _ => true)
 
 /-- A separately priced property-only stock subscription can accompany a
 one-parcel barter. Identify both sides of the swap and match each complete
@@ -8702,12 +8723,15 @@ def barterAndSeparateIssue (p : Transferor) : Option (Transferor × Transferor) 
         p.nominalForQualification || p.avoidance || p.pooledZeroValuePrice.isSome ||
         p.zeroValueFacts.isSome || p.restrictedServiceAwards.isSome || p.operatingPurchaseDebt.isSome ||
         p.investmentContract.isSome || p.investmentContractLots.isSome || p.investmentContractPrice.isSome ||
-        p.section267CashLossLots.isSome || p.abandonmentDeductibleDebt.isSome ||
-        p.nonexcepted358hAmount.isSome || p.transferredBusinessException.isSome then none
+        p.section267CashLossLots.isSome || p.abandonmentDeductibleDebt.isSome then none
     else
       let barter := {p with
         lots := [swapLot]
         stockValue := 0
+        deductibleDebt := 0
+        expenseSchedule := none
+        transferredBusinessException := none
+        nonexcepted358hAmount := none
         issuedClasses := []
         reduceStock := false
         allowableLossLots := p.allowableLossLots.filter (· == swapLot.id)}
@@ -9013,7 +9037,10 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
           | _ => false)) then
         throw (review .invalid "extinguishedNoteSource" "§351, §453"
           "trace the financing and receipts to separately priced property actually conveyed")
-    if let some s := p.expenseSchedule then validateExpenses s input.date p.deductibleDebt p.debt (p.lots.map (·.id))
+    if let some s := p.expenseSchedule then
+      match barterAndSeparateIssue p with
+      | some (_, issue) => validateExpenses s input.date issue.deductibleDebt 0 (issue.lots.map (·.id))
+      | none => validateExpenses s input.date p.deductibleDebt p.debt (p.lots.map (·.id))
   if let some a := input.relatedAcquisition then
     if a.jointNoteDistributedAssetLots.isSome &&
         !input.parties.any (fun p => p.id == a.owner && p.purchaseNote.isSome) then throw jointNoteTraceIssue
@@ -11402,12 +11429,22 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
       x.awardPropertySubscription.isSome || x.priorShareSurrender.isSome || x.inKindRedemption.isSome ||
       x.stockConduitRedemption.isSome || x.cashDebtPurchase.isSome || x.cashNoncorporateInterestPurchase.isSome ||
       x.cashNoncorporateInterestPurchases.isSome || x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome then throw successiveScope
-  let clean := fun (p : Transferor) =>
+  let cleanFirst := fun (p : Transferor) =>
     p.stockValue > 0 && p.nonqualifiedPreferred+p.services+p.accruedInterest+
       p.nonsecurityClaim == 0 && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
       p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone &&
       p.preferredIssues.isEmpty && !(p.nominalForQualification) && !p.lots.isEmpty
-  if !(x.parties.all clean && s.parties.all clean) then throw successiveScope
+  let cleanSecond := fun (p : Transferor) =>
+    let deliversFirst := s.stockDeliveries.any (·.owner == p.id)
+    let hasPreferred := p.nonqualifiedPreferred > 0 || !p.preferredIssues.isEmpty
+    (p.stockValue > 0 || (!deliversFirst && hasPreferred)) &&
+    p.accruedInterest + p.nonsecurityClaim == 0 &&
+    p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
+    (p.restrictedServiceAwards.getD []).isEmpty &&
+    p.preferredIssues.all (·.bindingContractShares.isNone) &&
+    p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone &&
+    !(p.nominalForQualification) && !p.lots.isEmpty
+  if !(x.parties.all cleanFirst && s.parties.all cleanSecond) then throw successiveScope
   if x.parties.any (·.issuedClasses.isEmpty) ||
       !x.parties.all (fun p => s.stockDeliveries.any (·.owner == p.id)) ||
       !s.parties.any (fun p => !x.parties.any (·.id == p.id) &&
@@ -11491,9 +11528,13 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
   -- A missing successor fact does not erase the original separate-step
   -- calculation. The integrated treatment and the successor filing still
   -- depend on that fact. Inconsistent successor evidence remains invalid.
-  let second ← captureLeg (formProportionate successor)
+  let second ← captureLeg (do formProportionate (← preparePreferred successor))
   let secondControl := match second with
     | .qualified rows => s.parties.all (fun p => rows.any (·.owner == p.id))
+    | .mixed qs ts =>
+      !qs.isEmpty &&
+      s.parties.all (fun p => qs.any (·.owner == p.id) || ts.any (·.owner == p.id)) &&
+      s.stockDeliveries.all (fun d => qs.any (·.owner == d.owner))
     | _ => false
   if !firstControl || qs.isEmpty || !secondControl then
     let successorContributorsControl := controls (s.parties.map (·.id)) s.holdings
