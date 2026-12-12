@@ -8686,7 +8686,8 @@ private def barterContext (x : Exchange) (p : Transferor) : Bool :=
     !x.foreignParty && x.international.isNone &&
     !x.reorganizationPlan && x.assetPlan.isNone && !x.bankruptcyStockForDebt && x.courtPayments.isNone &&
     x.inKindRedemption.isNone && x.soleOwnerContribution.isNone && x.stockSaleSeries.isNone &&
-    x.cashUnderwritings.isEmpty && x.founderTransfers.isEmpty && x.distributions.isEmpty &&
+    x.cashUnderwritings.isEmpty && x.founderTransfers.isEmpty &&
+    x.distributions.all (fun d => d.corporateTransferor != p.id && d.shareholder != p.id) &&
     x.qualified355ControlTable.isNone && !(x.relatedAcquisition.any (·.owner == p.id))
 
 private def barterTrace := review .invalid "barterTrace" "§351(a), §§1001, 1031"
@@ -8705,7 +8706,7 @@ private def failedControlLandBarter (x : Exchange) (p : Transferor) :
   let [received] := p.distributedAssets.getD [] | return none
   let shares := p.issuedClasses.map (·.stockClass)
   if x.integration == .independent && barterContext x p && x.relatedAcquisition.isNone &&
-    x.priorShareSurrender.isNone &&
+    x.distributions.isEmpty && x.priorShareSurrender.isNone &&
     x.awardPropertySubscription.isNone && x.stockConduitRedemption.isNone &&
     !controls (x.parties.map (·.id)) x.holdings &&
     contract.surrenderedKind == .usLand && contract.receivedKind == .usLand &&

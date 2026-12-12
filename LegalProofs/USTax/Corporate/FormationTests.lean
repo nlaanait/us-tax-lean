@@ -2813,4 +2813,38 @@ theorem linkedAward_originalFounderBootAndDebt_settled :
     linkedAwardBootDebtKey linkedAwardBootDebtCase = true := by
   cbv
 
+private def barterDistributionCase : Exchange :=
+  let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
+  let barter : BarterFacts := {
+    surrenderedLot := 1, receivedLot := 8,
+    surrenderedKind := .equipment, receivedKind := .equipment,
+    transferor := u, corporation := u, unrelated := some true }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 1 100 40], stockValue := 0, otherBoot := 100,
+    distributedAssets := some [⟨8, 100, 60⟩],
+    propertyBarters := some [barter] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 2 400 120], stockValue := 400,
+    issuedClasses := [⟨0, 80, 400⟩] }
+  { date := 20250630, parties := [p0, p1],
+    holdings := [⟨1, 0, 65, 1⟩, ⟨2, 0, 35, 1⟩],
+    distributions := [⟨1, 2, 0, 15, none⟩] }
+
+private def barterDistributionKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.qualified [q]))) =>
+    swap.transferor.recognized == some 60 && swap.transferor.replacementBasis == some 100 &&
+    swap.corporation.recognized == some 40 && swap.corporation.replacementBasis == some 100 &&
+    q.owner == 1 && q.aggregateStockBasis == 120 &&
+    q.lots.map (·.recognized) == [0]
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- An independent documented equipment barter by one party composes cleanly with a
+corporate co-transferor's §351(c)(1) stock distribution restoring 80% control without
+affecting the barter posting. -/
+theorem barter_withCorporateDistribution_settled :
+    barterDistributionKey barterDistributionCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

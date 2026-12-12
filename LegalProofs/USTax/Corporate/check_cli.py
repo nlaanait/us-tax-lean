@@ -3651,6 +3651,25 @@ def check_property_barters(executable: Path) -> None:
                        years=[],terms={"maximum":{"grossPrice":150}},ended=False)])
     pending = run([contingent,b])
     assert (pending["kind"],pending["code"]) == ("gap","barterInteraction"),pending
+    # An independent documented barter composes cleanly with another corporate
+    # transferor's §351(c)(1) distribution of newly issued stock.
+    barter_seller = dict(a, propertyBarters=[terms("equipment")])
+    for held1 in (65, 64):
+        corp_dist_b = dict(b, issuedClasses=[dict(stockClass=0, shares=held1+15, value=400)])
+        dist_out = run([barter_seller, corp_dist_b],
+                       holdings=[dict(owner=1, stockClass=0, shares=held1, votesPerShare=1),
+                                 dict(owner=2, stockClass=0, shares=100-held1, votesPerShare=1)],
+                       distributions=[dict(corporateTransferor=1, shareholder=2, stockClass=0, shares=15)])
+        assert dist_out["status"] == "propertyBarters" and dist_out["untracedContracts"] == [], dist_out
+        dswap, = dist_out["barters"]
+        assert (dswap["transferor"]["recognized"], dswap["transferor"]["replacementBasis"]) == (60, 100), dswap
+        assert (dswap["corporation"]["recognized"], dswap["corporation"]["replacementBasis"]) == (40, 100), dswap
+        comp = dist_out["companion"]
+        if held1 == 65:
+            assert comp["status"] == "qualified" and comp["postings"][0]["aggregateStockBasis"] == 120, comp
+        else:
+            assert comp["status"] == "taxable" and comp["postings"][0]["assetResults"] == [
+                dict(lot=2, recognized=280, corporateBasis=400)], comp
     print("Two-party barter amounts, realty use, control, filing, untraced and separate contracts passed")
 
 
