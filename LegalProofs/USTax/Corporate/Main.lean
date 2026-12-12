@@ -467,7 +467,7 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
   | .successiveIssue carried qualificationReview first second =>
     let issue := x.successiveIssue.getD default
     let controlFindings := Json.mkObj [
-      ("originalContributors",toJson (controls (x.parties.map (·.id)) x.holdings)),
+      ("originalContributors",toJson (controls (x.parties.map (·.id) ++ x.cashUnderwritings.map (·.purchaser)) x.holdings)),
       ("successorContributors",toJson (controls (issue.parties.map (·.id)) issue.holdings)),
       ("successorDirectTargetControl",toJson (successiveTargetControl x issue))]
     let fields : List (String × Json) := [

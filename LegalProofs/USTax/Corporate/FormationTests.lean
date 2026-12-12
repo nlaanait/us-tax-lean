@@ -3156,4 +3156,140 @@ theorem barter_withCashUnderwriting_settled :
     barterUnderwritingTaxKey (barterUnderwritingCase 59 21) = true := by
   constructor <;> cbv
 
+private def mixedDebtNoteCase (basis stock debt : Nat) (exc : Option Bool := none) : Exchange :=
+  let note : PurchaseNote := {
+    due := 20300630, useProposed351 := true,
+    lots := [⟨0, 20, debt + 10, 0, 0, 0, .eligible, [⟨20260630, 20, 0⟩], none⟩] }
+  let seller : Transferor := {
+    id := 0, lots := [asset 0 100 basis], stockValue := stock, otherBoot := 20,
+    debt := debt, deductibleDebt := 10, transferredBusinessException := exc,
+    purchaseNote := some note }
+  { date := 20250630, parties := [seller], holdings := [⟨0, 0, 80, 1⟩, ⟨1, 0, 20, 1⟩] }
+
+private def mixedDebtNoteSettledKey (x : Exchange)
+    (stockBasis closeGain collectGain rec0 rec1 : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [q]) =>
+    match q.lots, q.installment with
+    | [l], [n] =>
+      match n.years with
+      | [y0, y1] =>
+        l.recognized == closeGain && l.corporateBasis == rec0 &&
+        q.aggregateStockBasis == stockBasis && n.issueNoteBasis == 0 &&
+        y0.gain == closeGain && y1.gain == collectGain &&
+        y0.corporateBasisBeforeRecovery == some rec0 &&
+        y1.corporateBasisBeforeRecovery == some rec1
+      | _ => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A single-parcel §351 installment exchange with mixed counted debt (within or above
+basis) and §357(c)(3) deductible liabilities settles under the 1984 proposed method
+when `basis ≤ stockValue + debt`, while `basis > stockValue + debt` remains open. -/
+theorem qualifiedInstallment_mixedDebtAndDeductible_settled :
+    mixedDebtNoteSettledKey (mixedDebtNoteCase 60 50 20) 40 0 20 60 80 = true ∧
+    mixedDebtNoteSettledKey (mixedDebtNoteCase 40 10 60) 0 20 20 60 80 = true ∧
+    deductibleNotePendingKey (mixedDebtNoteCase 80 50 20 (some true)) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def linkedAwardDistinctLossCase (founderReduce empReduce : Bool) : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 8000 10000], stockValue := 2000, reduceStock := founderReduce,
+    issuedClasses := [⟨0, 20, 2000⟩] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 1 2000 1500], stockValue := 2000,
+    issuedClasses := [⟨0, 20, 2000⟩] }
+  let p2 : Transferor := {
+    id := 2, lots := [], stockValue := 6000, issuedClasses := [⟨0, 60, 6000⟩] }
+  let facts : PayerCashFacts := {
+    availableEP := some 1000,
+    ownership := some ⟨⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,⟨1,1⟩,true,false,some false⟩ }
+  let priceEx : AwardPriceExchange := {
+    propertyShares := 10, independentClosingAfterFounderIssuance := false,
+    domesticOperatingIssuer := true, noBindingStockDisposition := true,
+    diversifiesInterests := some false, reduceStock := some empReduce,
+    linkedRelativelySmallProperty := some false,
+    postAwardTaxHoldings := some [⟨0, 0, 20, 1⟩, ⟨1, 0, 20, 1⟩, ⟨2, 0, 60, 1⟩] }
+  let award : RestrictedFounderAward := {
+    validElection := true,
+    priceProperties := [⟨17, 1000, 1200, none, none, none, none⟩],
+    providerYearEndMonth := some 12, issuerYearEndMonth := some 12,
+    payerCashFacts := some facts, priceExchange := some priceEx }
+  let tr : FounderShareTransfer := {
+    payer := 0, recipient := 2, shares := 60, purpose := .compensation,
+    serviceFacts := some { serviceRecipient := .issuer, expense := some .ordinaryCurrent,
+                           restrictedIssuerAward := some award } }
+  { date := 20250630, parties := [p0, p1, p2],
+    holdings := [⟨0, 0, 20, 1⟩, ⟨1, 0, 20, 1⟩, ⟨2, 0, 60, 1⟩], founderTransfers := [tr] }
+
+private def linkedAwardDistinctLossKey (x : Exchange)
+    (founderCorp founderStock empReceipt empClosing : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified (f :: _)) =>
+    match f.lots, f.founderServices with
+    | [fl], [svc] =>
+      match svc.restrictedAward with
+      | some a =>
+        match a.priceProperties with
+        | [item] =>
+          fl.recognized == 0 && fl.corporateBasis == founderCorp &&
+          f.aggregateStockBasis == founderStock &&
+          svc.compensationIncome == 5000 && a.priceSection351 == some true &&
+          item.issuerReceiptBasis == some empReceipt && a.employee.closingBasis == empClosing
+        | _ => false
+      | none => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- In a common closing linked with a distinct employee's property-and-service award,
+both the original founder's built-in loss operating property and the employee's built-in
+loss price property settle cleanly under §362(e)(2) and §362(e)(2)(C). -/
+theorem awardPriceLinkedClosing_distinctLoss_settled :
+    linkedAwardDistinctLossKey (linkedAwardDistinctLossCase false false) 8000 10000 1000 6200 = true ∧
+    linkedAwardDistinctLossKey (linkedAwardDistinctLossCase true true) 10000 8000 1200 6000 = true := by
+  constructor <;> cbv
+
+private def successiveUnderwritingCase : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 60 25], stockValue := 60, issuedClasses := [⟨0, 60, 60⟩] }
+  let s0 : Transferor := {
+    id := 0, lots := [⟨10, .security 20 0, 60, 0, true, 20250630⟩],
+    stockValue := 60, issuedClasses := [⟨0, 60, 60⟩] }
+  let s5 : Transferor := {
+    id := 5, lots := [⟨11, .security 20 0, 20, 0, true, 20250630⟩],
+    stockValue := 20, issuedClasses := [⟨0, 20, 20⟩] }
+  let s2 : Transferor := {
+    id := 2, lots := [asset 13 20 12], stockValue := 20, issuedClasses := [⟨0, 20, 20⟩] }
+  let succ : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := 20250630,
+    sequenceReference := "Rev. Rul. 2003-51 with Step 1 cash underwriting",
+    stockDeliveries := [⟨0, 0, none, 10, 60⟩, ⟨5, 0, none, 11, 20⟩],
+    parties := [s0, s5, s2],
+    holdings := [⟨0, 0, 60, 1⟩, ⟨5, 0, 20, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 25, 1⟩] }
+  { date := 20250630, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [p0],
+    holdings := [⟨0, 0, 60, 1⟩, ⟨5, 0, 20, 1⟩, ⟨4, 0, 20, 1⟩],
+    cashUnderwritings := [⟨5, 9, 99, 20, 0, 20, true, false, none⟩],
+    successiveIssue := some succ }
+
+private def successiveUnderwritingKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.successiveIssue _ none (.qualified [q0, q5]) (.qualified [r0, r5, _])) =>
+    q0.owner == 0 && q0.aggregateStockBasis == 25 &&
+    q5.owner == 5 && q5.aggregateStockBasis == 20 &&
+    r0.owner == 0 && r0.aggregateStockBasis == 25 &&
+    r5.owner == 5 && r5.aggregateStockBasis == 20 &&
+    r5.lots.map (·.corporateBasis) == [20]
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A Step 1 Reg. §1.351-1(a)(3) qualified cash underwriting composes cleanly with a
+Rev. Rul. 2003-51 successive §351 transfer, counting toward Step 1 §368(c) control and
+carrying exact cash-issue basis (`20`) into Step 2 when delivered. -/
+theorem successiveIssue_withCashUnderwriting_settled :
+    successiveUnderwritingKey successiveUnderwritingCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

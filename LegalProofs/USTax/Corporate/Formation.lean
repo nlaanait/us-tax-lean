@@ -2671,14 +2671,16 @@ private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option
       -- single domestic parcel case the §357(c) excess is wholly current
       -- and the full boot gain fits inside the reconciled property FMV.
       let excess := t.debt - basis
-      let coveredExcess := excess > 0 && t.lots.length == 1 && cross.isEmpty &&
-        l.recapture == 0 && l.qualifyingDebt == t.debt && l.otherDebt == 0
       let coveredDeductible := t.deductibleDebt > 0 && t.lots.length == 1 &&
-        t.debt == 0 && asset.basis ≤ t.stockValue && reduction == 0 && cross.isEmpty
+        asset.basis ≤ t.stockValue + t.debt && reduction == 0 && cross.isEmpty
+      let deductibleQualifying := coveredDeductible && l.recapture == 0 &&
+        l.qualifyingDebt == t.debt + t.deductibleDebt && l.otherDebt == 0
+      let coveredExcess := excess > 0 && t.lots.length == 1 && cross.isEmpty &&
+        l.recapture == 0 && (l.qualifyingDebt == t.debt || deductibleQualifying) && l.otherDebt == 0
       let recognizedBoot := r.recognized - (if coveredExcess then excess else 0)
       if !n.useProposed351 || (t.deductibleDebt > 0 && !coveredDeductible) || t.avoidance || redeemedLot.isSome ||
           recognizedBoot > lotBoot || asset.basis > asset.value ||
-          (!coveredExcess && (excess > 0 || l.qualifyingDebt+l.otherDebt > asset.basis)) then
+          (!coveredExcess && (excess > 0 || (if deductibleQualifying then t.debt else l.qualifyingDebt + l.otherDebt) > asset.basis)) then
         throw qualifiedNoteIssue
       let post ← proposedInstallment l date lotBoot recognizedBoot asset.basis (if coveredExcess then excess else 0)
       current := current ++ [{r with
@@ -5154,7 +5156,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             (p.debt == 0 || p.lots.length == 1 || p.debt ≤ (p.lots.map (·.basis)).sum || p.avoidance) &&
             p.preferredIssues.isEmpty && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
             p.datedSecurity.isNone && rightsValue p == 0 && !p.nominalForQualification &&
-            p.lots.all (fun l => l.basis ≤ l.value && match l.exposure with
+            p.lots.all (fun l => (l.basis ≤ l.value || !originals.contains t.recipient) && match l.exposure with
               | .operating _ => l.value > 0
               | _ => false)
           -- The original domestic operating transfers remain with the issuer
@@ -5180,7 +5182,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               x.investment.laterDiversification || x.postLookThrough.isSome ||
               !x.cashUnderwritings.isEmpty || !x.existingAssets.isEmpty ||
               !otherContributions.isEmpty || !original.all plain ||
-              a.priceProperties.isEmpty || a.priceProperties.any (fun p => p.employeeBasis > p.marketValue) then
+              a.priceProperties.isEmpty || (originals.contains t.recipient && a.priceProperties.any (fun p => p.employeeBasis > p.marketValue)) then
             throw linkedIssue
           let alreadyHeld := ((before.filter fun h =>
             h.owner == t.recipient && h.stockClass == cls).map (·.shares)).sum
@@ -11322,11 +11324,13 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
   if !possibleSuccessive || s.firstIssuer == s.secondIssuer ||
       s.sequenceReference.trimAscii.isEmpty || !calendarDate s.secondDate || x.date > s.secondDate ||
       x.parties.any (fun p => p.id == s.firstIssuer || p.id == s.secondIssuer) ||
-      s.parties.any (fun p => p.id == s.firstIssuer || p.id == s.secondIssuer) then
+      s.parties.any (fun p => p.id == s.firstIssuer || p.id == s.secondIssuer) ||
+      x.cashUnderwritings.any (fun u => u.purchaser == s.firstIssuer || u.purchaser == s.secondIssuer) then
     throw badSuccessiveIssue
   validateExchangeContext {x with integration := .qualifiedSuccessive}
   if x.foreignParty || x.international.isSome || x.relatedAcquisition.isSome ||
-      x.stockSaleSeries.isSome || !x.cashUnderwritings.isEmpty || !x.founderTransfers.isEmpty ||
+      x.stockSaleSeries.isSome || x.cashUnderwritings.any (fun u => u.principalResale.isSome || (!u.agent && !u.transitory)) ||
+      !x.founderTransfers.isEmpty ||
       x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
       x.awardPropertySubscription.isSome || x.priorShareSurrender.isSome || x.inKindRedemption.isSome ||
@@ -11340,12 +11344,14 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
   if !(x.parties.all clean && s.parties.all clean) then throw successiveScope
   if x.parties.any (·.issuedClasses.isEmpty) ||
       !x.parties.all (fun p => s.stockDeliveries.any (·.owner == p.id)) ||
-      !s.parties.any (fun p => !x.parties.any (·.id == p.id)) then throw missingSuccessiveIssue
-  let firstInput := {x with integration := .independent, successiveIssue := none}
+      !s.parties.any (fun p => !x.parties.any (·.id == p.id) &&
+        !x.cashUnderwritings.any (·.purchaser == p.id)) then throw missingSuccessiveIssue
+  let baseFirst := {x with integration := .independent, successiveIssue := none}
+  let firstInput ← if x.cashUnderwritings.isEmpty then pure baseFirst else underwritingIssuance baseFirst
   let firstRegister ← checkedFormationHoldings firstInput
-  let owners := x.parties.map (·.id)
+  let owners := firstInput.parties.map (·.id)
   let firstControl := controls owners firstRegister
-  let firstIssueRows := x.parties.flatMap fun p =>
+  let firstIssueRows := firstInput.parties.flatMap fun p =>
     p.issuedClasses.map fun c => (p.id,c.stockClass,c.shares)
   let foundingShares := firstRegister.filter (fun h => owners.contains h.owner)
   if !bindingRegisterMatches (firstIssueRows.map (fun (o,c,n) =>
@@ -11355,7 +11361,8 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
   let (qs,ts) := founderIssuanceRows first
   if qs.isEmpty && ts.isEmpty then throw successiveScope
   let mut expected : List SuccessiveOpeningLot := []
-  for p in x.parties do
+  for p in firstInput.parties do
+    if !x.parties.any (·.id == p.id) && !s.stockDeliveries.any (·.owner == p.id) then continue
     let q := qs.find? (·.owner == p.id)
     let t := ts.find? (·.owner == p.id)
     let qParts := q.elim [] (·.contractStockBlocks)

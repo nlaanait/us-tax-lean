@@ -1392,6 +1392,69 @@ def check_father_and_son(executable: Path) -> None:
         missing_tb = cli_json([executable], input=json.dumps(missing_basis_linked), text=True)
         assert missing_tb["status"] == "qualifiedGainPending", missing_tb
         assert missing_tb["pendingPostings"][0]["settlementReview"]["code"] == "corporateBootBasis", missing_tb
+        if not outsider:
+            distinct_linked = deepcopy(original_issuance)
+            lp0 = dict(distinct_linked["parties"][0],
+                       lots=[dict(distinct_linked["parties"][0]["lots"][0], id=0, value=8000, basis=10000)],
+                       stockValue=2000, issuedClasses=[dict(stockClass=0, shares=20, value=2000)])
+            lp1 = dict(distinct_linked["parties"][1],
+                       lots=[dict(distinct_linked["parties"][1]["lots"][0], id=1, value=2000, basis=1500)],
+                       stockValue=2000, issuedClasses=[dict(stockClass=0, shares=20, value=2000)])
+            lp2 = dict(lp1, id=2, lots=[], stockValue=6000, issuedClasses=[dict(stockClass=0, shares=60, value=6000)])
+            lholdings = [dict(owner=0, stockClass=0, shares=20, votesPerShare=1),
+                         dict(owner=1, stockClass=0, shares=20, votesPerShare=1),
+                         dict(owner=2, stockClass=0, shares=60, votesPerShare=1)]
+            laward = dict(validElection=True,
+                          priceProperties=[dict(price_asset(1000, 1200), asset=17)],
+                          providerYearEndMonth=12, issuerYearEndMonth=12,
+                          payerCashFacts=dict(cash_facts, availableEP=1000),
+                          priceExchange=dict(propertyShares=10, independentClosingAfterFounderIssuance=False,
+                                             domesticOperatingIssuer=True, noBindingStockDisposition=True,
+                                             diversifiesInterests=False, linkedRelativelySmallProperty=False,
+                                             postAwardTaxHoldings=lholdings))
+            ltr = dict(transfer, payer=0, recipient=2, shares=60, purpose="compensation",
+                       serviceFacts=dict(serviceRecipient="issuer", expense="ordinaryCurrent",
+                                         restrictedIssuerAward=laward))
+            lrep = dict(acquirer=dict(name="Issuer", ownReturn=9),
+                        transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 1, 2)],
+                        classes=[dict(stockClass=0, valuePerShare=100, venue="neither")],
+                        rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+            distinct_linked.update(parties=[lp0, lp1, lp2], holdings=lholdings, founderTransfers=[ltr])
+            miss_el = cli_json([executable], input=json.dumps(distinct_linked), text=True)
+            assert miss_el["status"] == "pendingIndependentAward", miss_el
+            assert miss_el["awardReview"]["code"] == "awardPriceBasisElection", miss_el
+            for f_red, e_red in ((False, False), (True, True)):
+                settled_dl = deepcopy(distinct_linked)
+                settled_dl["parties"][0]["reduceStock"] = f_red
+                settled_dl["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"]["reduceStock"] = e_red
+                settled_dl["reporting"] = lrep
+                dl_res = cli_json([executable], input=json.dumps(settled_dl), text=True)
+                assert dl_res["status"] == "qualified", dl_res
+                du = dl_res["amountDenominator"]
+                dl_rows = {r["owner"]: r for r in dl_res["postings"]}
+                df0 = dl_rows[0]
+                assert df0["lots"][0]["corporateBasis"] == (10000 if f_red else 8000) * du, df0
+                assert df0["aggregateStockBasis"] == (8000 if f_red else 10000) * du, df0
+                daw = df0["founderServices"][0]["restrictedAward"]
+                assert daw["priceSection351"] is True, daw
+                assert daw["priceProperties"][0]["issuerReceiptBasis"] == (1200 if e_red else 1000) * du, daw
+                assert daw["employee"]["closingBasis"] == (6000 if e_red else 6200) * du, daw
+                dl_rep = dl_res["reporting"]
+                ru = dl_rep["amountDenominator"]
+                assert dl_rep["corporationStatement"]["property"]["lossDuplication"] == dict(
+                    marketValue=9000 * ru, adjustedBasis=11200 * ru), dl_rep
+            taxable_dl = deepcopy(distinct_linked)
+            taxable_dl["parties"][0]["allowableLossLots"] = [0]
+            taxable_dl["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["priceLossDisallowed267"] = False
+            taxable_dl["holdings"] = lholdings + [dict(owner=3, stockClass=0, shares=27, votesPerShare=1)]
+            taxable_dl["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"]["postAwardTaxHoldings"] = taxable_dl["holdings"]
+            tdl_res = cli_json([executable], input=json.dumps(taxable_dl), text=True)
+            assert tdl_res["status"] == "taxable", tdl_res
+            tu = tdl_res["amountDenominator"]
+            tf0 = next(r for r in tdl_res["postings"] if r["owner"] == 0)
+            assert tf0["assetResults"][0]["recognized"] == -2000 * tu, tf0
+            taw = tf0["founderServices"][0]["restrictedAward"]
+            assert taw["priceSection351"] is False and taw["priceProperties"][0]["employeeLossAfter267"] == 200 * tu, taw
 
 
     # Two independently documented closings occur on the same day. The
@@ -11367,6 +11430,75 @@ def check_investment_instruments(executable: Path) -> None:
     below_res = cli_json([executable], input=json.dumps(below_succ), text=True)
     assert (below_res["status"], below_res.get("treatment")) == ("successiveIssue", "ifSeparateSteps"), below_res
     assert below_res["qualificationReview"]["code"] == "successiveIssueInteraction", below_res
+    # Step 1 Reg. §1.351-1(a)(3) qualified cash underwritings compose cleanly with
+    # Rev. Rul. 2003-51 successive §351 transfers whether retained or tendered to Step 2.
+    uw_sub = dict(purchaser=5, underwriter=9, cashLot=99, cash=20, stockClass=0,
+                  shares=20*share_multiple, agent=True, transitory=False)
+    uw_p0 = dict(prototype, id=0, stockValue=60, cash=0,
+                 lots=[dict(prototype["lots"][0], id=0, value=60, basis=25, exposure=ordinary(1))],
+                 issuedClasses=[dict(stockClass=0, shares=60*share_multiple, value=60)])
+    uw_s0 = dict(prototype, id=0, stockValue=60, cash=0,
+                 lots=[second_stock(10, 60)],
+                 issuedClasses=[dict(stockClass=0, shares=60*share_multiple, value=60)])
+    uw_s5 = dict(prototype, id=5, stockValue=20, cash=0,
+                 lots=[second_stock(11, 20)],
+                 issuedClasses=[dict(stockClass=0, shares=20*share_multiple, value=20)])
+    uw_s2 = dict(prototype, id=2, stockValue=20, cash=0,
+                 lots=[dict(prototype["lots"][0], id=13, value=20, basis=12, exposure=ordinary(7))],
+                 issuedClasses=[dict(stockClass=0, shares=20*share_multiple, value=20)])
+    uw_rep1 = dict(gift_reporting, acquirer=dict(name="FirstCorp", ownReturn=20),
+                   transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 5)])
+    uw_rep2_a = dict(gift_reporting, acquirer=dict(name="SecondCorp", ownReturn=21),
+                     transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 2)])
+    uw_rep2_b = dict(gift_reporting, acquirer=dict(name="SecondCorp", ownReturn=21),
+                     transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 5, 2)])
+    uw_case_a = dict(template, integration="qualifiedSuccessive", agreementDate=20250601,
+        parties=[uw_p0],
+        holdings=[holding(0, 60), holding(5, 20), outsider(4, 80, 80)],
+        cashUnderwritings=[uw_sub],
+        reporting=uw_rep1,
+        successiveIssue=dict(boot_succ,
+            stockDeliveries=[dict(owner=0, stockClass=0, lot=10, shares=60*share_multiple)],
+            parties=[uw_s0, uw_s2],
+            holdings=[holding(0, 60), holding(2, 20), outsider(3, 80, 80)],
+            reporting=uw_rep2_a))
+    uw_a_res = cli_json([executable], input=json.dumps(uw_case_a), text=True)
+    assert (uw_a_res["status"], uw_a_res.get("treatment")) == ("successiveIssue", "determined"), uw_a_res
+    assert uw_a_res["qualificationReview"] is None, uw_a_res
+    assert uw_a_res["originalFormation"]["status"] == "qualified", uw_a_res
+    assert [r["owner"] for r in uw_a_res["originalFormation"]["postings"]] == [0, 5], uw_a_res
+    assert uw_a_res["successorFormation"]["status"] == "qualified", uw_a_res
+    ar = uw_a_res["reporting"]
+    assert ar["corporationStatement"] is not None, ar
+    assert {r["subject"]["name"] for r in ar["transferorStatements"]} == {"0", "5"}, ar
+    assert ar["successorFiling"]["corporationStatement"] is not None, ar
+    assert {r["subject"]["name"] for r in ar["successorFiling"]["transferorStatements"]} == {"0", "2"}, ar
+    uw_case_b = dict(uw_case_a,
+        successiveIssue=dict(uw_case_a["successiveIssue"],
+            stockDeliveries=[dict(owner=0, stockClass=0, lot=10, shares=60*share_multiple),
+                             dict(owner=5, stockClass=0, lot=11, shares=20*share_multiple)],
+            parties=[uw_s0, uw_s5, uw_s2],
+            holdings=[holding(0, 60), holding(5, 20), holding(2, 20), outsider(3, 100, 80)],
+            reporting=uw_rep2_b))
+    uw_b_res = cli_json([executable], input=json.dumps(uw_case_b), text=True)
+    assert (uw_b_res["status"], uw_b_res.get("treatment")) == ("successiveIssue", "determined"), uw_b_res
+    assert uw_b_res["qualificationReview"] is None, uw_b_res
+    bu = uw_b_res["amountDenominator"]
+    uw_b_s5 = next(r for r in uw_b_res["successorFormation"]["postings"] if r["owner"] == 5)
+    assert uw_b_s5["aggregateStockBasis"] == 20 * bu and uw_b_s5["lots"][0]["corporateBasis"] == 20 * bu, uw_b_s5
+    assert uw_b_s5["lots"][0]["stockAcquired"] == template["date"], uw_b_s5
+    uw_step1_79 = cli_json([executable], input=json.dumps(
+        dict(uw_case_a, holdings=[holding(0, 60), holding(5, 20), outsider(4, 80, 79)])), text=True)
+    assert uw_step1_79["treatment"] == "ifSeparateSteps", uw_step1_79
+    assert uw_step1_79["qualificationReview"]["code"] == "successiveIssueInteraction", uw_step1_79
+    assert uw_step1_79["controlFindings"]["originalContributors"] is False, uw_step1_79
+    uw_step2_79 = cli_json([executable], input=json.dumps(
+        dict(uw_case_a, successiveIssue=dict(uw_case_a["successiveIssue"],
+            holdings=[holding(0, 60), holding(2, 20), outsider(3, 80, 79)]))), text=True)
+    assert uw_step2_79["treatment"] == "ifSeparateSteps", uw_step2_79
+    assert uw_step2_79["qualificationReview"]["code"] == "successiveIssueInteraction", uw_step2_79
+    assert uw_step2_79["controlFindings"]["originalContributors"] is True, uw_step2_79
+    assert uw_step2_79["controlFindings"]["successorContributors"] is False, uw_step2_79
     def position(owner,stock_class,count,votes=1):
         return dict(owner=owner,stockClass=stock_class,shares=int(count*share_multiple),votesPerShare=votes)
 
@@ -13236,6 +13368,32 @@ def check_purchase_notes(executable: Path) -> None:
                    debt=0, deductibleDebt=10, cash=0, transferredBusinessException=True)
     assert ded_open["status"] == "qualifiedGainPending", ded_open
     assert ded_open["pendingPostings"][0]["settlementReview"]["code"] == "qualifiedInstallment", ded_open
+    # Mixed counted debt (within or above basis) + §357(c)(3) deductible debt
+    # settles under the 1984 proposed method when basis <= stock FMV + counted debt.
+    ded_mix_note = lot_terms(20, 30, receipts=[receipt(2026, 20)])
+    mix_settled = run(100, 60, ded_mix_note, stock=50, owned=80, proposal=True,
+                      debt=20, deductibleDebt=10, cash=0)
+    assert mix_settled["status"] == "qualified", mix_settled
+    mq, = mix_settled["postings"]
+    mn, = mq["installment"]
+    assert mn["method"] == "proposed351_1984" and mn["issueNoteBasis"] == 0, mn
+    assert (mq["lots"][0]["recognized"], mq["lots"][0]["corporateBasis"], mq["aggregateStockBasis"]) == (0, 60, 40), mq
+    assert [y["gain"] for y in mn["years"]] == [0, 20], mn
+    assert [y["corporateBasisBeforeRecovery"] for y in mn["years"]] == [60, 80], mn
+    ded_excess_note = lot_terms(20, 70, receipts=[receipt(2026, 20)])
+    mix_excess = run(100, 40, ded_excess_note, stock=10, owned=80, proposal=True,
+                     debt=60, deductibleDebt=10, cash=0)
+    assert mix_excess["status"] == "qualified", mix_excess
+    eq, = mix_excess["postings"]
+    en, = eq["installment"]
+    assert en["method"] == "proposed351_1984" and en["issueNoteBasis"] == 0, en
+    assert (eq["lots"][0]["recognized"], eq["lots"][0]["corporateBasis"], eq["aggregateStockBasis"]) == (20, 60, 0), eq
+    assert [y["gain"] for y in en["years"]] == [20, 20], en
+    assert [y["corporateBasisBeforeRecovery"] for y in en["years"]] == [60, 80], en
+    mix_open = run(100, 80, ded_mix_note, stock=50, owned=80, proposal=True,
+                   debt=20, deductibleDebt=10, cash=0, transferredBusinessException=True)
+    assert mix_open["status"] == "qualifiedGainPending", mix_open
+    assert mix_open["pendingPostings"][0]["settlementReview"]["code"] == "qualifiedInstallment", mix_open
     # Ratable closing cash across $50/$100 property requires thirds. The
     # independent receipt amounts use the same scaled monetary unit exactly.
     lot = base["lots"][0]
