@@ -16,7 +16,7 @@ UNORDERED = {
     "cashSales", "qualifiedIssuance", "taxableIssuance", "formationPostings", "preRedemptionPostings", "acquiredAssets", "shareholders", "assetResults", "assetLossReviews", "lots", "preInstallmentRealized", "holdings", "countedOwners",
     "fixedOwners", "possibleOwners", "propertyLots", "bootPropertyLots", "noteFinancedLots", "contingentRightLots", "ordinaryOwners",
     "internationalLots", "priorBlocksAfter", "addedPeriods",
-    "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
+    "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "unpricedShareAllotments", "classes", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
 }
 MONEY = {
     "recognized", "realized", "aggregateStockBasis", "corporateBasis", "basis", "section351b", "section357c", "total", "section357bDeemedMoney",
