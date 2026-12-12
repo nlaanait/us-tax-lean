@@ -1349,6 +1349,49 @@ def check_father_and_son(executable: Path) -> None:
             assert res79["status"] == "taxable", res79
             _, _, s79, p79 = paid_rows(res79)
             assert p79["priceSection351"] is False and s79["compensationIncome"] == 2000 * res79["amountDenominator"]
+        # Original founders in a linked award closing also settle with ordinary
+        # tangible noncash property boot (§351(b), §351(f)/§311(b)).
+        for boot_spec in (
+                dict(bootBasisToCorporation=400),
+                dict(distributedAssets=[dict(lot=90, value=1000, basis=400)])):
+            tboot_linked = deepcopy(candidate)
+            father_tb = tboot_linked["parties"][0]
+            father_tb["lots"][0]["value"] = 9000
+            father_tb["otherBoot"] = 1000
+            father_tb.update(boot_spec)
+            tb80 = cli_json([executable], input=json.dumps(tboot_linked), text=True)
+            assert tb80["status"] == "qualified", tb80
+            tu80 = tb80["amountDenominator"]
+            tf80, _, ts80, tp80 = paid_rows(tb80)
+            assert (tf80["lots"][0]["recognized"], tf80["lots"][0]["corporateBasis"]) == (
+                1000 * tu80, 5000 * tu80), tf80
+            assert tf80["corporateBootGain"] == 600 * tu80 and tf80["bootPropertyBasis"] == 1000 * tu80, tf80
+            assert tf80["aggregateStockBasis"] == 4000 * tu80, tf80
+            assert tp80["priceSection351"] is True and ts80["compensationIncome"] == 5000 * tu80, (tp80, ts80)
+            tboot_79 = deepcopy(tboot_linked)
+            tboot_79["founderTransfers"][0]["shares"] = 30
+            tboot_79["holdings"] = [
+                dict(owner=0, stockClass=0, shares=20, votesPerShare=1),
+                dict(owner=1, stockClass=0, shares=59, votesPerShare=1),
+                dict(owner=2, stockClass=0, shares=21, votesPerShare=1),
+            ]
+            for p_row, lot_v, held_n in zip(tboot_79["parties"], (6000, 2900), (20, 59)):
+                p_row["stockValue"] = held_n * 100
+                p_row["lots"][0]["value"] = lot_v
+                p_row["issuedClasses"][0].update(shares=held_n, value=held_n * 100)
+            tboot_79["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"]["postAwardTaxHoldings"] = tboot_79["holdings"]
+            tb79 = cli_json([executable], input=json.dumps(tboot_79), text=True)
+            assert tb79["status"] == "taxable", tb79
+            tf79, _, ts79, tp79 = paid_rows(tb79)
+            assert (tf79["assetResults"][0]["recognized"], tf79["assetResults"][0]["corporateBasis"]) == (
+                2000 * tb79["amountDenominator"], 6000 * tb79["amountDenominator"]), tf79
+            assert tp79["priceSection351"] is False and ts79["compensationIncome"] == 2000 * tb79["amountDenominator"]
+        missing_basis_linked = deepcopy(candidate)
+        missing_basis_linked["parties"][0]["lots"][0]["value"] = 9000
+        missing_basis_linked["parties"][0]["otherBoot"] = 1000
+        missing_tb = cli_json([executable], input=json.dumps(missing_basis_linked), text=True)
+        assert missing_tb["status"] == "qualifiedGainPending", missing_tb
+        assert missing_tb["pendingPostings"][0]["settlementReview"]["code"] == "corporateBootBasis", missing_tb
 
 
     # Two independently documented closings occur on the same day. The
@@ -3200,6 +3243,31 @@ def check_sole_owner(executable: Path) -> None:
         filed = run(party,holder,soleOwnerFixedSenior=pref,holdings=cap,reporting=report)
         assert len(filed["reporting"]["transferorStatements"])==1,filed
         assert run(party,None,soleOwnerFixedSenior=pref,holdings=cap)["code"]=="fixedSeniorTrace"
+        # Fixed-senior preferred capitalizations settle §357(c)(3) and §357(b)
+        # deductible liabilities across §358(h) and common holding-period blocks.
+        ded_common = [dict(block=11, shares=1, basis=8, value=5, acquired=20220101),
+                      dict(block=12, shares=1, basis=9, value=5, acquired=20240101)]
+        ded_cap = [dict(owner=0, stockClass=i, shares=2, votesPerShare=v) for i, v in ((0, 0), (1, 1))]
+        ded_asset = dict(cash, exposure={"operating": {"identity": 88}}, acquired=20230501, value=100, basis=96)
+        ded_party = dict(p, lots=[ded_asset], deductibleDebt=20)
+        ded_senior = dict(senior, netLiquidationBefore=60, netLiquidationAfter=140, commonComponentByLot=[[7, 40]])
+        ded_holder = dict(profile, priorBlocks=ded_common)
+        missing_exc = run(ded_party, ded_holder, soleOwnerFixedSenior=ded_senior, holdings=ded_cap)
+        assert missing_exc["status"] == "qualifiedGainPending", missing_exc
+        assert missing_exc["pendingPostings"][0]["settlementReview"]["code"] == "businessException", missing_exc
+        for exc, avoid, exp_rec, exp_corp, exp_stock, exp_blk in (
+                (True, False, 0, 96, 96, 48),
+                (False, False, 0, 96, 80, 40),
+                (None, True, 4, 100, 80, 40)):
+            terms = dict(ded_party, avoidance=avoid, transferredBusinessException=exc)
+            res = run(terms, ded_holder, soleOwnerFixedSenior=ded_senior, holdings=ded_cap, reporting=report)
+            assert res["status"] == "fixedSeniorContribution", res
+            d = res["amountDenominator"]
+            assert res["stockBasisIncrease"] == exp_stock * d and res["corporateLots"][0]["stockBasis"] == exp_stock * d, res
+            assert (res["corporateLots"][0]["recognized"], res["corporateLots"][0]["corporateBasis"]) == (
+                exp_rec * d, exp_corp * d), res
+            assert [b["addedBasis"] for b in res["classes"]["common"]] == [exp_blk * d, exp_blk * d], res
+            assert len(res["reporting"]["transferorStatements"]) == 1 and res["reporting"]["corporationStatement"], res
     check_fixed_senior()
     for bs in ([],[blocks[0],blocks[0]], [blocks[0],dict(blocks[1],value=11)],
                [blocks[0],dict(blocks[1],acquired=20260101)]):
@@ -11172,6 +11240,66 @@ def check_investment_instruments(executable: Path) -> None:
         assert df0["aggregateStockBasis"] == (80 if ex_flag else 70) * du, df0
         assert ds0["lots"][0]["corporateBasis"] == corp_basis * du, ds0
         assert ds0["aggregateStockBasis"] == stock_basis * du, ds0
+    # Ordinary tangible noncash property boot (§351(b), §351(f)/§311(b)) settles across both steps.
+    for s1_spec, s2_spec in (
+            (dict(bootBasisToCorporation=4), dict(bootBasisToCorporation=10)),
+            (dict(distributedAssets=[dict(lot=81, value=10, basis=4)]),
+             dict(distributedAssets=[dict(lot=82, value=15, basis=10)]))):
+        tboot_case = dict(template, integration="qualifiedSuccessive", agreementDate=20250601,
+            parties=[
+                dict(prototype, id=0, stockValue=90, cash=0, otherBoot=10,
+                     lots=[dict(prototype["lots"][0], id=0, value=100, basis=40, exposure=ordinary(1))],
+                     issuedClasses=[dict(stockClass=0, shares=90*share_multiple, value=90)], **s1_spec),
+                dict(prototype, id=1, stockValue=10, cash=0,
+                     lots=[dict(prototype["lots"][0], id=1, value=10, basis=10, exposure=ordinary(2))],
+                     issuedClasses=[dict(stockClass=0, shares=10*share_multiple, value=10)]),
+            ],
+            holdings=[holding(0, 90), holding(1, 10), outsider(4, 100, 80)],
+            reporting=boot_reporting,
+            successiveIssue=dict(boot_succ,
+                stockDeliveries=[dict(owner=0, stockClass=0, lot=10, shares=90*share_multiple),
+                                 dict(owner=1, stockClass=0, lot=12, shares=10*share_multiple)],
+                parties=[
+                    dict(prototype, id=0, stockValue=75, cash=0, otherBoot=15,
+                         lots=[second_stock(10, 90)],
+                         issuedClasses=[dict(stockClass=0, shares=75*share_multiple, value=75)], **s2_spec),
+                    boot_s1,
+                    dict(prototype, id=2, stockValue=35, cash=0,
+                         lots=[dict(prototype["lots"][0], id=13, value=35, basis=10, exposure=ordinary(7))],
+                         issuedClasses=[dict(stockClass=0, shares=35*share_multiple, value=35)]),
+                ],
+                holdings=[holding(0, 75), holding(1, 10), holding(2, 35), outsider(3, 120, 80)]))
+        tboot_res = cli_json([executable], input=json.dumps(tboot_case), text=True)
+        assert tboot_res["status"] == "successiveIssue" and tboot_res["qualificationReview"] is None, tboot_res
+        tbu = tboot_res["amountDenominator"]
+        tf0 = next(r for r in tboot_res["originalFormation"]["postings"] if r["owner"] == 0)
+        ts0 = next(r for r in tboot_res["successorFormation"]["postings"] if r["owner"] == 0)
+        assert tf0["exchangeGain"]["total"] == 10 * tbu and tf0["lots"][0]["corporateBasis"] == 50 * tbu, tf0
+        assert tf0["corporateBootGain"] == 6 * tbu and tf0["bootPropertyBasis"] == 10 * tbu and tf0["aggregateStockBasis"] == 40 * tbu, tf0
+        assert ts0["exchangeGain"]["total"] == 15 * tbu and ts0["lots"][0]["corporateBasis"] == 55 * tbu, ts0
+        assert ts0["corporateBootGain"] == 5 * tbu and ts0["bootPropertyBasis"] == 15 * tbu and ts0["aggregateStockBasis"] == 40 * tbu, ts0
+        tr1 = tboot_res["reporting"]
+        assert tr1["actualReview"] is None and tr1["corporationStatement"] is not None, tr1
+        assert tr1["successorFiling"]["actualReview"] is None and tr1["successorFiling"]["corporationStatement"] is not None, tr1
+    # Missing bootBasisToCorporation on Step 1 holds successiveIssueInteraction, on Step 2
+    # keeps Step 1 settled with successorFormation in qualifiedGainPending, and 79% control separates steps.
+    missing_succ1 = dict(tboot_case, parties=[
+        {k: v for k, v in tboot_case["parties"][0].items() if k not in ("bootBasisToCorporation", "distributedAssets")},
+        tboot_case["parties"][1]])
+    missing_res1 = cli_json([executable], input=json.dumps(missing_succ1), text=True)
+    assert missing_res1["code"] == "successiveIssueInteraction", missing_res1
+    succ_parties = tboot_case["successiveIssue"]["parties"]
+    missing_succ2 = dict(tboot_case, successiveIssue=dict(tboot_case["successiveIssue"], parties=[
+        {k: v for k, v in succ_parties[0].items() if k not in ("bootBasisToCorporation", "distributedAssets")},
+        succ_parties[1], succ_parties[2]]))
+    missing_res2 = cli_json([executable], input=json.dumps(missing_succ2), text=True)
+    assert (missing_res2["status"], missing_res2.get("treatment")) == ("successiveIssue", "ifSeparateSteps"), missing_res2
+    assert missing_res2["successorFormation"]["status"] == "qualifiedGainPending", missing_res2
+    assert missing_res2["successorFormation"]["pendingPostings"][0]["settlementReview"]["code"] == "corporateBootBasis", missing_res2
+    below_succ = dict(tboot_case, holdings=[holding(0, 90), holding(1, 10), outsider(4, 100, 79)])
+    below_res = cli_json([executable], input=json.dumps(below_succ), text=True)
+    assert (below_res["status"], below_res.get("treatment")) == ("successiveIssue", "ifSeparateSteps"), below_res
+    assert below_res["qualificationReview"]["code"] == "successiveIssueInteraction", below_res
     def position(owner,stock_class,count,votes=1):
         return dict(owner=owner,stockClass=stock_class,shares=int(count*share_multiple),votesPerShare=votes)
 

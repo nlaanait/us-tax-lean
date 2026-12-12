@@ -4677,12 +4677,11 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
       p.lots.isEmpty || !p.issuedClasses.isEmpty || !p.preferredIssues.isEmpty ||
       p.stockValue+p.cash+p.otherBoot+p.nonqualifiedPreferred+p.services+p.accruedInterest+p.nonsecurityClaim != 0 ||
       p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty || p.issuerDebtFacts.isSome then throw ownership
-  let tracedDeductible := p.deductibleDebt == 0 || x.soleOwnerFixedSenior.isNone
   if !f.solventBefore || x.integration != .independent || x.foreignParty || x.international.isSome || x.relatedAcquisition.isSome ||
       x.reorganizationPlan || x.assetPlan.isSome || x.bankruptcyStockForDebt || x.courtPayments.isSome ||
       x.bankruptcyStockUsed.isSome || x.courtRetainedConsideration.isSome || x.courtG.isSome ||
       !x.distributions.isEmpty || x.qualified355ControlTable.isSome || !x.founderTransfers.isEmpty ||
-      !x.cashUnderwritings.isEmpty || p.nominalForQualification || !tracedDeductible then throw regime
+      !x.cashUnderwritings.isEmpty || p.nominalForQualification then throw regime
   let value := (p.lots.map (·.value)).sum
   let obligations := p.debt+p.deductibleDebt
   -- A solvent sole owner's old equity can survive unchanged when proved
@@ -4713,11 +4712,10 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
     else p.debtAllocation
   let effective := {p with stockValue := equity, debtAllocation := debt}
   let result ← formProportionate {x with parties := [effective], soleOwnerContribution := none}
-  if x.soleOwnerFixedSenior.isNone then
-    if let .qualifiedGainPending [_] _ := result then return result
+  if let .qualifiedGainPending [_] _ := result then return result
   let .qualified [exchange] := result | throw regime
   if let some senior := x.soleOwnerFixedSenior then
-    if p.lots.all (·.exposure == .money) && p.debt == 0 &&
+    if p.lots.all (·.exposure == .money) && obligations == 0 &&
         senior.netLiquidationAfter != senior.netLiquidationBefore + value then throw fixedSeniorTrace
     if let some cs := senior.commonComponentByLot then
       if !(cs.map Prod.fst).Nodup || cs.length != p.lots.length || (cs.map Prod.snd).sum > equity ||
@@ -5149,7 +5147,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               "identify the common closing's ownership register including the priced and service award shares")
           let originals := contributingOwners original
           let plain := fun (p : Transferor) =>
-            p.otherBoot + p.nonqualifiedPreferred +
+            p.nonqualifiedPreferred +
               p.services + p.nonsecurityClaim + p.accruedInterest == 0 &&
             (p.debt == 0 || p.lots.length == 1 || p.debt ≤ (p.lots.map (·.basis)).sum || p.avoidance) &&
             p.preferredIssues.isEmpty && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
@@ -5165,7 +5163,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             x.foreignAssetTransfer.isNone && x.inKindRedemption.isNone && x.stockConduitRedemption.isNone &&
             x.successiveIssue.isNone && x.investment.subsidiaryStructure.isNone &&
             x.investment.underlyingEntities.isNone && original.all (fun p => p.propertyBarters.isNone &&
-              p.operatingPurchaseDebt.isNone && p.expenseSchedule.isNone && p.distributedAssets.isNone)
+              p.operatingPurchaseDebt.isNone && p.expenseSchedule.isNone)
           let operating := (original.flatMap (·.lots) |>.map (·.value)).sum
           let belowInvestmentThreshold := originalRemains && e.portfolioBeforePayment.any (fun portfolio =>
             a.totalPrice + portfolio.otherAssetsValue ≤ 4 * operating)
@@ -11332,8 +11330,8 @@ private def assessSuccessiveIssue (x : Exchange) (s : SuccessiveIssue) :
       x.stockConduitRedemption.isSome || x.cashDebtPurchase.isSome || x.cashNoncorporateInterestPurchase.isSome ||
       x.cashNoncorporateInterestPurchases.isSome || x.bindingOldShareSale.isSome || x.bindingNewShareSale.isSome then throw successiveScope
   let clean := fun (p : Transferor) =>
-    p.stockValue > 0 && p.nonqualifiedPreferred+p.otherBoot+p.services+p.accruedInterest+
-      p.nonsecurityClaim == 0 && p.purchaseNote.isNone &&
+    p.stockValue > 0 && p.nonqualifiedPreferred+p.services+p.accruedInterest+
+      p.nonsecurityClaim == 0 && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
       p.issuerDebtFacts.isNone && p.issuerPurchaseRights.isNone && p.expenseSchedule.isNone &&
       p.preferredIssues.isEmpty && !(p.nominalForQualification) && !p.lots.isEmpty
   if !(x.parties.all clean && s.parties.all clean) then throw successiveScope

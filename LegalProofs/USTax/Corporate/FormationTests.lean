@@ -2735,6 +2735,53 @@ theorem successiveIssue_cashBootAndDebt_settled :
     successiveBootDebtKey successiveBootDebtCase = true := by
   cbv
 
+private def successiveTangibleBootCase : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 90, otherBoot := 10,
+    bootBasisToCorporation := some 4, issuedClasses := [⟨0, 90, 90⟩] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 1 10 10], stockValue := 10,
+    issuedClasses := [⟨0, 10, 10⟩] }
+  let s0 : Transferor := {
+    id := 0, lots := [⟨10, .security 20 0, 90, 0, true, 20250630⟩],
+    stockValue := 75, otherBoot := 15, bootBasisToCorporation := some 10,
+    issuedClasses := [⟨0, 75, 75⟩] }
+  let s1 : Transferor := {
+    id := 1, lots := [⟨11, .security 20 0, 10, 0, true, 20250630⟩],
+    stockValue := 10, issuedClasses := [⟨0, 10, 10⟩] }
+  let s2 : Transferor := {
+    id := 2, lots := [asset 2 35 10], stockValue := 35,
+    issuedClasses := [⟨0, 35, 35⟩] }
+  let succ : SuccessiveIssue := {
+    firstIssuer := 20, secondIssuer := 21, secondDate := 20250630,
+    sequenceReference := "Rev. Rul. 2003-51 closing registers with tangible noncash boot",
+    stockDeliveries := [⟨0, 0, none, 10, 90⟩, ⟨1, 0, none, 11, 10⟩],
+    parties := [s0, s1, s2],
+    holdings := [⟨0, 0, 75, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 35, 1⟩, ⟨3, 0, 30, 1⟩] }
+  { date := 20250630, integration := .qualifiedSuccessive, agreementDate := some 20250601,
+    parties := [p0, p1],
+    holdings := [⟨0, 0, 90, 1⟩, ⟨1, 0, 10, 1⟩, ⟨4, 0, 25, 1⟩],
+    successiveIssue := some succ }
+
+private def successiveTangibleBootKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.successiveIssue _ none (.qualified [q0, _]) (.qualified [r0, _, _])) =>
+    match q0.lots, r0.lots with
+    | [ql], [rl] =>
+      ql.recognized == 10 && ql.corporateBasis == 50 &&
+      q0.corporateBootGain == some 6 && q0.bootPropertyBasis == 10 && q0.aggregateStockBasis == 40 &&
+      rl.recognized == 15 && rl.corporateBasis == 55 &&
+      r0.corporateBootGain == some 5 && r0.bootPropertyBasis == 15 && r0.aggregateStockBasis == 40
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A qualifying Rev. Rul. 2003-51 successive §351 exchange settles cleanly with
+ordinary tangible noncash property boot (`otherBoot`, §351(f)/§311(b)) in both steps. -/
+theorem successiveIssue_tangibleBoot_settled :
+    successiveTangibleBootKey successiveTangibleBootCase = true := by
+  cbv
+
 private def pooledZeroMixedDebtCase : Exchange :=
   let owner0 : Transferor := {
     id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 78, 100⟩] }
@@ -2813,6 +2860,41 @@ theorem linkedAward_originalFounderBootAndDebt_settled :
     linkedAwardBootDebtKey linkedAwardBootDebtCase = true := by
   cbv
 
+private def linkedAwardTangibleBootCase : Exchange :=
+  let base := documentedFounderPrice false
+  let parties := base.parties.map fun p =>
+    if p.id != 0 then p else
+      {p with lots := [asset 0 9000 4000], otherBoot := 1000, bootBasisToCorporation := some 400}
+  let ts := base.founderTransfers.map fun t =>
+    {t with serviceFacts := t.serviceFacts.map fun f =>
+      {f with restrictedIssuerAward := f.restrictedIssuerAward.map fun a =>
+        {a with priceExchange := a.priceExchange.map fun e =>
+          {e with independentClosingAfterFounderIssuance := false}}}}
+  {base with parties, founderTransfers := ts}
+
+private def linkedAwardTangibleBootKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [f, _]) =>
+    match f.lots, f.founderServices with
+    | [fl], [svc] =>
+      match svc.restrictedAward with
+      | some a =>
+        fl.recognized == 1000 && fl.corporateBasis == 5000 &&
+        f.corporateBootGain == some 600 && f.bootPropertyBasis == 1000 &&
+        f.aggregateStockBasis == 4000 &&
+        svc.compensationIncome == 5000 && a.priceSection351 == some true
+      | none => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Original founders in a common award closing settle cleanly with ordinary tangible
+noncash property boot (`otherBoot`, §351(f)/§311(b)) on appreciated operating property while
+preserving the employee's §351(a)/§83(b) property exchange and compensation amounts. -/
+theorem linkedAward_originalFounderTangibleBoot_settled :
+    linkedAwardTangibleBootKey linkedAwardTangibleBootCase = true := by
+  cbv
+
 private def barterDistributionCase : Exchange :=
   let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
   let barter : BarterFacts := {
@@ -2886,5 +2968,48 @@ theorem qualifiedInstallment_withDeductibleDebt_settled :
     deductibleNoteSettledKey (deductibleNoteCase 40 none) = true ∧
     deductibleNotePendingKey (deductibleNoteCase 80 (some true)) = true := by
   constructor <;> cbv
+
+private def fixedSeniorDeductibleCase (exc : Option Bool) (avoid : Bool) : Exchange :=
+  let lot : Lot := { id := 7, exposure := .operating 7, value := 100, basis := 96, acquired := 20230501, tackable := true }
+  let owner : Transferor := {
+    id := 0, lots := [lot], stockValue := 0, deductibleDebt := 20,
+    avoidance := avoid, transferredBusinessException := exc }
+  let oldCommon : List PriorCommonBlock := [⟨11, 1, 5, 8, 20220101⟩, ⟨12, 1, 5, 9, 20240101⟩]
+  let oldSenior : List PriorCommonBlock := [⟨21, 2, 86, 75, 20210101⟩]
+  { date := 20250801, parties := [owner], holdings := [⟨0, 0, 2, 0⟩, ⟨0, 1, 2, 1⟩],
+    soleOwnerContribution := some {
+      owner := 0, stockClass := 0, solventBefore := true, priorBlocks := some oldCommon },
+    soleOwnerFixedSenior := some {
+      stockClass := 1, priorityPerShare := 50, netLiquidationBefore := 60, netLiquidationAfter := 140,
+      onlyFixedLiquidationPreference := true, commonIssueLeavesClassRightsUnchanged := true,
+      priorBlocks := oldSenior, commonComponentByLot := some [(7, 40)] } }
+
+private def fixedSeniorDeductibleKey (x : Exchange) (rec corpB stockB red358h blkAdd : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.fixedSeniorAddition ex post) =>
+    match ex.lots, post.common with
+    | [l], some [b1, b2] =>
+      l.recognized == rec && l.corporateBasis == corpB &&
+      ex.aggregateStockBasis == stockB && ex.reduction358h == red358h &&
+      post.priority == 100 && post.afterTransfer.preferred == 100 && post.afterTransfer.common == 40 &&
+      b1.addedBasis == blkAdd && b2.addedBasis == blkAdd
+    | _, _ => false
+  | _ => false
+
+private def fixedSeniorDeductibleMissingKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualifiedGainPending [q] _) => q.settlementReview.code == "businessException"
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A fixed-senior preferred sole-owner capitalization with a §357(c)(3) deductible
+liability settles cleanly across `§358(h)` exception/reduction and `§357(b)` avoidance
+outcomes, while requiring `§358(h)(2)` exception facts when `before358h > stockValue`. -/
+theorem soleOwnerFixedSenior_deductibleDebt_settled :
+    fixedSeniorDeductibleKey (fixedSeniorDeductibleCase (some true) false) 0 96 96 0 48 = true ∧
+    fixedSeniorDeductibleKey (fixedSeniorDeductibleCase (some false) false) 0 96 80 16 40 = true ∧
+    fixedSeniorDeductibleKey (fixedSeniorDeductibleCase none true) 4 100 80 0 40 = true ∧
+    fixedSeniorDeductibleMissingKey (fixedSeniorDeductibleCase none false) = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
 
 end Legal.USTax.Corporate.FormationTests
