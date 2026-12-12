@@ -849,6 +849,29 @@ def check_v1_transfers(executable: Path):
                     existingAssets=[dict(owner=9,value=invested,exposure={"security":dict(issuer=10,issue=0)})])
                 assert gain(established["ifAllEligibleQualify"],0) == (60 if diversifies else 0),established
 
+    bz_corp = party(0, [lot(0, 100, 40)], stockValue=100, issuedClasses=[dict(stockClass=0, shares=60, value=100)])
+    bz_disp = party(1, [lot(1, 20, 10), lot(11, 0, 0)], stockValue=20,
+                    issuedClasses=[dict(stockClass=0, shares=10, value=20)],
+                    zeroValueFacts=[dict(lot=11, title=dict(exchangedForStock=dict(stockClass=1, shares=10)))])
+    bz_cap = [holding(0, 40), holding(5, 20), holding(1, 10), holding(1, 10, stock_class=1),
+              holding(2, 10), holding(3, 20)]
+    bz_out = run([bz_corp, bz_disp], bz_cap, **binding,
+                 distributions=[dict(corporateTransferor=0, shareholder=5, stockClass=0, shares=20)],
+                 cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=100,
+                                         stockClass=0, shares=10, agent=True, transitory=False)])
+    assert bz_out["status"] == "pendingZeroOwners" and bz_out["owners"] == [1], bz_out
+    assert bz_out["review"]["code"] == "bindingZeroStockDelivery", bz_out
+    assert bz_out["ifNoneQualify"]["status"] == "taxable" and gain(bz_out["ifNoneQualify"], 0) == 60, bz_out
+    assert bz_out["ifAllEligibleQualify"]["status"] == "qualified", bz_out
+    assert [r["aggregateStockBasis"] for r in bz_out["ifAllEligibleQualify"]["postings"]] == [40, 100], bz_out
+    bz_bad = run([bz_corp, bz_disp],
+                 [holding(0, 40), holding(5, 20), holding(1, 20), holding(1, 10, stock_class=1), holding(3, 20)],
+                 **binding,
+                 distributions=[dict(corporateTransferor=0, shareholder=5, stockClass=0, shares=20)],
+                 cashUnderwritings=[dict(purchaser=1, underwriter=9, cashLot=99, cash=100,
+                                         stockClass=0, shares=10, agent=True, transitory=False)])
+    assert (bz_bad["kind"], bz_bad["code"]) == ("gap", "worthlessLot"), bz_bad
+
     outside_barter = party(8,[dict(lot(81,100,40),exposure={"operating":dict(identity=81)})],
         cash=30,otherBoot=70,distributedAssets=[dict(lot=82,value=70,basis=20)],
         propertyBarters=[dict(surrenderedLot=81,receivedLot=82,surrenderedKind="equipment",receivedKind="equipment")])

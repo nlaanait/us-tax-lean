@@ -4527,4 +4527,179 @@ theorem barterSeparateIssue_withDeductibleExpenseSchedule_settled :
     barterExpenseTraceErrKey (barterExpenseCase 80 5 5) = true := by
   refine ⟨?_, ?_, ?_⟩ <;> cbv
 
+private def directTypeGDebtExpenseCase (avoid : Bool) : Exchange :=
+  let oblig : AssumedExpense := {
+    id := 801, price := 10, expense := 10, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := avoid,
+    allocation := .relativeValues, obligations := [oblig] }
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 50, debt := 40, deductibleDebt := 10,
+    expenseSchedule := some sched, issuedClasses := [⟨0, 50, 50⟩] }
+  let payment : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 20,
+    assets := [⟨0, 20, 8⟩], claim := some ⟨20, 15, true, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 30, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 30, 12, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [debtor],
+    holdings := [⟨2, 0, 20, 1⟩, ⟨4, 0, 30, 1⟩, ⟨8, 0, 50, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 20,
+    courtG := some {
+      corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+      substantiallyAllAssets := true, distributesAllProperties := true },
+    courtPayments := some [payment],
+    assetPlan := some plan }
+
+private def directTypeGDebtExpenseKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m none)) =>
+    c.creditorRecognized == some 0 && c.creditorStockBasis == some 15 &&
+    m.reorganizationType == "G" && m.targetExchangeGain == some 0 &&
+    m.acquiredAssets == [⟨0, 32⟩]
+  | _ => false
+
+private def directTypeGGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "partialBankruptcy"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct Type G bankruptcy reorganizations settle debtor counted liabilities above
+remaining basis and §357(c)(3) deductible liabilities with itemized closing
+`expenseSchedule`, while avoidance schedules preserve `partialBankruptcy`. -/
+theorem directTypeG_assumedDebtAndExpenseSchedule_settled :
+    directTypeGDebtExpenseKey (directTypeGDebtExpenseCase false) = true ∧
+    directTypeGGapKey (directTypeGDebtExpenseCase true) = true := by
+  constructor <;> cbv
+
+private def bareBindingZeroUWCase (dispClass0 purchaser : Nat) : Exchange :=
+  let corp : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 60, 100⟩] }
+  let disp : Transferor := {
+    id := 1, lots := [asset 1 20 10, asset 11 0 0], stockValue := 20,
+    issuedClasses := [⟨0, 10, 20⟩],
+    zeroValueFacts := some [⟨11, .exchangedForStock 1 10, none⟩] }
+  { date := 20250630, integration := .bindingSale, agreementDate := some 20250601,
+    parties := [corp, disp],
+    holdings := [⟨0, 0, 40, 1⟩, ⟨5, 0, 20, 1⟩, ⟨1, 0, dispClass0, 1⟩, ⟨1, 1, 10, 1⟩] ++
+      (if purchaser == 2 then [⟨2, 0, 10, 1⟩] else []) ++ [⟨3, 0, 20, 1⟩],
+    distributions := [⟨0, 5, 0, 20, none⟩],
+    cashUnderwritings := [⟨purchaser, 9, 99, 100, 0, 10, true, false, none⟩] }
+
+private def bareBindingZeroUWPendingKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.pendingZeroOwners [1] _ (.taxable _ [t0, t2]) (some (.qualified [q0, q2]))) =>
+    t0.owner == 0 && t0.assetResults == [(0, 60, 100)] && t2.owner == 2 &&
+    q0.owner == 0 && q0.aggregateStockBasis == 40 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 100
+  | _ => false
+
+private def bareBindingZeroUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "worthlessLot"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Unresolved binding-sale zero-FMV share deliveries compose cleanly with
+disjoint corporate companion §351(c)(1) stock distributions and disjoint
+Reg. §1.351-1(a)(3) qualified cash underwritings across both control views. -/
+theorem bareBindingZero_withDistributionAndCashUnderwriting_settled :
+    bareBindingZeroUWPendingKey (bareBindingZeroUWCase 10 2) = true ∧
+    bareBindingZeroUWGapKey (bareBindingZeroUWCase 20 1) = true := by
+  constructor <;> cbv
+
+private def cashDebtDistUWCase (outsider : Nat) : Exchange :=
+  let seller : Transferor := {
+    id := 0, lots := [⟨10, .instrument .debt 91 0 .investment, 100, 40, true, 20240101⟩],
+    cash := 100, stockValue := 0 }
+  let comp : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := 100, issuedClasses := [⟨0, 60, 100⟩] }
+  let terms : CashDebtPurchase := {
+    seller := 0, lot := 10, buyer := 92, obligor := 91, issuedOn := 20230101,
+    closing := 20250630, closingReference := "sep-debt-1",
+    continuesOutstanding := some true, domesticDollarDebt := some true,
+    independentTaxableParties := some true, buyerUnrelatedToObligor := some true,
+    buyerForOwnAccount := some true, buyerIsFormationCorporation := some false,
+    excludesInterestAndArrears := some true, remainingMarketDiscount := some 0 }
+  { date := 20250630,
+    parties := [seller, comp],
+    holdings := [⟨1, 0, 40, 1⟩, ⟨5, 0, 20, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, outsider, 1⟩],
+    distributions := [⟨1, 5, 0, 20, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 50, 0, 20, true, false, none⟩],
+    cashDebtPurchase := some terms }
+
+private def cashDebtDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.cashDebtInstrumentPurchase 0 10 91 (some sale) none none (.qualified [q1, q2]) none) =>
+    sale.recognizedGain == 60 && sale.buyerBasis == 100 &&
+    q1.owner == 1 && q1.aggregateStockBasis == 40 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 50
+  | _ => false
+
+private def cashDebtDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.cashDebtInstrumentPurchase 0 10 91 (some sale) none none (.taxable _ [t1, t2]) none) =>
+    sale.recognizedGain == 60 && t1.owner == 1 && t1.assetResults == [(1, 60, 100)] && t2.owner == 2
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic cash debt-instrument purchases compose cleanly with disjoint corporate
+companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3) qualified
+cash underwritings across both sides of the 80% control threshold. -/
+theorem cashDebtPurchase_withDistributionAndCashUnderwriting_settled :
+    cashDebtDistUWQualKey (cashDebtDistUWCase 20) = true ∧
+    cashDebtDistUWTaxKey (cashDebtDistUWCase 21) = true := by
+  constructor <;> cbv
+
+private def directCDPortfolioCase (opVal portVal groupVotes : Nat) : Exchange :=
+  let target : Transferor := {
+    id := 1,
+    lots := [asset 1 opVal 30, ⟨2, .security 77 0, portVal, 10, true, 20200101⟩],
+    stockValue := opVal + portVal }
+  let acq : AcquisitiveTransfer := {
+    votingStockFor368 := true, substantiallyAll := some true, completeDistribution := some true,
+    targetGroupAfter := ⟨⟨groupVotes, 100⟩, ⟨groupVotes, 100⟩⟩ }
+  let h : MergerShareholder := {
+    owner := 2, sharesReceived := groupVotes, cash := 0, acquirerLots := [],
+    targetProperty := [], blocks := [⟨1, opVal + portVal, 35, none⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true, shareholders := [h], acquisitiveTransfer := some acq }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [target],
+    holdings := [⟨2, 0, groupVotes, 1⟩, ⟨8, 0, 100 - groupVotes, 1⟩],
+    assetPlan := some plan }
+
+private def directCDPortfolioKey (x : Exchange) (route : String) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization m none) =>
+    m.reorganizationType == route && m.targetExchangeGain == some 0 &&
+    m.acquiredAssets == [⟨1, 30⟩, ⟨2, 10⟩]
+  | _ => false
+
+private def directCDPortfolioGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "reorganization"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Qualifying domestic direct Type C and acquisitive Type D reorganizations
+support predominantly operating targets holding third-party `portfolioStock`
+(`portfolioValue < operatingValue`), while preserving `reorganization` at ≥50%. -/
+theorem directAcquisitiveCD_portfolioStock_settled :
+    directCDPortfolioKey (directCDPortfolioCase 70 30 49) "C" = true ∧
+    directCDPortfolioKey (directCDPortfolioCase 70 30 50) "D" = true ∧
+    directCDPortfolioGapKey (directCDPortfolioCase 50 50 49) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

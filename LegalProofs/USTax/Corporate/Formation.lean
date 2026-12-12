@@ -6932,9 +6932,9 @@ private def bareBindingZeroCompanions (x : Exchange) :
       x.relatedAcquisition.isSome || x.stockSaleSeries.isSome || x.international.isSome ||
       x.foreignParty || x.foreignAssetTransfer.isSome || x.reorganizationPlan || x.assetPlan.isSome ||
       x.bankruptcyStockForDebt || x.soleOwnerContribution.isSome ||
-      !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
+      x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
-      !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
+      !x.founderTransfers.isEmpty ||
       x.postLookThrough.isSome || x.investment.ricOrReit || x.investment.plannedCompany.isSome ||
       x.investment.subsidiaryStructure.isSome then return none
   let operating := fun e => match e with | Exposure.operating _ => true | _ => false
@@ -6952,7 +6952,12 @@ private def bareBindingZeroCompanions (x : Exchange) :
   let (disputed, rest) := x.parties.partition (fun p =>
     p.completeZeroShareTrace && p.lots.any (·.value > 0) && !p.zeroStockExchanges.isEmpty)
   let listed := fun a => match a with | Exposure.security .. => true | _ => false
-  if disputed.isEmpty || rest.isEmpty ||
+  if disputed.isEmpty || (rest.isEmpty && x.cashUnderwritings.isEmpty) ||
+      x.distributions.any (fun d => !rest.any (·.id == d.corporateTransferor) ||
+        disputed.any (fun p => p.id == d.corporateTransferor || p.id == d.shareholder)) ||
+      x.cashUnderwritings.any (fun u => u.principalResale.isSome || !(u.agent || u.transitory) ||
+        disputed.any (fun p => p.id == u.underwriter || p.id == u.purchaser) ||
+        x.distributions.any (fun d => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser)) ||
       !x.existingAssets.all (fun a => operating a.exposure || listed a.exposure) ||
       !x.parties.all simple || rest.any (fun p =>
         p.cash+p.otherBoot != 0 || p.zeroValueFacts.isSome || p.lots.any (·.value == 0)) then return none
@@ -6966,8 +6971,11 @@ private def bareBindingZeroCompanions (x : Exchange) :
     | .ok _ => pure ()
     | .error r =>
       if r.code != "missingPooledZeroValuePrice" && r.code != "zeroIssueCashTerms" then throw r
-  let known := contributingOwners rest
+  let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
   let possible := disputed.map (·.id)
+  let rest := x.parties.filter (fun p => !possible.contains p.id)
+  let table ← checkedFormationHoldings x
+  let known := contributingOwners rest
   -- Each operating parcel was delivered under the documented closing.
   -- Whether the delivered stock qualifies affects the contributor group,
   -- while the same operating property enters the issuer's portfolio in both views.
@@ -7458,13 +7466,12 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
           x.cashUnderwritings.any (fun u => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser)))) ||
       x.qualified355ControlTable.isSome || x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.integration != .independent || t.purchaseNote.isSome || t.issuerDebtFacts.isSome ||
-      t.expenseSchedule.any (fun s => courtAssets.isSome || x.foreignParty || x.international.isSome ||
+      t.expenseSchedule.any (fun s => x.foreignParty || x.international.isSome ||
         t.deductibleDebt == 0 || s.avoidanceDetermination ||
         s.obligations.any (fun o => o.sellerPrice != .closing || !o.expresslyAssumed ||
           o.previouslyDeducted > 0 || o.price != o.expense || o.conditional)) ||
       t.avoidance || !t.debtAllocation.isEmpty ||
       (t.debt > (t.lots.map (·.basis)).sum && (x.foreignParty || x.international.isSome)) ||
-      (t.deductibleDebt > 0 && courtAssets.isSome) ||
       t.nonqualifiedPreferred+t.services+t.nonsecurityClaim+t.accruedInterest != 0 ||
       t.reduceStock || t.nominalForQualification || !t.preferredIssues.isEmpty ||
       (!companionBoot.isEmpty && (courtAssets.isSome || x.foreignParty ||
@@ -7485,8 +7492,10 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
   -- operating target. Cash does not dilute the direct stock percentage
   -- under §368(a)(2)(F)(iii)–(iv). The common requirements finding still
   -- covers any applicable investment-company and subsidiary rules.
-  let directPortfolio := courtAssets.isNone && m.statutoryMerger == some true &&
-    m.acquisitiveTransfer.isNone && !x.foreignParty && x.international.isNone &&
+  let directPortfolio := courtAssets.isNone &&
+    ((m.statutoryMerger == some true && m.acquisitiveTransfer.isNone) ||
+      (m.statutoryMerger == some false && m.acquisitiveTransfer.isSome && m.failedAcquisitiveLiquidation.isNone)) &&
+    !x.foreignParty && x.international.isNone &&
     portfolioValue < operatingValue
   if t.stockValue == 0 || t.lots.isEmpty || t.lots.any (fun l => l.value == 0 ||
       !(match l.exposure with
@@ -7895,7 +7904,14 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
     -- retained property. Reconcile the financed lots after materializing
     -- both the explicit and the proportional creditor slices below.
     let tracedRetainedNote := p.purchaseNote.any (·.principal == extra)
-    let equityPrice := x.assetPlan.any (fun m => m.target == p.id && p.debt+p.deductibleDebt+p.nonqualifiedPreferred == 0 &&
+    let cleanGExpenses := p.expenseSchedule.all fun s =>
+      p.deductibleDebt > 0 && !s.avoidanceDetermination &&
+      s.obligations.all (fun o => o.sellerPrice == .closing && o.expresslyAssumed &&
+        o.previouslyDeducted == 0 && o.price == o.expense && !o.conditional)
+    let gAssumedDebt := !g355 && !x.foreignParty && x.international.isNone &&
+      !p.avoidance && p.debtAllocation.isEmpty && cleanGExpenses
+    let equityPrice := x.assetPlan.any (fun m => m.target == p.id && p.nonqualifiedPreferred == 0 &&
+      (p.debt + p.deductibleDebt == 0 || gAssumedDebt) &&
       (m.shareholders.map (·.cash)).sum == p.cash-distributedCash &&
       (m.shareholders.flatMap (·.acquirerLots)).length ==
         (remainingAssets.getD []).length + (noteTrace.getD []).length)
@@ -11199,7 +11215,8 @@ private def assessCashDebtPurchase (x : Exchange) : Except FormationReview (Opti
       x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
       !seller.couponSecurities.isEmpty || seller.continuingCouponPayments.isSome then
     if x.cashDebtPurchase.isSome then throw cashDebtLedger else return none
-  let .stocklessReferral .. ← formProportionate x | throw cashDebtLedger
+  let normalized ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
+  let .stocklessReferral .. ← formProportionate normalized | throw cashDebtLedger
   let terms := x.cashDebtPurchase
   if terms.any (fun f =>
       f.seller != seller.id || f.lot != lot.id || f.obligor != obligor ||

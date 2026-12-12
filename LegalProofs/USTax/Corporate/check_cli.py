@@ -10202,6 +10202,36 @@ def check_court_plan(executable: Path) -> None:
             assert overlap["remainingExchange"]["status"] == "taxable",overlap
             assert Fraction(creditor_row["initialDeemedStockBasis"]["deemedStockBasis"],den) == Fraction(90,121),overlap
 
+    # Direct Type G bankruptcy reorganization with debtor counted debt above
+    # remaining basis and §357(c)(3) deductible liability with closing expenseSchedule.
+    g_oblig = dict(id=801, price=10, expense=10, previouslyDeducted=0, sellerPrice="closing",
+                   sellerMethod={"cash": dict(paidThroughPrice=True)}, buyerMethod="cashPayment",
+                   payment={"dated": dict(date=20250630)}, expresslyAssumed=True, businessExpense=True)
+    for g_avoid in (False, True):
+        g_sched = dict(throughDate=20251231, tradeOrBusiness=False, avoidanceDetermination=g_avoid,
+                       allocation="relativeValues", obligations=[g_oblig])
+        g_debtor = dict(first, id=0, lots=[dict(first["lots"][0], id=0, value=100, basis=40)],
+                        stockValue=50, cash=0, otherBoot=0, debt=40, deductibleDebt=10,
+                        expenseSchedule=g_sched, issuedClasses=[dict(stockClass=0, shares=50, value=50)])
+        g_pay = dict(claimId=1, debtor=0, creditor=2, stockClass=0, shares=20,
+                     assets=[dict(lot=0, value=20, basis=8)],
+                     claim=dict(adjustedIssuePrice=20, holderBasis=15, security=True, title11Discharge=True))
+        g_plan = dict(target=0, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                      shareholders=[dict(owner=4, sharesReceived=30, cash=0, acquirerLots=[],
+                                         targetProperty=[], blocks=[dict(block=1, value=30, basis=12)])])
+        g_case = dict(full, reorganizationPlan=True, parties=[g_debtor],
+                      holdings=[holding(2, 20), holding(4, 30), holding(8, 50)],
+                      bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+                      courtG=cond, courtPayments=[g_pay], assetPlan=g_plan)
+        g_out = run(g_case)
+        if not g_avoid:
+            assert g_out["typeG"] is True and g_out["remainingExchange"]["status"] == "assetReorganization", g_out
+            assert g_out["remainingExchange"]["merger"]["reorganizationType"] == "G", g_out
+            assert g_out["remainingExchange"]["merger"]["targetExchangeGain"] == 0, g_out
+            assert g_out["remainingExchange"]["merger"]["acquiredAssets"] == [dict(lot=0, basis=32)], g_out
+        else:
+            assert (g_out["kind"], g_out["code"]) == ("gap", "partialBankruptcy"), g_out
+
     cash_plan = deepcopy(full)
     cash_plan.update(reorganizationPlan=True, courtG=dict(corporatePartiesAndContinuity=True,
                      courtApprovedPlan=True, substantiallyAllAssets=True, distributesAllProperties=True))
@@ -13556,6 +13586,46 @@ def check_assumed_expenses(executable: Path) -> None:
         assert incomplete["actualReview"]["code"] == "cashDebtPurchasePortfolio", incomplete
         assert incomplete["corporationStatement"] is None and incomplete["transferorStatements"] == [], incomplete
 
+        # Domestic cash debt-instrument purchases compose cleanly with disjoint
+        # corporate companion §351(c)(1) stock distributions and qualified cash underwritings.
+        cd_comp = dict(founder, id=1, lots=[dict(founder_lot, id=1, value=100, basis=40)],
+                       stockValue=100, cash=0, issuedClasses=[dict(stockClass=0, shares=60, value=100)])
+        cd_rep = dict(solo_filing,
+                      transferors=[dict(owner=0, taxpayer=dict(name="Debt seller", ownReturn=4)),
+                                   dict(owner=1, taxpayer=dict(name="Corp comp", ownReturn=5)),
+                                   dict(owner=2, taxpayer=dict(name="Cash buyer", ownReturn=6))],
+                      classes=[dict(stockClass=0, valuePerShare=5, venue="neither")])
+        for cd_out_shares, expect_q in ((20, True), (21, False)):
+            cd_res = debt_case(
+                fixed_debt, cd_comp,
+                [dict(owner=o, stockClass=0, shares=n, votesPerShare=1)
+                 for o, n in ((1, 40), (5, 20), (2, 20), (3, cd_out_shares))],
+                debt_terms,
+                distributions=[dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=20)],
+                cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=50,
+                                        stockClass=0, shares=20, agent=True, transitory=False)],
+                reporting=cd_rep)
+            assert cd_res["status"] == "cashDebtInstrumentPurchase" and cd_res["sale"]["recognizedGain"] == 60, cd_res
+            if expect_q:
+                assert cd_res["formation"]["status"] == "qualified", cd_res
+                assert [r["aggregateStockBasis"] for r in cd_res["formation"]["postings"]] == [40, 50], cd_res
+                assert cd_res["reporting"]["corporationStatement"] is not None, cd_res["reporting"]
+                assert {s["subject"]["name"] for s in cd_res["reporting"]["transferorStatements"]} == {"Corp comp", "Cash buyer"}, cd_res["reporting"]
+            else:
+                assert cd_res["formation"]["status"] == "taxable", cd_res
+                assert cd_res["reporting"]["corporationStatement"] is None, cd_res
+        bad_cd_uw = debt_case(
+            fixed_debt, cd_comp,
+            [dict(owner=0, stockClass=0, shares=20, votesPerShare=1),
+             dict(owner=1, stockClass=0, shares=40, votesPerShare=1),
+             dict(owner=5, stockClass=0, shares=20, votesPerShare=1),
+             dict(owner=3, stockClass=0, shares=20, votesPerShare=1)],
+            debt_terms,
+            distributions=[dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=20)],
+            cashUnderwritings=[dict(purchaser=0, underwriter=9, cashLot=99, cash=50,
+                                    stockClass=0, shares=20, agent=True, transitory=False)])
+        assert (bad_cd_uw["kind"], bad_cd_uw["code"]) == ("invalid", "cashDebtPurchaseLedger"), bad_cd_uw
+
         retirement = dict(debt_terms,buyer=91,continuesOutstanding=False,buyerUnrelatedToObligor=False)
         separate_buyer = dict(debt_terms,buyerIsFormationCorporation=False)
         for terms in (retirement, separate_buyer, dict(debt_terms,buyerIsFormationCorporation=None),
@@ -16124,6 +16194,26 @@ def check_direct_merger(executable: Path) -> None:
                       [d_holder], [(2, 80), (8, 20)], assetPlan=d_plan)
         assert (d_sched["merger"]["reorganizationType"], d_sched["merger"]["targetExchangeGain"]) == ("D", exp_gain), d_sched
         assert d_sched["merger"]["acquiredAssets"] == [dict(lot=1, basis=exp_basis)], d_sched
+    # Qualifying domestic Type C and acquisitive Type D reorganizations support
+    # predominantly operating targets holding third-party portfolio stock (< 50%).
+    for op_val, port_val, group_v, route in ((70, 30, 49, "C"), (70, 30, 50, "D"), (50, 50, 49, None)):
+        port_target = dict(
+            party(1, op_val + port_val, 40, op_val + port_val, 0),
+            lots=[dict(lot, id=1, value=op_val, basis=30, exposure=dict(operating=dict(identity=1))),
+                  dict(lot, id=2, value=port_val, basis=10, exposure=dict(security=dict(issuer=77, issue=0)))])
+        port_holder = holder(2, group_v, 0, [block(5, op_val + port_val, 35)])
+        port_acq = dict(substantiallyAll=True, completeDistribution=True, votingStockFor368=True,
+                        targetGroupAfter=dict(votes=dict(owned=group_v, outstanding=100),
+                                              value=dict(owned=group_v, outstanding=100)))
+        port_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                         shareholders=[port_holder], acquisitiveTransfer=port_acq)
+        port_res = run([port_target], [port_holder], [(2, group_v), (8, 100 - group_v)], assetPlan=port_plan)
+        if route is not None:
+            assert port_res["merger"]["reorganizationType"] == route, port_res
+            assert port_res["merger"]["targetExchangeGain"] == 0, port_res
+            assert port_res["merger"]["acquiredAssets"] == [dict(lot=1, basis=30), dict(lot=2, basis=10)], port_res
+        else:
+            assert (port_res["kind"], port_res["code"]) == ("gap", "reorganization"), port_res
     direct_a_records = dict(acquirer=dict(name="Merger acquirer",ownReturn=9),transferors=[
         dict(owner=1,taxpayer=dict(name="Merger target",ownReturn=1))],classes=[
         dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],completeAttachmentsOn=[],
