@@ -1,6 +1,10 @@
 name = "us_tax_lean"
 version = "0.1.0"
 defaultTargets = ["LegalProofs", "corp351"]
+# Generated C is compiled unoptimized for both dev and release builds. Clang at
+# -O1/-O3 spends ~3 minutes on Formation.c; -O0 takes ~18 s and the corp351
+# regression suites run in the same time (dominated by process startup).
+moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
 name = "LegalProofs"

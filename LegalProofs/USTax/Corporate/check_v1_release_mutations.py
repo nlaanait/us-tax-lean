@@ -3,6 +3,7 @@ import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -84,9 +85,11 @@ def main():
         work = Path(temp)
         for name in ["lakefile.toml", "lake-manifest.json", "lean-toolchain"]:
             shutil.copy2(project / name, work / name)
-        # Build the mutation executables without optimizing generated C.
+        # Build the mutation executables without optimizing generated C,
+        # replacing any package-level setting so the TOML key stays unique.
         manifest = work / "lakefile.toml"
-        manifest.write_text('moreLeancArgs = ["-O0"]\n' + manifest.read_text())
+        package = re.sub(r"^moreLeancArgs\s*=.*\n", "", manifest.read_text(), flags=re.M)
+        manifest.write_text('moreLeancArgs = ["-O0"]\n' + package)
         for path, contents in sources.items():
             dest = work / path.relative_to(project)
             dest.parent.mkdir(parents=True, exist_ok=True)
