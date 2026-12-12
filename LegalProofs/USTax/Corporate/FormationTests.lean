@@ -2780,4 +2780,37 @@ theorem pooledZeroValue_mixedCountedAndDeductibleDebt_settled :
     pooledZeroMixedDebtKey pooledZeroMixedDebtCase = true := by
   cbv
 
+private def linkedAwardBootDebtCase : Exchange :=
+  let base := documentedFounderPrice false
+  let parties := base.parties.map fun p =>
+    if p.id != 0 then p else
+      {p with lots := [asset 0 9000 4000], cash := 600, debt := 400}
+  let ts := base.founderTransfers.map fun t =>
+    {t with serviceFacts := t.serviceFacts.map fun f =>
+      {f with restrictedIssuerAward := f.restrictedIssuerAward.map fun a =>
+        {a with priceExchange := a.priceExchange.map fun e =>
+          {e with independentClosingAfterFounderIssuance := false}}}}
+  {base with parties, founderTransfers := ts}
+
+private def linkedAwardBootDebtKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [f, _]) =>
+    match f.lots, f.founderServices with
+    | [fl], [svc] =>
+      match svc.restrictedAward with
+      | some a =>
+        fl.recognized == 600 && fl.corporateBasis == 4600 &&
+        svc.compensationIncome == 5000 && a.priceSection351 == some true
+      | none => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Original founders in a common award closing settle cleanly with ordinary §351(b)
+cash boot and §357(a) assumed debt on appreciated operating property while preserving the
+employee's §351(a)/§83(b) property exchange and compensation amounts. -/
+theorem linkedAward_originalFounderBootAndDebt_settled :
+    linkedAwardBootDebtKey linkedAwardBootDebtCase = true := by
+  cbv
+
 end Legal.USTax.Corporate.FormationTests

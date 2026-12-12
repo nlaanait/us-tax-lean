@@ -5147,8 +5147,9 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
               "identify the common closing's ownership register including the priced and service award shares")
           let originals := contributingOwners original
           let plain := fun (p : Transferor) =>
-            p.cash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred +
+            p.otherBoot + p.nonqualifiedPreferred +
               p.services + p.nonsecurityClaim + p.accruedInterest == 0 &&
+            (p.debt == 0 || p.lots.length == 1 || p.debt ≤ (p.lots.map (·.basis)).sum || p.avoidance) &&
             p.preferredIssues.isEmpty && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
             p.datedSecurity.isNone && rightsValue p == 0 && !p.nominalForQualification &&
             p.lots.all (fun l => l.basis ≤ l.value && match l.exposure with

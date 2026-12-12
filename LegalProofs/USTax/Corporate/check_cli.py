@@ -1318,6 +1318,37 @@ def check_father_and_son(executable: Path) -> None:
         pending = candidate_result()
         assert pending["code"] == "awardPriceLinkedClosing",pending
         linked_price["portfolioBeforePayment"] = portfolio
+        # Original founders in a linked award closing settle with ordinary cash
+        # boot (§351(b)) and assumed counted/deductible liabilities (§357).
+        for debt_field in ("debt", "deductibleDebt"):
+            boot_linked = deepcopy(candidate)
+            father_in = boot_linked["parties"][0]
+            father_in["lots"][0]["value"] = 9000
+            father_in["cash"] = 600
+            father_in[debt_field] = 400
+            res80 = cli_json([executable], input=json.dumps(boot_linked), text=True)
+            assert res80["status"] == "qualified", res80
+            u80 = res80["amountDenominator"]
+            f80, _, s80, p80 = paid_rows(res80)
+            assert (f80["lots"][0]["recognized"], f80["lots"][0]["corporateBasis"]) == (600 * u80, 4600 * u80), f80
+            assert p80["priceSection351"] is True and s80["compensationIncome"] == 5000 * u80, (p80, s80)
+            below_boot = deepcopy(boot_linked)
+            below_boot["founderTransfers"][0]["shares"] = 30
+            below_boot["holdings"] = [
+                dict(owner=0, stockClass=0, shares=20, votesPerShare=1),
+                dict(owner=1, stockClass=0, shares=59, votesPerShare=1),
+                dict(owner=2, stockClass=0, shares=21, votesPerShare=1),
+            ]
+            for p_row, lot_v, held_n in zip(
+                    below_boot["parties"], (6000, 2900), (20, 59)):
+                p_row["stockValue"] = held_n * 100
+                p_row["lots"][0]["value"] = lot_v
+                p_row["issuedClasses"][0].update(shares=held_n, value=held_n * 100)
+            below_boot["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]["priceExchange"]["postAwardTaxHoldings"] = below_boot["holdings"]
+            res79 = cli_json([executable], input=json.dumps(below_boot), text=True)
+            assert res79["status"] == "taxable", res79
+            _, _, s79, p79 = paid_rows(res79)
+            assert p79["priceSection351"] is False and s79["compensationIncome"] == 2000 * res79["amountDenominator"]
 
 
     # Two independently documented closings occur on the same day. The
