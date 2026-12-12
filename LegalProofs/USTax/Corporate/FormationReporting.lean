@@ -1741,8 +1741,11 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     return ← formationFilingCore remaining other facts denominator snapshotToAssessmentScale
   | .propertyBarters rows pending other =>
     let owners := rows.map (·.owner) ++ pending.map Prod.fst
+    let underwritingOwners := x.cashUnderwritings.map fun u =>
+      if !u.agent && !u.transitory && u.principalResale.isSome then u.underwriter else u.purchaser
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
-        !x.parties.any (·.id == t.owner) || (owners.contains t.owner && !validTaxpayer t.taxpayer)) then throw reportIdentityIssue
+        (!x.parties.any (·.id == t.owner) && !underwritingOwners.contains t.owner) ||
+          (owners.contains t.owner && !validTaxpayer t.taxpayer)) then throw reportIdentityIssue
     match other with
     | none =>
       if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
@@ -1752,7 +1755,8 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let parties := x.parties.filterMap fun p =>
         if owners.contains p.id then (barterAndSeparateIssue p).map Prod.snd else some p
       let remaining := {x with parties := parties}
-      let facts := {f with transferors := f.transferors.filter (fun o => parties.any (·.id == o.owner))}
+      let facts := {f with transferors := f.transferors.filter (fun o =>
+        parties.any (·.id == o.owner) || underwritingOwners.contains o.owner)}
       return ← formationFilingCore remaining r facts denominator snapshotToAssessmentScale
   | .pendingJointNoteCompanionCost _ _ _ _ _ costReview => throw costReview
   | .pendingPurchaseDateControl _ _ _ _ _ _ exchangeTreatment _ _ controlReview =>

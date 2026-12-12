@@ -2632,6 +2632,61 @@ theorem postPurchaseCoupon_withAvoidanceDebt_settled :
     postPurchaseCouponTaxKey (postPurchaseCouponCase 69) = true := by
   constructor <;> cbv
 
+private def postPurchaseCouponUnderwritingCase (openerShares : Nat) : Exchange :=
+  let opener : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100 }
+  let bond : DatedIssuerSecurity := {
+    instrument := 9, issuer := 12, purchasedOn := 20250101, holdingPeriodStart := 20250102,
+    openingBasis := 700, principal := .outstanding,
+    accruals := [⟨20250102, 40⟩, ⟨20250601, 60⟩],
+    marketDiscount := some (.excluded "Separate §1278 status review") }
+  let holder : Transferor := {
+    id := 1, lots := [asset 31 100 22], stockValue := 90, debt := 10,
+    accruedInterest := 100,
+    issuerDebtFacts := some {
+      datedSecurity := some bond,
+      interestPreviouslyIncluded := some 15,
+      excludedCancellation := some 0 } }
+  { date := 20250630, parties := [opener, holder],
+    holdings := [⟨0, 0, openerShares, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 70 - openerShares, 1⟩],
+    cashUnderwritings := [⟨2, 9, 99, 200, 0, 20, true, false, none⟩] }
+
+private def postPurchaseCouponUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [_, h, u]) =>
+    match h.lots, h.issuerDebt with
+    | [l], some idp =>
+      match idp.security with
+      | some s =>
+        l.recognized == 0 && l.corporateBasis == 22 &&
+        h.aggregateStockBasis == 12 && h.interestConsideration == 100 &&
+        s.remainingBondBasis == 700 && s.excludedInterestStock == 100 && s.currentInterest == some 85 &&
+        u.owner == 2 && u.aggregateStockBasis == 200
+      | none => false
+    | _, _ => false
+  | _ => false
+
+private def postPurchaseCouponUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxable _ [_, h, _]) =>
+    match h.assetResults, h.issuerDebt with
+    | [(31, 78, 100)], some idp =>
+      match idp.security with
+      | some s =>
+        s.remainingBondBasis == 700 && s.excludedInterestStock == 100 && s.currentInterest == some 85
+      | none => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A pure post-purchase continuing coupon (`§351(d)(3)`) on an outstanding bond composes
+cleanly with a disjoint Reg. §1.351-1(a)(3) qualified cash underwriting at both 80% and
+79% control. -/
+theorem postPurchaseCoupon_withCashUnderwriting_settled :
+    postPurchaseCouponUnderwritingQualKey (postPurchaseCouponUnderwritingCase 50) = true ∧
+    postPurchaseCouponUnderwritingTaxKey (postPurchaseCouponUnderwritingCase 49) = true := by
+  constructor <;> cbv
+
 private def soleOwnerMixedDeductibleCase : Exchange :=
   let land : Lot := { id := 7, exposure := .operating 7, value := 90, basis := 45, acquired := 20200301, tackable := true }
   let machine : Lot := { id := 8, exposure := .operating 8, value := 30, basis := 5, acquired := 20240101, tackable := true }
@@ -3011,5 +3066,94 @@ theorem soleOwnerFixedSenior_deductibleDebt_settled :
     fixedSeniorDeductibleKey (fixedSeniorDeductibleCase none true) 4 100 80 0 40 = true ∧
     fixedSeniorDeductibleMissingKey (fixedSeniorDeductibleCase none false) = true := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def mergerDeductibleCase (stat : Option Bool) (stock debt ded received : Nat)
+    (acq : Option AcquisitiveTransfer := none)
+    (div : Option MergerDivisiveDistributionFinding := none)
+    (preHoldings : Option (List Holding) := none) : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := stock, debt := debt, deductibleDebt := ded }
+  let h : MergerShareholder := {
+    owner := 2, sharesReceived := received, cash := 0, acquirerLots := [], targetProperty := [],
+    blocks := [⟨1, stock, 35, none⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := stat, commonRequirements := some true,
+    shareholders := [h], acquisitiveTransfer := acq,
+    targetPreDistributionHoldings := preHoldings, targetDivisiveDistribution := div }
+  { date := 20250630, reorganizationPlan := true, parties := [target],
+    holdings := [⟨2, 0, received, 1⟩, ⟨8, 0, 100 - received, 1⟩], assetPlan := some plan }
+
+private def mergerDeductibleKey (x : Exchange) (route : String) (gain basis : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization p none) =>
+    p.reorganizationType == route && p.targetExchangeGain == some gain &&
+    p.acquiredAssets == [⟨1, basis⟩]
+  | _ => false
+
+private def acq49 : AcquisitiveTransfer := {
+  substantiallyAll := some true, completeDistribution := some true,
+  targetGroupAfter := ⟨⟨49, 100⟩, ⟨49, 100⟩⟩, votingStockFor368 := true }
+
+private def acq80 : AcquisitiveTransfer := {
+  substantiallyAll := some true, completeDistribution := some true,
+  targetGroupAfter := ⟨⟨80, 100⟩, ⟨80, 100⟩⟩, votingStockFor368 := true }
+
+private def divD : MergerDivisiveDistributionFinding := {
+  target := 1, acquirer := 9, distributionDate := 20250630,
+  reference := "Executed divisive Type D distribution finding", jointlyQualifies := true }
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Target §357(c)(3) deductible liabilities settle cleanly in qualifying direct Type A, C,
+and divisive Type D reorganizations, while being excluded from divisive D §357(c)(1)(B)
+excess-liability gain. -/
+theorem merger_targetDeductibleDebt_settled :
+    mergerDeductibleKey (mergerDeductibleCase (some true) 60 20 20 60) "A" 0 40 = true ∧
+    mergerDeductibleKey (mergerDeductibleCase (some false) 50 20 30 1 (some acq49)) "C" 0 40 = true ∧
+    mergerDeductibleKey (mergerDeductibleCase (some false) 50 30 20 80 (some acq80) (some divD)
+      (some [⟨1, 0, 80, 1⟩, ⟨8, 0, 20, 1⟩])) "D" 0 40 = true ∧
+    mergerDeductibleKey (mergerDeductibleCase (some false) 40 45 15 80 (some acq80) (some divD)
+      (some [⟨1, 0, 80, 1⟩, ⟨8, 0, 20, 1⟩])) "D" 5 45 = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def barterUnderwritingCase (s1 s3 : Nat) : Exchange :=
+  let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
+  let barter : BarterFacts := {
+    surrenderedLot := 1, receivedLot := 8,
+    surrenderedKind := .equipment, receivedKind := .equipment,
+    transferor := u, corporation := u, unrelated := some true }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 1 100 40], stockValue := 0, otherBoot := 100,
+    distributedAssets := some [⟨8, 100, 60⟩],
+    propertyBarters := some [barter] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 2 400 120], stockValue := 400,
+    issuedClasses := [⟨0, s1, 400⟩] }
+  { date := 20250630, parties := [p0, p1],
+    holdings := [⟨1, 0, s1, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, s3, 1⟩],
+    cashUnderwritings := [⟨2, 9, 99, 200, 0, 20, true, false, none⟩] }
+
+private def barterUnderwritingQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.qualified [q1, q2]))) =>
+    swap.transferor.recognized == some 60 && swap.corporation.recognized == some 40 &&
+    q1.owner == 1 && q1.aggregateStockBasis == 120 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 200
+  | _ => false
+
+private def barterUnderwritingTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.taxable _ [t1, t2]))) =>
+    swap.transferor.recognized == some 60 && swap.corporation.recognized == some 40 &&
+    t1.owner == 1 && t2.owner == 2
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- An independent documented equipment barter composes cleanly with a Reg. §1.351-1(a)(3)
+qualified cash underwriting at both 80% and 79% control without affecting the barter posting. -/
+theorem barter_withCashUnderwriting_settled :
+    barterUnderwritingQualKey (barterUnderwritingCase 60 20) = true ∧
+    barterUnderwritingTaxKey (barterUnderwritingCase 59 21) = true := by
+  constructor <;> cbv
 
 end Legal.USTax.Corporate.FormationTests

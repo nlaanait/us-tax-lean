@@ -3738,6 +3738,47 @@ def check_property_barters(executable: Path) -> None:
         else:
             assert comp["status"] == "taxable" and comp["postings"][0]["assetResults"] == [
                 dict(lot=2, recognized=280, corporateBasis=400)], comp
+    # An independent documented barter also composes cleanly with a
+    # Reg. §1.351-1(a)(3) qualified cash underwriting by non-barter parties.
+    for s1, s3 in ((60, 20), (59, 21)):
+        uw_b = dict(b, issuedClasses=[dict(stockClass=0, shares=s1, value=400)])
+        uw_caps = [dict(owner=o, stockClass=0, shares=n, votesPerShare=1)
+                   for o, n in ((1, s1), (2, 20), (3, s3))]
+        uw_rep = dict(filing, transferors=[
+            dict(owner=0, taxpayer=dict(name="0", ownReturn=0)),
+            dict(owner=1, taxpayer=dict(name="1", ownReturn=1)),
+            dict(owner=2, taxpayer=dict(name="2", ownReturn=2))])
+        uw_out = run([barter_seller, uw_b], holdings=uw_caps,
+                     cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=200,
+                                             stockClass=0, shares=20, agent=True, transitory=False)],
+                     reporting=uw_rep)
+        assert uw_out["status"] == "propertyBarters" and uw_out["untracedContracts"] == [], uw_out
+        uswap, = uw_out["barters"]
+        assert (uswap["transferor"]["recognized"], uswap["corporation"]["recognized"]) == (60, 40), uswap
+        ucomp = uw_out["companion"]
+        if s1 == 60:
+            assert ucomp["status"] == "qualified", ucomp
+            assert [r["aggregateStockBasis"] for r in ucomp["postings"]] == [120, 200], ucomp
+            assert len(uw_out["reporting"]["transferorStatements"]) == 2 and uw_out["reporting"]["corporationStatement"], uw_out
+        else:
+            assert ucomp["status"] == "taxable", ucomp
+            assert uw_out["reporting"]["corporationStatement"] is None, uw_out
+    solo_uw_rep = dict(filing, transferors=[
+        dict(owner=0, taxpayer=dict(name="0", ownReturn=0)),
+        dict(owner=2, taxpayer=dict(name="2", ownReturn=2))])
+    solo_uw_out = run([barter_seller],
+                      holdings=[dict(owner=2, stockClass=0, shares=80, votesPerShare=1),
+                                dict(owner=3, stockClass=0, shares=20, votesPerShare=1)],
+                      cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=200,
+                                              stockClass=0, shares=80, agent=True, transitory=False)],
+                      reporting=solo_uw_rep)
+    assert solo_uw_out["status"] == "propertyBarters" and solo_uw_out["untracedContracts"] == [], solo_uw_out
+    solo_swap, = solo_uw_out["barters"]
+    assert (solo_swap["transferor"]["recognized"], solo_swap["corporation"]["recognized"]) == (60, 40), solo_swap
+    assert solo_uw_out["companion"]["status"] == "qualified", solo_uw_out
+    solo_post, = solo_uw_out["companion"]["postings"]
+    assert (solo_post["owner"], solo_post["aggregateStockBasis"]) == (2, 200), solo_post
+    assert len(solo_uw_out["reporting"]["transferorStatements"]) == 1 and solo_uw_out["reporting"]["corporationStatement"], solo_uw_out
     print("Two-party barter amounts, realty use, control, filing, untraced and separate contracts passed")
 
 
@@ -8936,6 +8977,32 @@ def check_zero_value_and_issuer_debt(executable: Path) -> None:
         pe_row = next(p for p in post_excess["postings"] if p["owner"] == 1)
         assert (pe_row["lots"][0]["recognized"], pe_row["lots"][0]["corporateBasis"]) == (8, 30), pe_row
         assert pe_row["aggregateStockBasis"] == 0 and pe_row["issuerDebt"]["security"]["currentInterest"] == 85, pe_row
+        # Pure post-purchase §351(d)(3) continuing coupons also compose with a
+        # disjoint Reg. §1.351-1(a)(3) qualified cash underwriting.
+        uw_opener = dict(opener, issuedClasses=[])
+        uw_holder = dict(post_holder, issuedClasses=[])
+        uw_rep = dict(report, transferors=report["transferors"] + [dict(owner=2, taxpayer=dict(name="2", ownReturn=2))])
+        for open_shares in (50, 49):
+            uw_ex = dict(template,
+                parties=[uw_opener, uw_holder],
+                holdings=[dict(owner=o, stockClass=0, shares=n, votesPerShare=1)
+                          for o, n in ((0, open_shares), (1, 10), (2, 20), (3, 70 - open_shares))],
+                cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=200,
+                                        stockClass=0, shares=20, agent=True, transitory=False)],
+                reporting=uw_rep)
+            uw_res = cli_json([executable], input=json.dumps(uw_ex), text=True)
+            if open_shares == 50:
+                assert uw_res["status"] == "qualified", uw_res
+                u_h = next(p for p in uw_res["postings"] if p["owner"] == 1)
+                assert (u_h["lots"][0]["recognized"], u_h["lots"][0]["corporateBasis"], u_h["aggregateStockBasis"]) == (0, 22, 12), u_h
+                assert (u_h["issuerDebt"]["security"]["currentInterest"], u_h["issuerDebt"]["security"]["excludedInterestStock"]) == (85, 100), u_h
+                assert uw_res["reporting"]["corporationStatement"] and len(uw_res["reporting"]["transferorStatements"]) == 3, uw_res
+            else:
+                assert uw_res["status"] == "taxable", uw_res
+                u_t = next(p for p in uw_res["postings"] if p["owner"] == 1)
+                assert u_t["assetResults"] == [dict(lot=31, recognized=78, corporateBasis=100)], u_t
+                assert u_t["issuerDebt"]["security"]["currentInterest"] == 85, u_t
+                assert uw_res["reporting"]["corporationStatement"] is None, uw_res
         excess = assess(dict(terms,openingBasis=39))
         assert excess["review"]["code"] == "purchasedArrearsBasis"
         assert excess["excludedInterestStock"] == 60
@@ -15051,6 +15118,42 @@ def check_direct_merger(executable: Path) -> None:
     hs = [holder(2, 1, 15, [block(5, 100, 35)], own=[own])]
     assert acquisition([seller], hs, cap, 49, 49)["code"] == "reorganization"
     assert acquisition([seller], hs, cap, 50, 49)["merger"]["targetDistributionGain"] == 2
+    # Target §357(c)(3) deductible liabilities settle across Type A, C, and divisive D.
+    a_ded = dict(party(1, 100, 40, 60, 0), debt=20, deductibleDebt=20)
+    a_holder = holder(2, 60, 0, [block(1, 60, 35)])
+    a_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                  shareholders=[a_holder], targetPreDistributionHoldings=table([(1, 60), (8, 40)]))
+    a_out = run([a_ded], [a_holder], [(2, 60), (8, 40)], assetPlan=a_plan,
+                reporting=dict(acquirer=dict(name="Acq", ownReturn=9),
+                               transferors=[dict(owner=1, taxpayer=dict(name="Tgt", ownReturn=1))],
+                               classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+                               rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False))
+    assert (a_out["merger"]["reorganizationType"], a_out["merger"]["targetExchangeGain"]) == ("A", 0), a_out
+    assert a_out["merger"]["acquiredAssets"] == [dict(lot=1, basis=40)], a_out
+    assert a_out["reporting"].get("actualReview") is None and a_out["reporting"]["transferorStatements"] == [], a_out
+    c_ded = dict(party(1, 100, 40, 50, 0), debt=20, deductibleDebt=30)
+    c_out = acquisition([c_ded], [holder(2, 1, 0, [block(5, 50, 35)])], cap, 49, 49)
+    assert (c_out["merger"]["reorganizationType"], c_out["merger"]["targetExchangeGain"]) == ("C", 0), c_out
+    assert c_out["merger"]["acquiredAssets"] == [dict(lot=1, basis=40)], c_out
+    # With cash boot, §368(a)(2)(B) counts assumed liabilities in the 20% boot limit (10 cash + 20 debt + 20 ded > 20%).
+    c_boot_fail = dict(party(1, 100, 40, 70, 10), deductibleDebt=20)
+    assert acquisition([c_boot_fail], [holder(2, 1, 10, [block(5, 80, 35)])], cap, 49, 49)["code"] == "reorganization"
+    # Divisive D/§355 excludes §357(c)(3) deductible debt from §357(c)(1)(B) excess gain.
+    div_finding = dict(target=1, acquirer=9, distributionDate=base["date"],
+                       reference="Divisive D §355 finding", jointlyQualifies=True)
+    for d_stock, d_debt, d_ded, exp_gain, exp_basis in ((50, 30, 20, 0, 40), (40, 45, 15, 5, 45)):
+        d_holder = holder(2, 80, 0, [block(5, d_stock, 35)])
+        d_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                      shareholders=[d_holder],
+                      acquisitiveTransfer=dict(substantiallyAll=True, completeDistribution=True, votingStockFor368=True,
+                                               targetGroupAfter=dict(votes=dict(owned=80, outstanding=100),
+                                                                     value=dict(owned=80, outstanding=100))),
+                      targetPreDistributionHoldings=table([(1, 80), (8, 20)]),
+                      targetDivisiveDistribution=div_finding)
+        d_res = run([dict(party(1, 100, 40, d_stock, 0), debt=d_debt, deductibleDebt=d_ded)],
+                    [d_holder], [(2, 80), (8, 20)], assetPlan=d_plan)
+        assert (d_res["merger"]["reorganizationType"], d_res["merger"]["targetExchangeGain"]) == ("D", exp_gain), d_res
+        assert d_res["merger"]["acquiredAssets"] == [dict(lot=1, basis=exp_basis)], d_res
     direct_a_records = dict(acquirer=dict(name="Merger acquirer",ownReturn=9),transferors=[
         dict(owner=1,taxpayer=dict(name="Merger target",ownReturn=1))],classes=[
         dict(stockClass=0,valuePerShare=1,venue="neither")],rulings=[],completeAttachmentsOn=[],

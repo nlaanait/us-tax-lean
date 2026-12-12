@@ -2301,7 +2301,9 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
     !s.unresolvedPurchasedClaim && !p.nominalForQualification &&
     p.stockValue > 0 && !p.lots.isEmpty &&
     p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
-  if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
+  if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty ||
+      (!x.cashUnderwritings.isEmpty &&
+        !(purePostPurchaseCoupon && x.cashUnderwritings.all (fun u => u.underwriter != p.id && u.purchaser != p.id))) ||
       (x.relatedAcquisition.isSome && separateSale.isNone) ||
       x.stockSaleSeries.isSome || x.assetPlan.isSome || x.courtPayments.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || p.investmentContract.isSome ||
@@ -7261,7 +7263,7 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
       x.parties.length != 1 || x.foreignParty || x.international.isSome || m.targetDivisiveDistribution.isSome ||
       x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome || x.stockSaleSeries.isSome ||
       x.bindingOldShareSale.isSome || x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
-      t.otherBoot != 0 || !(t.distributedAssets.getD []).isEmpty || !holder.targetProperty.isEmpty ||
+      t.otherBoot != 0 || t.deductibleDebt > 0 || !(t.distributedAssets.getD []).isEmpty || !holder.targetProperty.isEmpty ||
       holder.dividendEffect == some true || t.issuerPurchaseRights.isSome ||
       !(t.earnouts.getD []).isEmpty || t.operatingPurchaseDebt.isSome || t.propertyBarters.isSome ||
       t.investmentContract.isSome || t.restrictedServiceAwards.isSome ||
@@ -7391,7 +7393,8 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       x.integration != .independent || t.purchaseNote.isSome || t.issuerDebtFacts.isSome || t.expenseSchedule.isSome ||
       t.avoidance || !t.debtAllocation.isEmpty ||
       (t.debt > (t.lots.map (·.basis)).sum && (x.foreignParty || x.international.isSome)) ||
-      t.deductibleDebt+t.nonqualifiedPreferred+t.services+t.nonsecurityClaim+t.accruedInterest != 0 ||
+      (t.deductibleDebt > 0 && courtAssets.isSome) ||
+      t.nonqualifiedPreferred+t.services+t.nonsecurityClaim+t.accruedInterest != 0 ||
       t.reduceStock || t.nominalForQualification || !t.preferredIssues.isEmpty ||
       (!companionBoot.isEmpty && (courtAssets.isSome || x.foreignParty ||
         x.international.isSome || companionBoot.any (·.issuerPurchaseRights.isSome))) then throw mergerGap
@@ -7418,7 +7421,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
         | e => directPortfolio && portfolioStock e)) then throw mergerGap
   if t.lots.any (fun l => !calendarDate l.acquired || l.acquired > x.date ||
         (l.exposure == .money && l.basis != l.value)) ||
-      (t.lots.map (·.value)).sum != t.stockValue+t.cash+t.otherBoot+t.debt then
+      (t.lots.map (·.value)).sum != t.stockValue+t.cash+t.otherBoot+t.debt+t.deductibleDebt then
     throw (review .invalid "mergerAssets" "§361, §362(b)" "reconcile the target assets, dates, money basis and acquirer consideration")
   let assets := t.distributedAssets.getD []
   if (t.otherBoot > 0 && t.distributedAssets.isNone) ||
@@ -8686,7 +8689,7 @@ private def barterContext (x : Exchange) (p : Transferor) : Bool :=
     !x.foreignParty && x.international.isNone &&
     !x.reorganizationPlan && x.assetPlan.isNone && !x.bankruptcyStockForDebt && x.courtPayments.isNone &&
     x.inKindRedemption.isNone && x.soleOwnerContribution.isNone && x.stockSaleSeries.isNone &&
-    x.cashUnderwritings.isEmpty && x.founderTransfers.isEmpty &&
+    x.cashUnderwritings.all (fun u => u.underwriter != p.id && u.purchaser != p.id) && x.founderTransfers.isEmpty &&
     x.distributions.all (fun d => d.corporateTransferor != p.id && d.shareholder != p.id) &&
     x.qualified355ControlTable.isNone && !(x.relatedAcquisition.any (·.owner == p.id))
 
@@ -8706,7 +8709,7 @@ private def failedControlLandBarter (x : Exchange) (p : Transferor) :
   let [received] := p.distributedAssets.getD [] | return none
   let shares := p.issuedClasses.map (·.stockClass)
   if x.integration == .independent && barterContext x p && x.relatedAcquisition.isNone &&
-    x.distributions.isEmpty && x.priorShareSurrender.isNone &&
+    x.distributions.isEmpty && x.cashUnderwritings.isEmpty && x.priorShareSurrender.isNone &&
     x.awardPropertySubscription.isNone && x.stockConduitRedemption.isNone &&
     !controls (x.parties.map (·.id)) x.holdings &&
     contract.surrenderedKind == .usLand && contract.receivedKind == .usLand &&
@@ -9022,7 +9025,7 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
   let postings ← sellers.mapM (postBarters x)
   let rows := postings.flatMap Prod.fst
   let openContracts := postings.flatMap Prod.snd
-  if others.isEmpty then return .propertyBarters rows openContracts none
+  if others.isEmpty && x.cashUnderwritings.isEmpty then return .propertyBarters rows openContracts none
   let bought := sellers.flatMap fun p => p.lots.map fun l => (⟨p.id,l.exposure,l.value⟩ : Position)
   let remainder := {x with parties := others, existingAssets := x.existingAssets ++ bought}
   let companion ← captureLeg (do
