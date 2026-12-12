@@ -1689,13 +1689,16 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
       let known := others.foldl (agreeFiling issue) first
       if invariant then known else incompleteActualFiling issue known
   | .pendingMarketDiscount bonds issue companion =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t => !x.parties.any (·.id == t.owner)) then
       throw reportIdentityIssue
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
     pendingBondFiling x (bonds.map (·.owner)) issue companion f denominator
   | .pendingPurchasedArrears owner _ _ _ _ issue low high _ _ _ =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     pendingPurchasedCouponFiling x [owner] issue low high f denominator
   | .pendingPurchasedClaims claims issue _ low high _ _ =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     match issue with
     | none => settledPurchasedCouponFiling x claims low f denominator
     | some why => pendingPurchasedCouponFiling x (claims.map (·.owner)) why low high f denominator

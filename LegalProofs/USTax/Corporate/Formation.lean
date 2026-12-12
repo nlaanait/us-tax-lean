@@ -2305,10 +2305,16 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
     (match s.principal with | .surrendered .. => true | .outstanding => false) &&
     s.purchasedArrears == 0 && !s.unresolvedPurchasedClaim && !s.needsMarketDiscountReview &&
     !p.nominalForQualification && p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
+  let pendingMarketDiscountSecurity := x.relatedAcquisition.isNone &&
+    s.needsMarketDiscountReview && !s.unresolvedPurchasedClaim &&
+    p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
+  let pendingPurchasedClaimSecurity := x.relatedAcquisition.isNone &&
+    s.unresolvedPurchasedClaim &&
+    p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
   if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty ||
       (!x.cashUnderwritings.isEmpty &&
         !((purePostPurchaseCoupon || (pureContinuingCoupon && p.lots.isEmpty && p.stockValue == 0) ||
-            settledSurrenderedSecurity) &&
+            settledSurrenderedSecurity || pendingMarketDiscountSecurity || pendingPurchasedClaimSecurity) &&
           x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
             u.underwriter != p.id && u.purchaser != p.id))) ||
       (x.relatedAcquisition.isSome && separateSale.isNone) ||
@@ -7459,7 +7465,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       (!x.cashUnderwritings.isEmpty && (courtAssets.isSome || x.foreignParty || x.international.isSome ||
         x.cashUnderwritings.any (fun u => u.principalResale.isSome || (!u.agent && !u.transitory) ||
           u.purchaser == m.target || u.purchaser == m.acquirer || m.shareholders.any (·.owner == u.purchaser)))) ||
-      (!x.distributions.isEmpty && (courtAssets.isSome || x.foreignParty || x.international.isSome ||
+      (!x.distributions.isEmpty && (x.foreignParty || x.international.isSome ||
         x.distributions.any (fun d => d.corporateTransferor == m.target || d.corporateTransferor == m.acquirer ||
           d.shareholder == m.target || d.shareholder == m.acquirer ||
           m.shareholders.any (fun h => h.owner == d.corporateTransferor || h.owner == d.shareholder) ||
@@ -7804,8 +7810,17 @@ private def assessCourt (x : Exchange) (payments : List CourtPayment) : Except F
     x.ordinary355ControlTable.isSome
   let g355 := x.reorganizationPlan && x.assetPlan.isSome && has355
   let founderActivity := !x.founderTransfers.isEmpty
+  let gDistribution := x.reorganizationPlan && x.assetPlan.isSome && !has355 &&
+    !x.foreignParty && x.international.isNone && x.foreignAssetTransfer.isNone &&
+    x.integration == .independent &&
+    x.distributions.all (fun d =>
+      !payments.any (fun r => r.debtor == d.corporateTransferor || r.debtor == d.shareholder ||
+        r.creditor == d.corporateTransferor || r.creditor == d.shareholder) &&
+      x.assetPlan.all (fun m => d.corporateTransferor != m.target && d.shareholder != m.target &&
+        d.corporateTransferor != m.acquirer && d.shareholder != m.acquirer &&
+        !m.shareholders.any (fun h => h.owner == d.corporateTransferor || h.owner == d.shareholder)))
   if !x.cashUnderwritings.isEmpty || x.relatedAcquisition.isSome ||
-      (x.reorganizationPlan && (!x.distributions.isEmpty || (has355 && !g355))) ||
+      (x.reorganizationPlan && ((!x.distributions.isEmpty && !gDistribution) || (has355 && !g355))) ||
       (founderActivity && (x.reorganizationPlan || x.assetPlan.isSome || has355 ||
         !x.distributions.isEmpty || x.foreignParty || x.international.isSome ||
         x.integration != .independent || payments.any (fun r =>
@@ -8338,19 +8353,25 @@ the subscription before computing the retained court exchange, so the
 cash cannot become debtor property or part of a creditor's asset source. -/
 private def courtUnderwritingIssuance (x : Exchange) (payments : List CourtPayment) :
     Except FormationReview Exchange := do
-  if x.cashUnderwritings.isEmpty || x.reorganizationPlan || x.foreignParty ||
-      x.international.isSome || x.foreignAssetTransfer.isSome ||
+  if x.cashUnderwritings.isEmpty ||
+      (x.reorganizationPlan && (x.assetPlan.isNone || x.courtG.isNone)) ||
+      (!x.reorganizationPlan && x.assetPlan.isSome) ||
+      x.foreignParty || x.international.isSome || x.foreignAssetTransfer.isSome ||
       x.integration != .independent || x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.distributions.any (fun d => x.cashUnderwritings.any (fun u =>
         d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser ||
         d.corporateTransferor == u.underwriter || d.shareholder == u.underwriter)) ||
+      x.assetPlan.any (fun m => x.cashUnderwritings.any (fun u =>
+        u.purchaser == m.target || u.purchaser == m.acquirer ||
+        u.underwriter == m.target || u.underwriter == m.acquirer ||
+        m.shareholders.any (fun h => h.owner == u.purchaser || h.owner == u.underwriter))) ||
       !x.founderTransfers.isEmpty ||
-      x.relatedAcquisition.isSome || x.stockSaleSeries.isSome || x.assetPlan.isSome ||
+      x.relatedAcquisition.isSome || x.stockSaleSeries.isSome ||
       !(x.cashUnderwritings.map (fun u => (u.purchaser,u.stockClass))).Nodup ||
       x.cashUnderwritings.any (fun u => (!u.agent && !u.transitory) ||
-        x.parties.any (·.id == u.purchaser) ||
-        payments.any (fun p => p.creditor == u.purchaser) ||
+        x.parties.any (fun p => p.id == u.purchaser || p.id == u.underwriter) ||
+        payments.any (fun p => p.creditor == u.purchaser || p.creditor == u.underwriter) ||
         x.holdings.any (fun h => h.owner == u.purchaser &&
           h.shares > ((x.cashUnderwritings.filter fun v =>
             v.purchaser == h.owner && v.stockClass == h.stockClass).map (·.shares)).sum))
@@ -9358,14 +9379,23 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     s.timeline.isSome && s.purchasesBeforeCompanion == some true && afterIssue.isNone && group.isNone &&
     x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
       !ids.contains u.purchaser && u.purchaser != first.acquirer)
+  let groupUnderwrittenSales := !court && !adjustedControl && !x.cashUnderwritings.isEmpty &&
+    group.isSome && afterIssue.isNone && x.distributions.isEmpty &&
+    x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory) &&
+      !parties.contains u.purchaser && !parties.contains u.underwriter &&
+      u.purchaser != first.issuer && u.purchaser != first.acquirer &&
+      u.underwriter != first.issuer && u.underwriter != first.acquirer)
   let mixedSeller := x.parties.any (fun p => ids.contains p.id && p.lots.length > 1 && (s.companionParty p).isSome)
   if s.sales.any (fun a => a.potentialAcquiringSource.isSome || a.potentialIssuingSource.isSome || a.proprietaryGroup.isSome) ||
       ((mixedSeller || parties.length != ids.length) && group.isNone && s.purchasesBeforeCompanion != some true && afterIssue.isNone) || x.foreignParty ||
       x.international.isSome || x.soleOwnerContribution.isSome ||
       !x.founderTransfers.isEmpty ||
-      (!x.cashUnderwritings.isEmpty && !separateUnderwrittenSales) ||
+      (!x.cashUnderwritings.isEmpty && !separateUnderwrittenSales && !groupUnderwrittenSales) ||
       ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales && !separateDistributedSales) ||
       x.integration != .independent || s.sales.any (·.standaloneTargetBlockPrices.isSome) then throw combinedIssue
+  if groupUnderwrittenSales then
+    let norm ← underwritingIssuance x
+    checkTransferorIds norm
   let saleDateHoldings ← if court then do
       if !x.bankruptcyStockForDebt || s.purchasesBeforeCompanion != some true ||
           (x.courtPayments.getD []).any (fun r => ids.contains r.debtor || r.debtor == first.acquirer) ||
@@ -9655,9 +9685,12 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     let incoming := contributed.map (fun (owner,l) => (⟨owner,l.exposure,l.value⟩ : Position))
     let eligible := deemed.filter fun id => !x.parties.any (fun p => p.id == id && p.nominalForQualification)
     let formation ← captureLeg (do
-      let atIssue ← jointSeriesHoldings x deemed issue
-      let actual := {x with
-        holdings := atIssue, stockSaleSeries := none, parties := companions, existingAssets := x.existingAssets ++ acquired}
+      let norm ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
+      let normCompanions := norm.parties.filterMap s.companionParty
+      let atIssue ← jointSeriesHoldings norm deemed issue
+      let actual := {norm with
+        holdings := atIssue, stockSaleSeries := none, parties := normCompanions,
+        existingAssets := x.existingAssets ++ acquired}
       formProportionate actual incoming eligible)
     return .stockPurchaseWithFormation (.stockSaleSeries rows) formation
   let purchased := (s.parcelsAtIssue parcels).map fun (_,l) => (⟨first.acquirer,l.exposure,l.value⟩ : Position)
@@ -10484,6 +10517,9 @@ domestic property exchange by the control groups at both endpoints. -/
 private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
     Except FormationReview FormationResult := do
   validateExchangeContext x
+  let underwrittenLots := x.cashUnderwritings.map (·.cashLot)
+  let underwrittenIds := x.cashUnderwritings.flatMap fun u => [u.purchaser, u.underwriter]
+  let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
   checkTransferorIds x
   let table ← checkedFormationHoldings x
   let obligations := holders.flatMap fun p =>
@@ -10558,7 +10594,10 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
       x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome || x.preferredTransition.isSome ||
       x.postLookThrough.isSome || x.investment.subsidiaryStructure.isSome ||
       x.investment.plannedCompany.isSome || x.investment.ricOrReit || x.investment.laterDiversification ||
-      (!holderIssues.isEmpty && !x.distributions.isEmpty) ||
+      (!holderIssues.isEmpty && x.distributions.any (fun d =>
+        holderIssues.any (fun h => h.id == d.corporateTransferor || h.id == d.shareholder))) ||
+      x.distributions.any (fun d =>
+        underwrittenIds.contains d.corporateTransferor || underwrittenIds.contains d.shareholder) ||
       holders.any (fun holder =>
         (holder.cash+holder.debt > 0 && !(holderIssues.any (·.id == holder.id) && separatelyPricedIssuerProperty holder)) ||
         holder.otherBoot+holder.services+holder.deductibleDebt+holder.nonqualifiedPreferred != 0 ||
@@ -10577,7 +10616,10 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
         !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
         p.investmentContract.isSome || p.earnouts.isSome || p.expenseSchedule.isSome ||
         (p.restrictedServiceAwards.getD []).length > 0 ||
-        p.lots.any (fun l => match l.exposure with | .operating _ => false | _ => true)) then
+        p.lots.any (fun l => match l.exposure with
+          | .operating _ => false
+          | .money => !underwrittenLots.contains l.id
+          | _ => true)) then
     let sourceIssue := purchasedArrearsIssue
     let issue := {sourceIssue with message :=
       "Trace the coupon and independent property consideration through the actual control and post-transfer asset views. " ++
@@ -10636,6 +10678,9 @@ private def assessPurchasedArrears (x : Exchange) (holders : List Transferor) :
 private def assessPendingMarketDiscount (x : Exchange) (holders : List Transferor) :
     Except FormationReview FormationResult := do
   validateExchangeContext x
+  let underwrittenLots := x.cashUnderwritings.map (·.cashLot)
+  let underwrittenIds := x.cashUnderwritings.flatMap fun u => [u.purchaser, u.underwriter]
+  let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
   let table ← checkedFormationHoldings x
   let pendingOwners := holders.map (·.id)
   -- The independently priced operating stock issue remains a property
@@ -10669,7 +10714,11 @@ private def assessPendingMarketDiscount (x : Exchange) (holders : List Transfero
   let pending := FormationResult.pendingMarketDiscount bonds issue
   if companions.isEmpty || x.integration != .independent || x.foreignParty || x.international.isSome ||
       x.relatedAcquisition.isSome || x.stockConduitRedemption.isSome || x.inKindRedemption.isSome ||
-      x.soleOwnerContribution.isSome || x.recordHoldingsForAwards.isSome || !x.distributions.isEmpty ||
+      x.soleOwnerContribution.isSome || x.recordHoldingsForAwards.isSome ||
+      x.distributions.any (fun d => pendingOwners.contains d.corporateTransferor ||
+        pendingOwners.contains d.shareholder ||
+        underwrittenIds.contains d.corporateTransferor ||
+        underwrittenIds.contains d.shareholder) ||
       x.qualified355ControlTable.isSome || x.preferredTransition.isSome ||
       x.postLookThrough.isSome || x.investment.subsidiaryStructure.isSome ||
       x.investment.plannedCompany.isSome || x.investment.ricOrReit || x.investment.laterDiversification ||
@@ -10685,7 +10734,10 @@ private def assessPendingMarketDiscount (x : Exchange) (holders : List Transfero
         p.section267CashLossLots.isSome || cashAssetSeller x p || !p.preferredIssues.isEmpty ||
         p.issuerPurchaseRights.isSome || p.investmentContract.isSome || p.earnouts.isSome ||
         p.expenseSchedule.isSome || p.restrictedServiceAwards.isSome ||
-        p.lots.any (fun l => match l.exposure with | .operating _ => false | _ => true)) then
+        p.lots.any (fun l => match l.exposure with
+          | .operating _ => false
+          | .money => !underwrittenLots.contains l.id
+          | _ => true)) then
     return pending none
   let eligible := contributingOwners holders
   let additional := eligible.filter (fun owner => !(contributingOwners companions).contains owner)

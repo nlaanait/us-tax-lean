@@ -5307,7 +5307,7 @@ def check_related_and_liabilities(executable: Path) -> None:
         if reverse:
             group["sales"] = group["sales"][::-1]
             parties.reverse()
-        return multi(group,parties,holdings=table,reporting=reporting,**(formation_fields or {}))
+        return multi(group,parties,reporting=reporting,**(dict(holdings=table) | (formation_fields or {})))
 
     routes = {}
     for target_a,held_b,buyer_a,reverse in product((39,40,41),(0,1),(79,80),(False,True)):
@@ -5532,6 +5532,66 @@ def check_related_and_liabilities(executable: Path) -> None:
         assert filing["corporationStatement"]["property"]["other"] == dict(marketValue=40,adjustedBasis=8),filing
     assert timing==["relatedRedemption","taxable"],timing
     observed_input_pairs["separateProprietaryIssue"] = timing
+    # Same-closing StockSaleSeries304 proprietaryGroup exchanges compose with
+    # disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across both
+    # §302(a) companion formations and jointFormationIssue deemed §301 closings.
+    uw_series_rep = dict(acquirer=dict(name="P", ownReturn=10),
+        transferors=[dict(owner=i, taxpayer=dict(name=name, ownReturn=20+i))
+                     for i, name in ((0, "A"), (1, "B"), (2, "C"), (3, "U"))],
+        classes=[dict(stockClass=0, valuePerShare=1, venue="neither")], rulings=[],
+        completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for buyer_a, through_agent in product((69, 70), (False, True)):
+        out_shares = 100 - buyer_a - 1 - 10
+        uw_sub = [dict(purchaser=3, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                       agent=through_agent, transitory=not through_agent)]
+        uw_cap = [dict(owner=0, stockClass=0, shares=buyer_a, votesPerShare=1),
+                  dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                  dict(owner=3, stockClass=0, shares=10, votesPerShare=1),
+                  dict(owner=8, stockClass=0, shares=out_shares, votesPerShare=1)]
+        uw_out = cash_and_stock_group(40, 1, buyer_a=buyer_a, reporting=uw_series_rep,
+            contributor_fields=dict(lots=[whole_target, dict(equipment, value=buyer_a - 40, basis=15)],
+                                    stockValue=buyer_a, issuedClasses=[dict(stockClass=0, shares=buyer_a, value=buyer_a)]),
+            formation_fields=dict(holdings=uw_cap, cashUnderwritings=uw_sub),
+            acquirerBlocks=blocks([(buyer_a, [0]), (1, [1]), (10+out_shares, [])]))
+        assert uw_out["status"] == "stockPurchaseWithFormation", uw_out
+        assert indexed(uw_out["stockPurchase"])[1]["posting"]["exchangeTreatment"] is True, uw_out
+        uw_form = uw_out["formation"]
+        assert uw_form["status"] == ("qualified" if buyer_a == 70 else "taxable"), uw_form
+        assert {r["owner"] for r in uw_form["postings"]} == {0, 3}, uw_form
+        assert (uw_out["reporting"]["corporationStatement"] is not None) == (buyer_a == 70), uw_out["reporting"]
+    for buyer_a in (57, 58):
+        out_shares = 100 - buyer_a - 10 - 10
+        j_cap = [dict(owner=0, stockClass=0, shares=buyer_a, votesPerShare=1),
+                 dict(owner=1, stockClass=0, shares=10, votesPerShare=1),
+                 dict(owner=3, stockClass=0, shares=10, votesPerShare=1),
+                 dict(owner=8, stockClass=0, shares=out_shares, votesPerShare=1)]
+        j_sub = [dict(purchaser=3, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                      agent=True, transitory=False)]
+        j_out = cash_and_stock_group(40, 10, buyer_a=buyer_a, reporting=uw_series_rep,
+            contributor_fields=dict(lots=[whole_target, dict(equipment, value=buyer_a - 40, basis=10)],
+                                    stockValue=buyer_a, issuedClasses=[dict(stockClass=0, shares=buyer_a, value=buyer_a)]),
+            formation_fields=dict(holdings=j_cap, cashUnderwritings=j_sub,
+                                  existingAssets=[dict(opening_machine, value=40)]),
+            jointFormationIssue={"atIssuePrice": {"stockClass": 0}},
+            acquirerBlocks=blocks([(buyer_a, [0]), (10, [1]), (10+out_shares, [])]))
+        assert j_out["status"] == "stockPurchaseWithFormation", j_out
+        assert indexed(j_out["stockPurchase"])[1]["posting"]["exchangeTreatment"] is False, j_out
+        assert j_out["formation"]["status"] == ("qualified" if buyer_a == 58 else "taxable"), j_out["formation"]
+        assert {r["owner"] for r in j_out["formation"]["postings"]} == {0, 3}, j_out["formation"]
+        assert {r["subject"]["name"] for r in j_out["reporting"]["transferorStatements"]} == (
+            {"A", "B", "U"} if buyer_a == 58 else {"B"}), j_out["reporting"]
+    bad_uw_series = cash_and_stock_group(40, 1, buyer_a=70,
+        contributor_fields=dict(lots=[whole_target, dict(equipment, value=30, basis=15)],
+                                stockValue=70, issuedClasses=[dict(stockClass=0, shares=70, value=70)]),
+        formation_fields=dict(
+            holdings=[dict(owner=0, stockClass=0, shares=70, votesPerShare=1),
+                      dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                      dict(owner=3, stockClass=0, shares=10, votesPerShare=1),
+                      dict(owner=8, stockClass=0, shares=19, votesPerShare=1)],
+            cashUnderwritings=[dict(purchaser=3, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                    agent=False, transitory=False)]),
+        acquirerBlocks=blocks([(70, [0]), (1, [1]), (29, [])]))
+    assert bad_uw_series["code"] == "combinedRelatedAcquisition", bad_uw_series
     def interleaved(c_after, equipment=False, same_day=False):
         def owning(owner,shares):
             return dict(owner=owner,stockClass=0,shares=shares,votesPerShare=1)
@@ -10231,6 +10291,60 @@ def check_court_plan(executable: Path) -> None:
             assert g_out["remainingExchange"]["merger"]["acquiredAssets"] == [dict(lot=0, basis=32)], g_out
         else:
             assert (g_out["kind"], g_out["code"]) == ("gap", "partialBankruptcy"), g_out
+
+    # Non-§355 domestic direct Type G bankruptcy reorganizations compose with
+    # disjoint non-debtor companion §351(c)(1) stock distributions and disjoint
+    # Reg. §1.351-1(a)(3) qualified cash underwritings across 80% and 79% control.
+    g_comp = dict(first, id=3, lots=[dict(first["lots"][0], id=10, value=40, basis=15)],
+                  stockValue=40, cash=0, otherBoot=0, debt=0, deductibleDebt=0,
+                  issuedClasses=[dict(stockClass=0, shares=40, value=40)])
+    g_comp_debtor = dict(first, id=0, lots=[dict(first["lots"][0], id=0, value=100, basis=40)],
+                         stockValue=50, cash=0, otherBoot=0, debt=40, deductibleDebt=10,
+                         issuedClasses=[dict(stockClass=0, shares=50, value=50)])
+    g_comp_pay = dict(claimId=1, debtor=0, creditor=2, stockClass=0, shares=20,
+                      assets=[dict(lot=0, value=20, basis=8)],
+                      claim=dict(adjustedIssuePrice=20, holderBasis=15, security=True, title11Discharge=True))
+    g_comp_plan = dict(target=0, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                       shareholders=[dict(owner=4, sharesReceived=30, cash=0, acquirerLots=[],
+                                          targetProperty=[], blocks=[dict(block=1, value=30, basis=12)])])
+    g_comp_rep = dict(acquirer=dict(name="AcqG", ownReturn=9),
+                      classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+                      transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=20+i)) for i in (3, 5)],
+                      completeAttachmentsOn=[], rulings=[], grandfatheredAgreement=False)
+    for out_shares, through_agent in product((0, 1), (False, True)):
+        g_hs = [holding(2, 20), holding(4, 30), holding(3, 10), holding(6, 30), holding(5, 10)] + (
+            [holding(8, out_shares)] if out_shares else [])
+        g_uw = [dict(purchaser=5, underwriter=7, cashLot=99, cash=10, shares=10, stockClass=0,
+                     agent=through_agent, transitory=not through_agent)]
+        g_dist = [dict(corporateTransferor=3, shareholder=6, stockClass=0, shares=30)]
+        g_combo = cli_json([executable, "--v1"], input=json.dumps(dict(
+            full, reorganizationPlan=True, parties=[g_comp_debtor, g_comp], holdings=g_hs,
+            bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+            courtG=dict(cond, debtor=0), courtPayments=[g_comp_pay], assetPlan=g_comp_plan,
+            distributions=g_dist, cashUnderwritings=g_uw, reporting=g_comp_rep)), text=True)
+        assert g_combo["status"] == "courtPlan" and g_combo["typeG"] is True, g_combo
+        g_merg = g_combo["remainingExchange"]
+        assert g_merg["status"] == "assetReorganization" and g_merg["merger"]["reorganizationType"] == "G", g_merg
+        g_rem = g_merg["companion"]
+        assert g_rem["status"] == ("taxable" if out_shares else "qualified"), g_rem
+        assert {r["owner"] for r in g_rem["postings"]} == {3, 5}, g_rem
+        if not out_shares:
+            assert g_combo["reporting"]["corporationStatement"] is not None, g_combo["reporting"]
+            assert {r["subject"]["name"] for r in g_combo["reporting"]["transferorStatements"]} == {"3", "5"}, g_combo["reporting"]
+        else:
+            assert g_combo["reporting"]["corporationStatement"] is None, g_combo["reporting"]
+    assert run(dict(full, reorganizationPlan=True, parties=[g_comp_debtor, g_comp],
+                    holdings=[holding(2, 60), holding(4, 30), holding(5, 10)],
+                    bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+                    courtG=dict(cond, debtor=0), courtPayments=[g_comp_pay], assetPlan=g_comp_plan,
+                    distributions=[dict(corporateTransferor=3, shareholder=2, stockClass=0, shares=40)]))["code"] == "partialBankruptcy"
+    assert run(dict(full, reorganizationPlan=True, parties=[g_comp_debtor, g_comp],
+                    holdings=[holding(2, 20), holding(4, 30), holding(6, 40), holding(5, 10)],
+                    bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+                    courtG=dict(cond, debtor=0), courtPayments=[g_comp_pay], assetPlan=g_comp_plan,
+                    distributions=[dict(corporateTransferor=3, shareholder=6, stockClass=0, shares=40)],
+                    cashUnderwritings=[dict(purchaser=5, underwriter=7, cashLot=99, cash=10, shares=10, stockClass=0,
+                                            agent=False, transitory=False)]))["code"] == "partialBankruptcy"
 
     cash_plan = deepcopy(full)
     cash_plan.update(reorganizationPlan=True, courtG=dict(corporatePartiesAndContinuity=True,

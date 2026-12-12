@@ -3132,6 +3132,85 @@ def check_v1_transfers(executable: Path):
     assert bad_cd["directCompanion"]["code"] == "inKindRedemptionInteraction", bad_cd
     assert bad_cd["separateFormation"]["code"] == "inKindRedemptionInteraction", bad_cd
 
+    # Unsettled market-discount bonds compose cleanly with disjoint corporate
+    # companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+    # qualified cash underwritings across 80% and 79% restored control.
+    md_comp = party(0, [lot(0, 100, 40)], stockValue=100, issuedClasses=[dict(stockClass=0, shares=69, value=100)])
+    md_bond = dict(issuer=12, instrument=9, purchasedOn=20250101, holdingPeriodStart=20250102,
+                   openingBasis=40, principal={"surrendered": dict(
+        stockValue=100, adjustedIssuePrice=100, recapitalization=False)},
+        accruals=[dict(accruedOn=20250601, amount=20)])
+    md_holder = party(1, [], accruedInterest=20,
+                      issuerDebtFacts=dict(datedSecurity=md_bond, interestPreviouslyIncluded=5))
+    md_dist = [dict(corporateTransferor=0, shareholder=5, stockClass=0, shares=20)]
+    md_rep = dict(acquirer=dict(name="Issuer", ownReturn=9),
+                  classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+                  transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=10+i)) for i in (0, 1, 2)],
+                  completeAttachmentsOn=[], rulings=[], grandfatheredAgreement=False)
+    for out_shares, through_agent in product((20, 21), (False, True)):
+        md_uw = [dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                      agent=through_agent, transitory=not through_agent)]
+        md_cap = [holding(0, 49), holding(5, 20), holding(2, 10), holding(1, 1), holding(3, out_shares)]
+        md_res = run([md_comp, md_holder], md_cap, audit=True, distributions=md_dist, cashUnderwritings=md_uw, reporting=md_rep)
+        assert md_res["status"] == "pendingMarketDiscount" and md_res["review"]["code"] == "marketDiscountEvidence", md_res
+        assert md_res["bonds"][0]["surrender"]["treatment"] == ("section351" if out_shares == 20 else "taxable"), md_res
+        if out_shares == 20:
+            assert gain(md_res["companion"], 0) == 0 and gain(md_res["companion"], 2) == 0, md_res["companion"]
+            assert {r["subject"]["name"] for r in md_res["reporting"]["transferorStatements"]} == {"0", "2"}, md_res["reporting"]
+        else:
+            assert gain(md_res["companion"], 0) == 60, md_res["companion"]
+            assert md_res["reporting"]["transferorStatements"] == [], md_res["reporting"]
+        assert md_res["reporting"]["corporationStatement"] is None, md_res["reporting"]
+        assert md_res["reporting"]["actualReview"]["code"] == "marketDiscountEvidence", md_res["reporting"]
+    assert run([md_comp, md_holder],
+        [holding(0, 49), holding(1, 21), holding(2, 10), holding(3, 20)], audit=True,
+        distributions=[dict(corporateTransferor=0, shareholder=1, stockClass=0, shares=20)],
+        cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0, agent=True, transitory=False)])["companion"] is None
+    assert run([md_comp, md_holder], [holding(0, 49), holding(5, 20), holding(2, 10), holding(1, 1), holding(3, 20)],
+        distributions=md_dist,
+        cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0, agent=False, transitory=False)])["code"] == "issuerSecurityInteraction"
+
+    # Purchased-arrears coupon transfers compose cleanly with disjoint non-holder
+    # companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+    # qualified cash underwritings across both pending and settled claim arms.
+    pa_comp = party(0, [lot(0, 100, 40)], stockValue=100, issuedClasses=[dict(stockClass=0, shares=69, value=100)])
+    pa_dist = [dict(corporateTransferor=0, shareholder=5, stockClass=0, shares=20)]
+    pa_uw = [dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0, agent=False, transitory=True)]
+    pa_cap = [holding(0, 49), holding(5, 20), holding(2, 10), holding(1, 1), holding(3, 20)]
+    pa_terms = dict(issuer=12, instrument=9, purchasedOn=20250101, holdingPeriodStart=20250102,
+                    openingBasis=50, principal="outstanding",
+                    accruals=[dict(accruedOn=20250101, amount=40), dict(accruedOn=20250601, amount=60)])
+    pa_coupon = party(1, [], accruedInterest=100,
+                      issuerDebtFacts=dict(datedSecurity=pa_terms, interestPreviouslyIncluded=0))
+    pa_pending = run([pa_comp, pa_coupon], pa_cap, audit=True, distributions=pa_dist, cashUnderwritings=pa_uw)
+    assert pa_pending["status"] == "pendingPurchasedArrears", pa_pending
+    assert gain(pa_pending["ifHolderDoesNotCount"], 0) == 60 and gain(pa_pending["ifHolderCounts"], 0) == 0, pa_pending
+    assert gain(pa_pending["ifHolderCounts"], 2) == 0, pa_pending
+    pa_finding = acquired_finding(pa_coupon, "evidencedBySecurity")
+    pa_settled_holder = add_finding(pa_coupon, pa_finding)
+    pa_settled_holder["issuerDebtFacts"]["purchasedClaimSettlements"] = [dict(
+        obligation=pa_finding["obligation"], claimAdjustedBasis=25, remainingBondAdjustedBasis=25,
+        adjustedIssuePrice=50, excludedCancellation=3, unincludedMarketDiscount=6,
+        residualCapitalAsset=True, recordReference="Settled claim with distribution and underwriting")]
+    pa_s_comp = party(0, [lot(0, 100, 40)], stockValue=100, issuedClasses=[dict(stockClass=0, shares=10, value=100)])
+    pa_s_dist = [dict(corporateTransferor=0, shareholder=5, stockClass=0, shares=5)]
+    pa_s_uw = [dict(purchaser=2, underwriter=9, cashLot=99, cash=100, shares=10, stockClass=0, agent=False, transitory=True)]
+    pa_s_cap = [holding(0, 775), holding(5, 5), holding(2, 10), holding(1, 10), holding(3, 200)]
+    pa_s_rep = dict(md_rep, classes=[dict(stockClass=0, valuePerShare=10, venue="neither")])
+    pa_settled = run([pa_s_comp, pa_settled_holder], pa_s_cap, audit=True,
+                     distributions=pa_s_dist, cashUnderwritings=pa_s_uw, reporting=pa_s_rep)
+    assert pa_settled["status"] == "purchasedClaims" and "review" not in pa_settled, pa_settled
+    assert gain(pa_settled["companion"], 0) == 0 and gain(pa_settled["companion"], 2) == 0, pa_settled
+    assert pa_settled["reporting"]["corporationStatement"] is not None, pa_settled["reporting"]
+    assert {r["subject"]["name"] for r in pa_settled["reporting"]["transferorStatements"]} == {"0", "1", "2"}, pa_settled["reporting"]
+    pa_bad_dist = run([pa_comp, pa_coupon], [holding(0, 49), holding(2, 30), holding(1, 1), holding(3, 20)],
+                      audit=True, distributions=[dict(corporateTransferor=0, shareholder=2, stockClass=0, shares=20)],
+                      cashUnderwritings=pa_uw)
+    assert "companion" not in pa_bad_dist and pa_bad_dist["companionReview"]["code"] == "purchasedArrearsBasis", pa_bad_dist
+    assert run([pa_comp, pa_coupon], pa_cap, distributions=pa_dist,
+               cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                       agent=False, transitory=False)])["code"] == "issuerSecurityInteraction"
+
     print("V1 connected transfers passed through the public CLI")
 
 
