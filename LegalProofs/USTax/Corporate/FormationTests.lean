@@ -2632,4 +2632,62 @@ theorem postPurchaseCoupon_withAvoidanceDebt_settled :
     postPurchaseCouponTaxKey (postPurchaseCouponCase 69) = true := by
   constructor <;> cbv
 
+private def soleOwnerMixedDeductibleCase : Exchange :=
+  let land : Lot := { id := 7, exposure := .operating 7, value := 90, basis := 45, acquired := 20200301, tackable := true }
+  let machine : Lot := { id := 8, exposure := .operating 8, value := 30, basis := 5, acquired := 20240101, tackable := true }
+  let owner : Transferor := {
+    id := 0, lots := [land, machine], stockValue := 0, debt := 20, deductibleDebt := 22,
+    debtAllocation := [(7, 15), (8, 5)],
+    transferredBusinessException := some true }
+  let blocks : List PriorCommonBlock := [⟨11, 1, 5, 8, 20220101⟩, ⟨12, 2, 10, 6, 20240301⟩]
+  { date := 20250801, parties := [owner], holdings := [⟨0, 0, 3, 1⟩],
+    soleOwnerContribution := some {
+      owner := 0, stockClass := 0, solventBefore := true, priorBlocks := some blocks,
+      equityByLot := some [(7, 60), (8, 18)] } }
+
+private def soleOwnerDeductibleAvoidanceCase : Exchange :=
+  let lot : Lot := { id := 7, exposure := .operating 7, value := 110, basis := 60, acquired := 20250301, tackable := true }
+  let owner : Transferor := {
+    id := 0, lots := [lot], stockValue := 0, deductibleDebt := 20, avoidance := true }
+  let blocks : List PriorCommonBlock := [⟨11, 1, 5, 8, 20220101⟩, ⟨12, 2, 10, 6, 20240301⟩]
+  { date := 20250801, parties := [owner], holdings := [⟨0, 0, 3, 1⟩],
+    soleOwnerContribution := some {
+      owner := 0, stockClass := 0, solventBefore := true, priorBlocks := some blocks } }
+
+private def soleOwnerMixedKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.soleOwnerAddition ex (some [b1, b2])) =>
+    match ex.lots, b1.addedPeriods, b2.addedPeriods with
+    | [l1, l2], [p1a, p1b], [p2a, p2b] =>
+      ex.aggregateStockBasis == 30 &&
+      l1.recognized == 0 && l2.recognized == 0 &&
+      b1.basisIncrease == 10 && b2.basisIncrease == 20 &&
+      p1a.lot == 7 && p1a.value == 20 && p1a.acquired == 20200301 &&
+      p1b.lot == 8 && p1b.value == 6 && p1b.acquired == 20240101 &&
+      p2a.lot == 7 && p2a.value == 40 && p2a.acquired == 20200301 &&
+      p2b.lot == 8 && p2b.value == 12 && p2b.acquired == 20240101
+    | _, _, _ => false
+  | _ => false
+
+private def soleOwnerAvoidanceKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.soleOwnerAddition ex (some [b1, b2])) =>
+    match ex.lots with
+    | [l] =>
+      ex.aggregateStockBasis == 60 &&
+      l.recognized == 20 && l.corporateBasis == 80 &&
+      b1.basisIncrease == 20 && b2.basisIncrease == 40
+    | _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A solvent sole-owner contribution with mixed counted and §357(c)(3) deductible
+liabilities across multiple lots settles with exact basis and per-lot holding-period
+increments once `equityByLot` is supplied, and a §357(b) avoidance deductible liability
+recognizes gain and increases corporate and continuing-block basis cleanly. -/
+theorem soleOwner_mixedDeductibleAndAvoidance_settled :
+    soleOwnerMixedKey soleOwnerMixedDeductibleCase = true ∧
+    soleOwnerAvoidanceKey soleOwnerDeductibleAvoidanceCase = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

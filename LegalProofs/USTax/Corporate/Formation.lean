@@ -4675,8 +4675,7 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
       p.lots.isEmpty || !p.issuedClasses.isEmpty || !p.preferredIssues.isEmpty ||
       p.stockValue+p.cash+p.otherBoot+p.nonqualifiedPreferred+p.services+p.accruedInterest+p.nonsecurityClaim != 0 ||
       p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty || p.issuerDebtFacts.isSome then throw ownership
-  let tracedDeductible := p.deductibleDebt == 0 ||
-    (p.lots.length == 1 && p.debt == 0 && x.soleOwnerFixedSenior.isNone && !p.avoidance)
+  let tracedDeductible := p.deductibleDebt == 0 || x.soleOwnerFixedSenior.isNone
   if !f.solventBefore || x.integration != .independent || x.foreignParty || x.international.isSome || x.relatedAcquisition.isSome ||
       x.reorganizationPlan || x.assetPlan.isSome || x.bankruptcyStockForDebt || x.courtPayments.isSome ||
       x.bankruptcyStockUsed.isSome || x.courtRetainedConsideration.isSome || x.courtG.isSome ||
@@ -4699,7 +4698,7 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
     let ids := amounts.map Prod.fst
     if !ids.Nodup || ids.length != p.lots.length || (amounts.map Prod.snd).sum != equity ||
         p.lots.any (fun l => !(amounts.lookup l.id).any (fun n => n ≤ l.value &&
-          (p.debtAllocation.lookup l.id).all (fun debt => n+debt == l.value))) then
+          (p.debtAllocation.lookup l.id).all (fun debt => if p.deductibleDebt == 0 then n+debt == l.value else n+debt ≤ l.value))) then
       throw (review .invalid "soleOwnerEquityTrace" "§358(a), §1223(1)"
         "reconcile each contributed parcel’s documented equity increment to the contribution and its identified obligations")
   if let some bs := f.priorBlocks then
@@ -4707,7 +4706,7 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
       throw (review .invalid "soleOwnerBlocks" "§358(a), §1223(1)"
         "reconcile prior common-stock lots, acquisition dates, equal unit values and outstanding share count")
   let classBlocks ← f.equalRightsClassBlocks.mapM (equalRightsBlocks x f)
-  let debt := if p.debtAllocation.isEmpty && p.debt > 0 then
+  let debt := if p.debtAllocation.isEmpty && p.debt > 0 && p.deductibleDebt == 0 then
     f.equityByLot.elim [] fun amounts => p.lots.map fun l => (l.id,l.value-(amounts.lookup l.id).getD 0)
     else p.debtAllocation
   let effective := {p with stockValue := equity, debtAllocation := debt}
@@ -4723,8 +4722,9 @@ private def assessSoleOwner (x : Exchange) (f : SoleOwnerFacts) : Except Formati
           p.lots.any (fun l => !(cs.lookup l.id).any (fun n =>
             n ≤ (f.equityByLot.bind (·.lookup l.id)).getD (l.value - (debt.lookup l.id).getD 0))) then throw fixedSeniorTrace
     return .fixedSeniorAddition exchange (← postFixedSenior f.stockClass h.shares f.priorBlocks senior exchange)
-  let ratable := p.debt == 0 || p.lots.length == 1 || p.lots.all (fun l =>
-    (p.debtAllocation.lookup l.id).any (fun d => d*value == p.debt*l.value))
+  let ratable := (p.debt == 0 && p.deductibleDebt == 0) || p.lots.length == 1 ||
+    (p.deductibleDebt == 0 && p.lots.all (fun l =>
+      (p.debtAllocation.lookup l.id).any (fun d => d*value == p.debt*l.value)))
   let priorBlocks := classBlocks.orElse fun _ =>
     if x.holdings.length > 1 then none else f.priorBlocks.map (·.map fun b => (none,b))
   let shares := if classBlocks.isSome then (x.holdings.map (·.shares)).sum else h.shares

@@ -3195,6 +3195,36 @@ def check_sole_owner(executable: Path) -> None:
     assert zero_equity["code"] == "soleOwnerRegime" and "without an equity increment" in zero_equity["reason"], zero_equity
     pre_insolvent = run(party,dict(profile,solventBefore=False))
     assert pre_insolvent["code"] == "soleOwnerRegime" and "post-contribution solvency" in pre_insolvent["reason"], pre_insolvent
+    mixed_terms = dict(p, lots=[land, machine], debt=20, deductibleDebt=20,
+                       debtAllocation=[[7, 15], [8, 5]], transferredBusinessException=True)
+    mixed_pending = run(mixed_terms, profile)
+    assert mixed_pending["status"] == "soleOwnerContribution", mixed_pending
+    p_den = mixed_pending["amountDenominator"]
+    assert mixed_pending["stockBasisIncrease"] == 25 * p_den, mixed_pending
+    assert all(b["periodReview"]["code"] == "soleOwnerPeriodWeights" and b["addedPeriods"] == []
+               for b in mixed_pending["priorBlocksAfter"]), mixed_pending
+    mixed_settled = run(mixed_terms, dict(profile, equityByLot=[[7, 60], [8, 20]]))
+    assert mixed_settled["status"] == "soleOwnerContribution", mixed_settled
+    m_den = mixed_settled["amountDenominator"]
+    assert mixed_settled["stockBasisIncrease"] == 25 * m_den, mixed_settled
+    assert sum(r["recognized"] for r in mixed_settled["corporateLots"]) == 0, mixed_settled
+    for b in mixed_settled["priorBlocksAfter"]:
+        shares = b["prior"]["shares"]
+        assert b["periodReview"] is None
+        assert b["basisIncrease"] == Fraction(25 * shares, 3) * m_den
+        assert {a["lot"]: (a["value"], a["acquired"]) for a in b["addedPeriods"]} == {
+            7: (20 * shares * m_den, 20200301), 8: (Fraction(20 * shares, 3) * m_den, 20240101)}
+    bad_mixed = run(mixed_terms, dict(profile, equityByLot=[[7, 80], [8, 0]]))
+    assert bad_mixed["code"] == "soleOwnerEquityTrace", bad_mixed
+    ded_avoid = run(dict(p, lots=[dict(asset, id=7, value=100, basis=60, acquired=20250301, tackable=True)],
+                         deductibleDebt=20, avoidance=True))
+    assert ded_avoid["status"] == "soleOwnerContribution", ded_avoid
+    d_den = ded_avoid["amountDenominator"]
+    assert ded_avoid["stockBasisIncrease"] == 60 * d_den, ded_avoid
+    d_lot, = ded_avoid["corporateLots"]
+    assert (d_lot["lot"], d_lot["recognized"], d_lot["corporateBasis"], d_lot["stockAcquired"]) == (
+        7, 20 * d_den, 80 * d_den, 20250301), d_lot
+    assert [b["basisIncrease"] for b in ded_avoid["priorBlocksAfter"]] == [20 * d_den, 40 * d_den], ded_avoid
     print("Sole-owner cash, appreciated and loss property, existing common blocks, liability gain and exact holding-period increments passed")
 
 
