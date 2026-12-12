@@ -3959,4 +3959,165 @@ theorem failedControlLandBarter_withCashUnderwriting_settled :
     failedControlLandBarterUnderwritingKey failedControlLandBarterUnderwritingCase = true := by
   cbv
 
+private def cashNoncorporateDistCase (held1 : Nat) : Exchange :=
+  let seller : Transferor := {
+    id := 0,
+    lots := [{ id := 0, exposure := .interest 91 10 (.otherEntity (some true)),
+               value := 100, basis := 40, acquired := 20200101 }],
+    cash := 100, stockValue := 0 }
+  let comp : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := 100, issuedClasses := [⟨0, held1 + 15, 100⟩] }
+  let purchase : CashNoncorporateInterestPurchase := {
+    seller := 0, lot := 0, buyer := 92, entity := 91, closing := 20250630,
+    closingReference := "cash settlement",
+    domesticNoncorporateInterest := true, separateCashOnlyNoStock := true,
+    buyerForOwnAccount := true, retainedByFormation := some true }
+  { date := 20250630,
+    parties := [seller, comp],
+    holdings := [⟨1, 0, held1, 1⟩, ⟨3, 0, 100 - held1, 1⟩],
+    distributions := [⟨1, 3, 0, 15, none⟩],
+    cashNoncorporateInterestPurchase := some purchase }
+
+private def cashNoncorporateDistKey (x : Exchange) (qual : Bool) : Bool :=
+  match assessFormation x with
+  | .ok (.cashNoncorporateInterestPurchase _ _ _ companion none) =>
+    match qual, companion with
+    | true, .qualified [q1] => q1.owner == 1 && q1.aggregateStockBasis == 40
+    | false, .taxable _ [t1] => t1.owner == 1 && t1.assetResults == [(1, 60, 100)]
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic cash purchases of noncorporate equity interests compose cleanly
+with disjoint corporate companion §351(c)(1) stock distributions across 80%
+and 79% restored control. -/
+theorem cashNoncorporatePurchase_withCompanionDistribution_settled :
+    cashNoncorporateDistKey (cashNoncorporateDistCase 65) true = true ∧
+    cashNoncorporateDistKey (cashNoncorporateDistCase 64) false = true := by
+  constructor <;> cbv
+
+private def linkedAwardMoneyLotCase (otherAssets : Nat) : Exchange :=
+  let base := documentedFounderPrice false
+  let moneyLot : Lot := { id := 77, exposure := .money, value := 2000, basis := 2000, acquired := 20250630 }
+  let parties := base.parties.map fun p =>
+    if p.id != 0 then p else { p with lots := [asset 0 6000 3000, moneyLot] }
+  let ts := base.founderTransfers.map fun t =>
+    { t with serviceFacts := t.serviceFacts.map fun f =>
+      { f with restrictedIssuerAward := f.restrictedIssuerAward.map fun a =>
+        { a with priceExchange := a.priceExchange.map fun e =>
+          { e with independentClosingAfterFounderIssuance := false,
+                   portfolioBeforePayment := some ⟨20250630, 0, otherAssets⟩ } } } }
+  { base with parties, founderTransfers := ts }
+
+private def linkedAwardMoneyQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [f, _]) =>
+    match f.lots, f.founderServices with
+    | [l0, l1], [svc] =>
+      match svc.restrictedAward with
+      | some a =>
+        l0.lot == 0 && l0.recognized == 0 && l1.lot == 77 && l1.recognized == 0 &&
+        svc.compensationIncome == 5000 && a.priceSection351 == some true
+      | none => false
+    | _, _ => false
+  | _ => false
+
+private def linkedAwardMoneyGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "awardPriceLinkedClosing"
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Original founders in a common award closing may contribute US-money lots
+alongside operating property while counting the cash toward the §351(e)(1)
+prepayment investment bound. -/
+theorem linkedAward_founderMoneyLot_settled :
+    linkedAwardMoneyQualKey (linkedAwardMoneyLotCase 29000) = true ∧
+    linkedAwardMoneyGapKey (linkedAwardMoneyLotCase 29001) = true := by
+  constructor <;> cbv
+
+private def propSeriesOperatingCase (useDebt avoid : Bool) : Exchange :=
+  let x := proprietarySeries304 true
+  let oblig : AssumedExpense := {
+    id := 911, price := 16, expense := 16, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250801,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := avoid,
+    allocation := .relativeValues, obligations := [oblig] }
+  let parties := x.parties.map fun p =>
+    if p.id != 0 then p else
+      { p with
+        lots := [asset 10 40 8, asset 13 24 5],
+        stockValue := 48,
+        cash := if useDebt then 0 else 16,
+        deductibleDebt := if useDebt then 16 else 0,
+        avoidance := useDebt && avoid,
+        expenseSchedule := if useDebt then some sched else none,
+        issuedClasses := [⟨0, 80, 48⟩] }
+  let series := x.stockSaleSeries.map fun s => { s with proprietaryOwners := some [1] }
+  { x with parties, stockSaleSeries := series }
+
+private def propSeriesOperatingKey (x : Exchange) (r0 r1 b0 b1 : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [(1, .ordinarySale b), (2, .ordinarySale c)]) (.qualified [a])) =>
+    b.owner == 1 && b.assetResults == [(1, 6, 10)] &&
+    c.owner == 2 && c.assetResults == [(2, 38, 50)] &&
+    a.owner == 0 && a.aggregateStockBasis == 13 &&
+    a.lots.map (fun l => (l.lot, l.recognized, l.corporateBasis)) == [(10, r0, b0), (13, r1, b1)]
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- A pure operating companion in an integrated §304 proprietary-group series
+settles cleanly with ordinary cash boot and with itemized `expenseSchedule`
+deductible liabilities (§357(c)(3) and §357(b)) without altering either
+cash seller's ordinary-sale treatment. -/
+theorem proprietarySeries_operatingCompanionBootAndDebt_settled :
+    propSeriesOperatingKey (propSeriesOperatingCase false false) 10 6 18 11 = true ∧
+    propSeriesOperatingKey (propSeriesOperatingCase true false) 0 0 8 5 = true ∧
+    propSeriesOperatingKey (propSeriesOperatingCase true true) 10 6 18 11 = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def failedControlLandBarterDistCase (held1 total1 : Nat) : Exchange :=
+  let u : BarterUse := { relinquished := some true, replacement := some true, lossAllowed := some true }
+  let barter : BarterFacts := {
+    surrenderedLot := 1, receivedLot := 8,
+    surrenderedKind := .usLand, receivedKind := .usLand,
+    transferor := u, corporation := u, unrelated := some true }
+  let p0 : Transferor := {
+    id := 0, lots := [asset 1 100 20], stockValue := 40, otherBoot := 60,
+    issuedClasses := [⟨0, 8, 40⟩],
+    distributedAssets := some [⟨8, 60, 20⟩],
+    propertyBarters := some [barter] }
+  let p1 : Transferor := {
+    id := 1, lots := [asset 2 (total1 * 5) 100], stockValue := total1 * 5,
+    issuedClasses := [⟨0, total1, total1 * 5⟩] }
+  { date := 20250630, parties := [p0, p1],
+    holdings := [⟨0, 0, 8, 1⟩, ⟨1, 0, held1, 1⟩, ⟨2, 0, 15, 1⟩, ⟨3, 0, 77 - held1, 1⟩],
+    distributions := [⟨1, 2, 0, 15, none⟩] }
+
+private def failedControlLandBarterDistKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.propertyBarters [swap] [] (some (.taxable _ [t1]))) =>
+    swap.transferor.recognized == some 40 && swap.transferor.replacementBasis == some 20 &&
+    swap.corporation.recognized == some 0 && swap.corporation.replacementBasis == some 60 &&
+    t1.owner == 1
+  | _ => false
+
+private def landBarterDistGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "barterInteraction"
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A failed-control US-land barter composes cleanly with a corporate
+co-transferor's §351(c)(1) stock distribution when restored voting control
+remains below 80%, while reverting to the land-barter control review at 80%. -/
+theorem failedControlLandBarter_withCompanionDistribution_settled :
+    failedControlLandBarterDistKey (failedControlLandBarterDistCase 56 71) = true ∧
+    landBarterDistGapKey (failedControlLandBarterDistCase 57 72) = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

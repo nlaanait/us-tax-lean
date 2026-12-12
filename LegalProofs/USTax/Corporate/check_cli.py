@@ -1387,6 +1387,30 @@ def check_father_and_son(executable: Path) -> None:
             assert exp79["status"] == "taxable", exp79
             _, _, es79, ep79 = paid_rows(exp79)
             assert ep79["priceSection351"] is False and es79["compensationIncome"] == 2000 * exp79["amountDenominator"]
+        for extra_mv, expect_qual in ((0, True), (1, False)):
+            money_linked = deepcopy(candidate)
+            father_m = money_linked["parties"][0]
+            father_m["lots"] = [
+                dict(father_m["lots"][0], value=6000, basis=3000),
+                dict(father_m["lots"][0], id=77, exposure="money", value=2000, basis=2000),
+            ]
+            award_m = money_linked["founderTransfers"][0]["serviceFacts"]["restrictedIssuerAward"]
+            total_price_m = sum(p["marketValue"] for p in award_m["priceProperties"])
+            operating_m = sum(
+                l["value"] for p in money_linked["parties"] for l in p["lots"] if "operating" in l["exposure"])
+            award_m["priceExchange"]["diversifiesInterests"] = None
+            award_m["priceExchange"]["portfolioBeforePayment"] = dict(
+                closing=money_linked["date"],
+                operatingAssetsValue=0,
+                otherAssetsValue=4 * operating_m - total_price_m - 2000 + extra_mv)
+            m_out = cli_json([executable], input=json.dumps(money_linked), text=True)
+            if expect_qual:
+                assert m_out["status"] == "qualified", m_out
+                mf, _, ms, mp = paid_rows(m_out)
+                assert [l["recognized"] for l in mf["lots"]] == [0, 0], mf
+                assert mp["priceSection351"] is True and ms["compensationIncome"] == 5000 * m_out["amountDenominator"], (mp, ms)
+            else:
+                assert (m_out["kind"], m_out["code"]) == ("gap", "awardPriceLinkedClosing"), m_out
         # Original founders in a linked award closing also settle with ordinary
         # tangible noncash property boot (§351(b), §351(f)/§311(b)).
         for boot_spec in (
@@ -3928,6 +3952,25 @@ def check_property_barters(executable: Path) -> None:
     assert land_uw["companion"]["status"] == "taxable", land_uw
     assert [r["owner"] for r in land_uw["companion"]["postings"]] == [1, 2], land_uw
     assert land_uw["reporting"]["corporationStatement"] is None, land_uw
+    for held1, total1, expect_ok in ((56, 71, True), (57, 72, False)):
+        land_dist_b = dict(b, stockValue=total1 * 5, lots=[lot(2, total1 * 5, 100)],
+                           issuedClasses=[dict(stockClass=0, shares=total1, value=total1 * 5)])
+        land_dist = run(
+            [land_fc, land_dist_b],
+            holdings=[dict(owner=0, stockClass=0, shares=8, votesPerShare=1),
+                      dict(owner=1, stockClass=0, shares=held1, votesPerShare=1),
+                      dict(owner=2, stockClass=0, shares=15, votesPerShare=1),
+                      dict(owner=3, stockClass=0, shares=77 - held1, votesPerShare=1)],
+            distributions=[dict(corporateTransferor=1, shareholder=2, stockClass=0, shares=15)],
+            reporting=dual_reporting)
+        if expect_ok:
+            assert land_dist["status"] == "propertyBarters" and land_dist["untracedContracts"] == [], land_dist
+            ld_swap, = land_dist["barters"]
+            assert (ld_swap["transferor"]["recognized"], ld_swap["corporation"]["recognized"]) == (40, 0), ld_swap
+            assert land_dist["companion"]["status"] == "taxable", land_dist
+            assert land_dist["reporting"]["corporationStatement"] is None, land_dist
+        else:
+            assert (land_dist["kind"], land_dist["code"]) == ("gap", "barterInteraction"), land_dist
     print("Two-party barter amounts, realty use, control, filing, untraced and separate contracts passed")
 
 
@@ -5226,6 +5269,57 @@ def check_related_and_liabilities(executable: Path) -> None:
             assert {r["lot"]:(r["recognized"],r["corporateBasis"]) for r in rows} == (
                 {10:(0,8),13:(0,5)} if vote_count==80 else {10:(32,40),13:(19,24)})
         assert routes==["relatedRedemption","taxable"]
+    for vote_count in (79, 80):
+        for comp_spec, exp_r0, exp_r1, expect_corporate_boot in (
+                (dict(cash=16, stockValue=48, issuedClasses=[dict(stockClass=0, shares=vote_count, value=48)]), 10, 6, False),
+                (dict(otherBoot=16, bootBasisToCorporation=6, stockValue=48,
+                      issuedClasses=[dict(stockClass=0, shares=vote_count, value=48)]), 10, 6, True),
+                (dict(deductibleDebt=16, avoidance=False, stockValue=48,
+                      issuedClasses=[dict(stockClass=0, shares=vote_count, value=48)],
+                      expenseSchedule=dict(throughDate=20251231, tradeOrBusiness=False, avoidanceDetermination=False,
+                                           allocation="relativeValues",
+                                           obligations=[dict(id=911, price=16, expense=16, previouslyDeducted=0,
+                                                             sellerPrice="closing",
+                                                             sellerMethod={"cash": {"paidThroughPrice": True}},
+                                                             buyerMethod="cashPayment",
+                                                             payment={"dated": {"date": 20251231}},
+                                                             expresslyAssumed=True, businessExpense=True)])),
+                 0, 0, False),
+                (dict(deductibleDebt=16, avoidance=True, stockValue=48,
+                      issuedClasses=[dict(stockClass=0, shares=vote_count, value=48)],
+                      expenseSchedule=dict(throughDate=20251231, tradeOrBusiness=False, avoidanceDetermination=True,
+                                           allocation="relativeValues",
+                                           obligations=[dict(id=911, price=16, expense=16, previouslyDeducted=0,
+                                                             sellerPrice="closing",
+                                                             sellerMethod={"cash": {"paidThroughPrice": True}},
+                                                             buyerMethod="cashPayment",
+                                                             payment={"dated": {"date": 20251231}},
+                                                             expresslyAssumed=True, businessExpense=True)])),
+                 10, 6, False)):
+            res_op = cash_and_stock_group(
+                40, 1, vote_count,
+                contributor_fields=dict(lots=pure_equipment, **comp_spec),
+                proprietaryOwners=[1])
+            assert res_op["status"] == "stockPurchaseWithFormation", res_op
+            sales_op = indexed(res_op["stockPurchase"])
+            assert sales_op[1]["postings"][0]["assetResults"][0]["recognized"] == 6, sales_op[1]
+            assert sales_op[2]["postings"][0]["assetResults"][0]["recognized"] == 38, sales_op[2]
+            comp_op, = res_op["formation"]["postings"]
+            if vote_count == 80:
+                assert res_op["formation"]["status"] == "qualified", res_op
+                assert [(r["lot"], r["recognized"], r["corporateBasis"]) for r in comp_op["lots"]] == [
+                    (10, exp_r0, 8 + exp_r0), (13, exp_r1, 5 + exp_r1)], comp_op
+                assert comp_op["aggregateStockBasis"] == 13, comp_op
+                if expect_corporate_boot:
+                    assert comp_op["corporateBootGain"] == 10 and comp_op["bootPropertyBasis"] == 16, comp_op
+            else:
+                assert res_op["formation"]["status"] == "taxable", res_op
+                exp_cb0, exp_cb1 = (30, 18) if "deductibleDebt" in comp_spec else (40, 24)
+                assert [(r["lot"], r["recognized"], r["corporateBasis"]) for r in comp_op["assetResults"]] == [
+                    (10, 32, exp_cb0), (13, 19, exp_cb1)], comp_op
+                if "deductibleDebt" in comp_spec:
+                    assert [(e["lot"], e["throughReport"]["corporateBasis"]) for e in comp_op["expenseAssets"]] == [
+                        (10, dict(upper=40, lower=40)), (13, dict(upper=24, lower=24))], comp_op
     # $100 of T stock and $24 of machines. One dollar of existing
     # operating property puts X exactly at 80% investment assets.
     pair = []
@@ -12966,6 +13060,27 @@ def check_assumed_expenses(executable: Path) -> None:
         assert mixed["formation"]["formation"]["code"] == "stocklessDisposition",mixed
         assert mixed["reporting"]["actualReview"]["code"] == "stocklessDisposition",mixed
         assert mixed["reporting"]["corporationStatement"] is None,mixed
+        dist_definite = dict(entity=91, issue=10, kind={"otherEntity": {"substantiallyAllListed": True}})
+        dist_sources = [dict(equity_sale, id=owner, cash=100, lots=[dict(opaque_equity, id=lot_id, value=100,
+                             exposure={"interest": dist_definite})]) for owner, lot_id in ((0, opaque_equity["id"]), (3, 3))]
+        dist_records = [dict(record, seller=sale["id"], lot=sale["lots"][0]["id"], retainedByFormation=True)
+                        for sale in dist_sources]
+        dist_founder = dict(founder, lots=[dict(founder_lot, value=1000)], stockValue=1000,
+                            issuedClasses=[dict(stockClass=0, shares=80, value=1000)])
+        dist_multi_filing = dict(filing, transferors=filing["transferors"] + [
+            dict(owner=3, taxpayer=dict(name="Second interest seller", ownReturn=6))])
+        dist_multi = cli_json([executable, "--v1"], input=json.dumps(dict(
+            template,
+            parties=[*dist_sources, dist_founder],
+            holdings=[dict(owner=1, stockClass=0, shares=65, votesPerShare=1),
+                      dict(owner=2, stockClass=0, shares=35, votesPerShare=1)],
+            distributions=[dict(corporateTransferor=1, shareholder=2, stockClass=0, shares=15)],
+            reporting=dist_multi_filing,
+            cashNoncorporateInterestPurchases=dist_records)), text=True)
+        assert dist_multi["status"] == "cashNoncorporateInterestPurchase", dist_multi
+        assert dist_multi["formation"]["formation"]["status"] == "qualified", dist_multi
+        assert dist_multi["reporting"]["corporationStatement"]["property"]["other"] == dict(
+            marketValue=1000, adjustedBasis=40), dist_multi
         for bad in ([records[0],records[0]], [records[0],dict(records[1],lot=55)],
                     [records[0],dict(records[1],closing=20250701)],
                     [dict(records[0],retainedByFormation=True),
@@ -13007,6 +13122,23 @@ def check_assumed_expenses(executable: Path) -> None:
                 assert stmt["subject"]["name"] == "Founder", report
                 actual = report["corporationStatement"]["property"]["other"]
                 assert actual == dict(marketValue=100,adjustedBasis=40), report
+        for held1 in (65, 64):
+            dist_single_founder = dict(founder, issuedClasses=[dict(stockClass=0, shares=held1 + 15, value=100)])
+            dist_single = cli_json([executable, "--v1"], input=json.dumps(dict(
+                template,
+                parties=[equity_sale, dist_single_founder],
+                holdings=[dict(owner=1, stockClass=0, shares=held1, votesPerShare=1),
+                          dict(owner=2, stockClass=0, shares=100 - held1, votesPerShare=1)],
+                distributions=[dict(corporateTransferor=1, shareholder=2, stockClass=0, shares=15)],
+                cashNoncorporateInterestPurchase=dict(record, retainedByFormation=True),
+                reporting=filing)), text=True)
+            assert dist_single["status"] == "cashNoncorporateInterestPurchase", dist_single
+            founder_amount(dist_single["formation"], dist_single, 0 if held1 == 65 else 60)
+            if held1 == 65:
+                assert dist_single["reporting"]["corporationStatement"]["property"]["other"] == dict(
+                    marketValue=100, adjustedBasis=40), dist_single
+            else:
+                assert dist_single["reporting"]["corporationStatement"] is None, dist_single
 
         boundary = purchase(80,400,True,investment=diversification)
         founder_amount(boundary["formation"],boundary,0)

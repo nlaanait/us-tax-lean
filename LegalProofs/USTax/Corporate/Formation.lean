@@ -5158,7 +5158,7 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             p.preferredIssues.isEmpty && p.purchaseNote.isNone && (p.earnouts.getD []).isEmpty &&
             p.datedSecurity.isNone && rightsValue p == 0 && !p.nominalForQualification &&
             p.lots.all (fun l => (l.basis ≤ l.value || !originals.contains t.recipient) && match l.exposure with
-              | .operating _ => l.value > 0
+              | .operating _ | .money => l.value > 0
               | _ => false)
           -- The original domestic operating transfers remain with the issuer
           -- in this closing when there is no companion disposition or planned
@@ -5169,9 +5169,10 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
             x.successiveIssue.isNone && x.investment.subsidiaryStructure.isNone &&
             x.investment.underlyingEntities.isNone && original.all (fun p => p.propertyBarters.isNone &&
               p.operatingPurchaseDebt.isNone)
-          let operating := (original.flatMap (·.lots) |>.map (·.value)).sum
+          let operating := ((original.flatMap (·.lots)).filter (fun l => match l.exposure with | .operating _ => true | _ => false) |>.map (·.value)).sum
+          let moneyLots := ((original.flatMap (·.lots)).filter (fun l => l.exposure == .money) |>.map (·.value)).sum
           let belowInvestmentThreshold := originalRemains && e.portfolioBeforePayment.any (fun portfolio =>
-            a.totalPrice + portfolio.otherAssetsValue ≤ 4 * operating)
+            a.totalPrice + moneyLots + portfolio.otherAssetsValue ≤ 4 * operating)
           if !singleAwardClosing || classes.length != 1 || x.holdings.any (·.stockClass != cls) ||
               !a.validElection ||
               a.firstEvent.any (fun | .forfeiture .. => true | _ => false) ||
@@ -8434,7 +8435,7 @@ private def cashFinancialSeller (x : Exchange) (eligible : Exposure → Bool) :
       x.reorganizationPlan || x.assetPlan.isSome || x.forwardTriangularMerger.isSome ||
       x.bankruptcyStockForDebt || x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome ||
       x.postLookThrough.isSome || x.investment.subsidiaryStructure.isSome ||
-      !x.distributions.isEmpty || x.qualified355ControlTable.isSome ||
+      x.qualified355ControlTable.isSome ||
       x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty then none else do
   let (candidates, rest) := x.parties.partition fun p =>
@@ -8444,6 +8445,7 @@ private def cashFinancialSeller (x : Exchange) (eligible : Exposure → Bool) :
   let [seller] := candidates | none
   let [lot] := seller.lots | none
   if !eligible lot.exposure || lot.value != seller.cash ||
+      x.distributions.any (fun d => d.corporateTransferor == seller.id || d.shareholder == seller.id) ||
       !seller.issuedClasses.isEmpty || !seller.preferredIssues.isEmpty ||
       seller.purchaseNote.isSome || !(seller.earnouts.getD []).isEmpty || seller.issuerPurchaseRights.isSome ||
       seller.issuerDebtFacts.isSome || !(seller.restrictedServiceAwards.getD []).isEmpty ||
@@ -8562,7 +8564,7 @@ private def stocklessCompanionResult (x : Exchange) (result : FormationResult) :
       x.bankruptcyStockForDebt || x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome ||
       x.bindingNewShareSale.isSome || x.bindingOldShareSale.isSome || x.priorShareSurrender.isSome ||
       x.distributor355.isSome || x.qualified355ControlTable.isSome ||
-      x.ordinary355ControlTable.isSome || !x.distributions.isEmpty ||
+      x.ordinary355ControlTable.isSome ||
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
       x.inKindRedemption.isSome || x.stockConduitRedemption.isSome then
     return result
@@ -8570,6 +8572,7 @@ private def stocklessCompanionResult (x : Exchange) (result : FormationResult) :
   if rest.isEmpty || pending.any (fun p => p.issuerDebtFacts.isSome ||
       p.services+p.nonsecurityClaim+p.accruedInterest != 0 ||
       (p.lots.any (fun l => l.exposure.stockIssuer?.isSome) && !stocklessRightsPrice x p)) ||
+      x.distributions.any (fun d => pending.any (fun p => p.id == d.corporateTransferor || p.id == d.shareholder)) ||
       rest.any (fun p => !cashAssetSeller x p &&
       (!operatingLots p || p.stockValue == 0 || p.issuedClasses.isEmpty || p.nominalForQualification ||
         p.zeroValueFacts.isSome || p.investmentContract.isSome ||
@@ -8724,11 +8727,12 @@ private def failedControlLandBarter (x : Exchange) (p : Transferor) :
   let [received] := p.distributedAssets.getD [] | return none
   let shares := p.issuedClasses.map (·.stockClass)
   if x.integration == .independent && barterContext x p && x.relatedAcquisition.isNone &&
-    x.distributions.isEmpty &&
     x.cashUnderwritings.all (fun u => u.principalResale.isNone && (u.agent || u.transitory)) &&
     x.priorShareSurrender.isNone &&
     x.awardPropertySubscription.isNone && x.stockConduitRedemption.isNone &&
-    !controls (x.parties.map (·.id) ++ x.cashUnderwritings.map (·.purchaser)) x.holdings &&
+    (match checkedFormationHoldings x with
+      | .ok table => !controls (x.parties.map (·.id) ++ x.cashUnderwritings.map (·.purchaser)) table
+      | .error _ => false) &&
     contract.surrenderedKind == .usLand && contract.receivedKind == .usLand &&
     contract.surrenderedLot == lot.id && contract.receivedLot == received.lot &&
     contract.surrenderedLot != contract.receivedLot && contract.independentPrice.isNone &&
@@ -9178,10 +9182,13 @@ private def seriesProprietaryGroup (x : Exchange) (s : StockSaleSeries304) (issu
     if !targets.isEmpty && ((!owned.isEmpty && !retained.contains p.id) || (retained.contains p.id && attributed.value.owned == 0) ||
         votes owned * attributed.votes.outstanding > votes x.holdings * attributed.votes.owned) then throw invalid
     if !cashSeller then
-      if p.cash+p.otherBoot+p.debt+p.deductibleDebt+p.services+p.nonsecurityClaim+p.accruedInterest+
+      let nonStock := p.cash+p.otherBoot+p.debt+p.deductibleDebt
+      if (!targets.isEmpty && (nonStock > 0 || p.expenseSchedule.isSome)) ||
+          p.services+p.nonsecurityClaim+p.accruedInterest+
           p.nonqualifiedPreferred+rightsValue p > 0 || !p.preferredIssues.isEmpty || p.purchaseNote.isSome ||
-          p.issuerDebtFacts.isSome || p.expenseSchedule.isSome || !(p.earnouts.getD []).isEmpty then throw combinedIssue
-      if p.stockValue != (p.lots.map (·.value)).sum || owned.isEmpty || (!targets.isEmpty && !retained.contains p.id) then throw invalid
+          p.issuerDebtFacts.isSome || !(p.earnouts.getD []).isEmpty then throw combinedIssue
+      if p.stockValue == 0 || p.stockValue + nonStock != (p.lots.map (·.value)).sum || owned.isEmpty ||
+          (!targets.isEmpty && !retained.contains p.id) then throw invalid
     return targets.map fun l => (p.id,l.id)
   return ⟨lots.flatten,retained,s.issuerBlocks,s.acquirerBlocks⟩
 
@@ -11290,9 +11297,10 @@ private def assessCashNoncorporatePurchases (x : Exchange) (terms : List CashNon
     let investment := if !possible.isEmpty && existingAssets.isEmpty then
       {remaining.investment with existingPoolDiversifies := none} else remaining.investment
     captureLeg (assessHistoricalSurrender {remaining with existingAssets,investment})
+  let table ← if others.isEmpty then pure [] else checkedFormationHoldings remaining
   let pendingPortfolio := FormationResult.undeterminedLeg cashNoncorporatePortfolio
   let companion ← if others.isEmpty then pure (.otherTreatment "§351(a): no separate stock exchange")
-    else if possible.isEmpty || !controls participants x.holdings || portfolioBound then assess []
+    else if possible.isEmpty || !controls participants table || portfolioBound then assess []
     else if possible.length ≤ 4 then do
       -- A small portfolio can be decided by comparison of every feasible
       -- retained subset through assessment, including the RIC and plan tests.
