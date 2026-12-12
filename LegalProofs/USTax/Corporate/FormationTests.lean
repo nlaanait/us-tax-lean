@@ -2847,4 +2847,44 @@ theorem barter_withCorporateDistribution_settled :
     barterDistributionKey barterDistributionCase = true := by
   cbv
 
+private def deductibleNoteCase (basis : Nat) (exc : Option Bool) : Exchange :=
+  let note : PurchaseNote := {
+    due := 20300630, useProposed351 := true,
+    lots := [⟨0, 20, 10, 0, 0, 0, .eligible, [⟨20260630, 20, 0⟩], none⟩] }
+  let seller : Transferor := {
+    id := 0, lots := [asset 0 100 basis], stockValue := 70, otherBoot := 20,
+    deductibleDebt := 10, transferredBusinessException := exc,
+    purchaseNote := some note }
+  { date := 20250630, parties := [seller], holdings := [⟨0, 0, 80, 1⟩, ⟨1, 0, 20, 1⟩] }
+
+private def deductibleNoteSettledKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [q]) =>
+    match q.lots, q.installment with
+    | [l], [n] =>
+      match n.years with
+      | [y0, y1] =>
+        l.recognized == 0 && l.corporateBasis == 40 && q.aggregateStockBasis == 40 &&
+        n.issueNoteBasis == 0 && y0.gain == 0 && y1.gain == 20 &&
+        y0.corporateBasisBeforeRecovery == some 40 &&
+        y1.corporateBasisBeforeRecovery == some 60
+      | _ => false
+    | _, _ => false
+  | _ => false
+
+private def deductibleNotePendingKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualifiedGainPending [q] _) =>
+    q.settlementReview.code == "qualifiedInstallment"
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A single-parcel §351 installment exchange with `basis ≤ stockValue`, no counted debt,
+and a §357(c)(3) deductible liability settles cleanly under the 1984 proposed method, while
+`basis > stockValue` stays on the `qualifiedInstallment` pending boundary. -/
+theorem qualifiedInstallment_withDeductibleDebt_settled :
+    deductibleNoteSettledKey (deductibleNoteCase 40 none) = true ∧
+    deductibleNotePendingKey (deductibleNoteCase 80 (some true)) = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

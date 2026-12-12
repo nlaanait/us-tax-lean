@@ -13025,6 +13025,22 @@ def check_purchase_notes(executable: Path) -> None:
         dict(year=2025,principal=11*u,interestIncome=5*u,remainingPrincipal=29*u),
         dict(year=2027,principal=29*u,interestIncome=2*u,remainingPrincipal=0),
     ])], pending
+    # A single domestic parcel with basis <= stock FMV, no counted debt, and a
+    # §357(c)(3) deductible liability settles under the 1984 proposed method.
+    ded_note = lot_terms(20, 10, receipts=[receipt(2026, 20)])
+    ded_settled = run(100, 40, ded_note, stock=70, owned=80, proposal=True, debt=0, deductibleDebt=10, cash=0)
+    assert ded_settled["status"] == "qualified", ded_settled
+    dq, = ded_settled["postings"]
+    dn, = dq["installment"]
+    assert dn["method"] == "proposed351_1984" and dn["issueNoteBasis"] == 0, dn
+    assert (dq["lots"][0]["recognized"], dq["lots"][0]["corporateBasis"], dq["aggregateStockBasis"]) == (0, 40, 40), dq
+    assert [y["gain"] for y in dn["years"]] == [0, 20], dn
+    assert [y["corporateBasisBeforeRecovery"] for y in dn["years"]] == [40, 60], dn
+    # Basis exceeding stock FMV stays open under Proposed Reg. §1.453-1(f)(3)(ii).
+    ded_open = run(100, 80, ded_note, stock=70, owned=80, proposal=True,
+                   debt=0, deductibleDebt=10, cash=0, transferredBusinessException=True)
+    assert ded_open["status"] == "qualifiedGainPending", ded_open
+    assert ded_open["pendingPostings"][0]["settlementReview"]["code"] == "qualifiedInstallment", ded_open
     # Ratable closing cash across $50/$100 property requires thirds. The
     # independent receipt amounts use the same scaled monetary unit exactly.
     lot = base["lots"][0]

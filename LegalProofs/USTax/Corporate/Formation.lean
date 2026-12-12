@@ -2671,8 +2671,10 @@ private def finishSettlement (date : Nat) (t : Transferor) (redeemedLot : Option
       let excess := t.debt - basis
       let coveredExcess := excess > 0 && t.lots.length == 1 && cross.isEmpty &&
         l.recapture == 0 && l.qualifyingDebt == t.debt && l.otherDebt == 0
+      let coveredDeductible := t.deductibleDebt > 0 && t.lots.length == 1 &&
+        t.debt == 0 && asset.basis ≤ t.stockValue && reduction == 0 && cross.isEmpty
       let recognizedBoot := r.recognized - (if coveredExcess then excess else 0)
-      if !n.useProposed351 || t.deductibleDebt > 0 || t.avoidance || redeemedLot.isSome ||
+      if !n.useProposed351 || (t.deductibleDebt > 0 && !coveredDeductible) || t.avoidance || redeemedLot.isSome ||
           recognizedBoot > lotBoot || asset.basis > asset.value ||
           (!coveredExcess && (excess > 0 || l.qualifyingDebt+l.otherDebt > asset.basis)) then
         throw qualifiedNoteIssue
