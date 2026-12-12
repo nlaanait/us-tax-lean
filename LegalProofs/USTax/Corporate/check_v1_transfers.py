@@ -683,7 +683,7 @@ def check_v1_transfers(executable: Path):
             result = run([a25, seller], downstream, bindingOldShareSale=downstream_sale,
                          distributions=scheduled, audit=True, **binding)
             if not source:
-                assert result["code"] == "bindingOldShareSaleInteraction", result
+                assert (result["kind"], result["code"]) == ("missing", "bindingDistributionSource"), result
             else:
                 assert result["status"] == "qualified", result
                 trace = result["postings"][0]["section351Trace"]["control"]
@@ -868,6 +868,12 @@ def check_v1_transfers(executable: Path):
         assert (barter_row["owner"],barter_row["surrenderedLot"],barter_row["receivedLot"]) == (8,81,82)
         assert Fraction(barter_row["transferor"]["recognized"],units) == 60
         assert Fraction(barter_row["corporation"]["recognized"],units) == 50
+    warrant_seller = dict(seller,stockValue=75,issuedClasses=[dict(b20["issuedClasses"][0],value=75)],
+                          issuerPurchaseRights=dict(stockRights=0,warrants=5))
+    warrant_sale = dict(approval,preIssueHoldings=[holding(1,4),holding(2,8)])
+    warrant_register = [holding(0,25),holding(1,21),holding(2,8),holding(3,3)]
+    composed_rights = run([a25,warrant_seller],warrant_register,bindingOldShareSale=warrant_sale,**binding)
+    assert composed_rights["status"] == "qualified" and gain(composed_rights,1) == 5, composed_rights
 
     # The one valued property absorbs all preferred and other boot.
     preferred = dict(b20,stockValue=75,nonqualifiedPreferred=5,
@@ -1397,6 +1403,22 @@ def check_v1_transfers(executable: Path):
             invalid = run(people,final_register,
                           bindingNewShareSale=dict(record,originalIssueHoldings=bad_vote_issue),**binding)
             assert (invalid["kind"],invalid["code"]) == ("invalid","bindingNewShareSaleLedger"), invalid
+    dist_delivery = dict(corporateTransferor=0,shareholder=4,stockClass=0,shares=5)
+    delivered_final = [holding(0,20),holding(4,5),holding(1,2,stock_class=1),holding(2,3),
+                       holding(1,80,stock_class=3,votes=0),holding(3,20,stock_class=3,votes=0)]
+    dist_old = [holding(1,80,stock_class=3,votes=0),holding(2,3)]
+    dist_issue = [holding(0,25),holding(1,2,stock_class=1),holding(2,3),holding(1,100,stock_class=3,votes=0)]
+    dist_sale = dict(sale=dict(new_cash_sale,preIssueHoldings=dist_old),
+                     originalIssueHoldings=dist_issue,priceEvidence="issueFairValue")
+    dist_new = run([a25,new_holder],delivered_final,audit=True,bindingNewShareSale=dist_sale,
+                   distributions=[dist_delivery],**binding)
+    assert dist_new["status"] == "qualified" and gain(dist_new,0) == 0, dist_new
+    over_dist = [dict(corporateTransferor=1,shareholder=4,stockClass=3,shares=1)]
+    over_final = [holding(0,25),holding(1,2,stock_class=1),holding(2,3),holding(4,1,stock_class=3,votes=0),
+                  holding(1,79,stock_class=3,votes=0),holding(3,20,stock_class=3,votes=0)]
+    over_res = run([a25,new_holder],over_final,bindingNewShareSale=dist_sale,
+                   distributions=over_dist,**binding)
+    assert (over_res["kind"],over_res["code"]) == ("invalid","distributedIssueShares"), over_res
     zero_sale_holder = dict(b20,zeroValueFacts=[
         dict(lot=1,title={"exchangedForStock":dict(stockClass=3,shares=1)}),
         dict(lot=3,title={"exchangedForStock":dict(stockClass=1,shares=1)})])

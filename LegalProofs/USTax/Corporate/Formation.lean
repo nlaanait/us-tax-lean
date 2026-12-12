@@ -3249,6 +3249,9 @@ theorem undoShareholderDelivery_overlap (held : Holding) (old issued : Nat)
     (undoShareholderDelivery held issued).votesPerShare = held.votesPerShare := by
   simp [undoShareholderDelivery, total]
 
+private def distributedIssueSharesIssue := review .invalid "distributedIssueShares" "§351(c)(1)"
+  "the total deliveries of identified new stock exceed the shares of that class received in this exchange"
+
 private def controlTable (x : Exchange) : Except FormationReview (List Holding) := do
   if let some table := x.qualified355ControlTable then
     if !x.distributions.isEmpty then throw (review .invalid "conflictingControlTables" "§351(c)" "choose one §351(c) adjustment")
@@ -3270,8 +3273,7 @@ private def controlTable (x : Exchange) : Except FormationReview (List Holding) 
         let delivered := x.distributions.filter fun row => row.corporateTransferor == p.id &&
           row.stockClass == d.stockClass
         if (delivered.map (·.shares)).sum > (issued.map (·.shares)).sum then
-          throw (review .invalid "distributedIssueShares" "§351(c)(1)"
-            "the total deliveries of identified new stock exceed the shares of that class received in this exchange")
+          throw distributedIssueSharesIssue
     let some held := table.find? (fun h => h.owner == d.shareholder && h.stockClass == d.stockClass)
       | throw (review .invalid "missingDistributedClass" "§351(c)(1)" "distributed class absent from shareholder's holdings")
     if held.shares < d.shares then throw (review .invalid "excessDistribution" "§351(c)(1)" "distribution exceeds shareholder holdings")
@@ -4075,7 +4077,9 @@ private def bindingIssueEntry (register : List Holding) (owner : Nat)
 
 private def bindingIssueEntries (register : List Holding) (parties : List Transferor) :
     List Holding :=
-  (parties.flatMap fun p => p.propertyIssueClasses.map (bindingIssueEntry register p.id)).reverse
+  (parties.flatMap fun p =>
+    (p.propertyIssueClasses ++ p.preferredIssues.map (·.toIssuedClass)).map
+      (bindingIssueEntry register p.id)).reverse
 
 private theorem bindingNewSaleSource (parties : List Transferor) (prior original : List Holding)
     (sale : BindingOldShareSale) (seller : Transferor) (block : IssuedClass)
@@ -4091,7 +4095,7 @@ private theorem bindingNewSaleSource (parties : List Transferor) (prior original
     apply List.mem_append_right
     simp only [bindingIssueEntries, List.mem_reverse, List.mem_flatMap]
     exact ⟨seller, List.mem_of_find?_eq_some ownerFound,
-      List.mem_map.mpr ⟨block,List.mem_of_find?_eq_some blockFound,rfl⟩⟩
+      List.mem_map.mpr ⟨block, List.mem_append_left _ (List.mem_of_find?_eq_some blockFound), rfl⟩⟩
   obtain ⟨source,found,enough⟩ := bindingOriginalRegisterCoversIssue _ original _ matched member
     (show 0 < block.shares from Nat.lt_of_lt_of_le positive withinBlock)
   exact ⟨source, by simpa [bindingHoldingKey,bindingIssueEntry,owner,cls] using found,
@@ -4130,10 +4134,13 @@ party to the identified purchase of old or newly issued stock. -/
 private def independentBindingBarter (s : BindingOldShareSale) (p : Transferor) : Bool :=
   p.id != s.seller && p.id != s.buyer && (p.propertyBarters.getD []).length > 0 && ordinaryBarter p
 
+private def bindingOldShareIssueTraceIssue := review .missing "bindingOldShareIssueTrace" "§351(a), §368(c)"
+  "document each transferor's new stock separately from prior shares and reconcile its issue value"
+
 /-- Reconcile the integrated ownership register from the prior holdings, actual
 new issue, and separately settled owner-to-owner transfer. -/
 private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
-    (newIssue : Option BindingNewShareSale := none) :
+    (newIssue : Option BindingNewShareSale := none) (afterPreferred : Bool := false) :
     Except FormationReview Unit := do
   validateExchangeContext x
   let invalidNew := review .invalid "bindingNewShareSaleLedger" "§351(a), §368(c)"
@@ -4149,33 +4156,14 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
   -- stock received in the exchange. The settled purchase of old stock still
   -- belongs in the buyer's register. A distributor that also gets shares
   -- of the same class must trace its delivery to its own issuer allotment.
-  let tracedDistribution := !x.distributions.isEmpty && newIssue.isNone &&
-    x.distributions.all (fun d =>
-      x.parties.any (fun p => p.id == d.corporateTransferor &&
-        p.issuedClasses.any (fun r => r.stockClass == d.stockClass)) &&
-      (!x.distributions.any (fun other => other.shareholder == d.corporateTransferor &&
-        other.corporateTransferor != d.corporateTransferor && other.stockClass == d.stockClass) ||
-        d.ownIssueSource.any (fun ref => !ref.trimAscii.isEmpty)))
-  if x.foreignParty || x.international.isSome || x.foreignAssetTransfer.isSome ||
-      x.awardPropertySubscription.isSome || x.recordHoldingsForAwards.isSome ||
-      x.priorShareSurrender.isSome || x.surrenderIssuerNewShares.isSome ||
-      x.bankruptcyStockForDebt || x.reorganizationPlan || x.assetPlan.isSome ||
-      x.forwardTriangularMerger.isSome || x.relatedAcquisition.isSome || x.stockSaleSeries.isSome ||
-      !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
-      (!x.distributions.isEmpty && !tracedDistribution) || x.qualified355ControlTable.isSome ||
-      x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
-      x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
-      x.soleOwnerContribution.isSome || x.soleOwnerFixedSenior.isSome || x.preferredTransition.isSome ||
-      x.parties.any (fun p => p.operatingPurchaseDebt.isSome || (p.propertyBarters.isSome && !independentBindingBarter s p) ||
-        p.issuerDebtFacts.isSome || p.datedSecurity.isSome || p.continuingCouponPayments.isSome || (p.zeroValueFacts.getD []).any (fun f => match f.title with
-          | .abandoned .. => true
-          | _ => false) ||
-        p.services + p.nonsecurityClaim + p.accruedInterest + p.nonqualifiedPreferred != 0 ||
-        !(p.restrictedServiceAwards.getD []).isEmpty || !p.preferredIssues.isEmpty || p.issuerPurchaseRights.isSome ||
-        p.purchaseNote.isSome || !(p.earnouts.getD []).isEmpty) then
-    throw (review .gap "bindingOldShareSaleInteraction" "§351(a), §368(c)"
-      "reconcile the settled old-share purchase with the other regime, or identify the independent current-issue source of each overlapping delivery")
-  if tracedDistribution then
+  let overlappingDistribution := fun (d : ShareDistribution) =>
+    x.distributions.any fun other =>
+      other.shareholder == d.corporateTransferor && other.corporateTransferor != d.corporateTransferor &&
+        other.stockClass == d.stockClass
+  if x.distributions.any (fun d => overlappingDistribution d && !d.ownIssueSource.any (fun ref => !ref.trimAscii.isEmpty)) then
+    throw (review .missing "bindingDistributionSource" "§351(c)(1), Reg. §1.1012-1(c)"
+      "identify the independent current-issue source of each overlapping §351(c) share distribution")
+  if !x.distributions.isEmpty then
     -- Reversal can remove an entire shareholder row. Check its actual
     -- voting rights before it disappears from the adjusted register.
     let _ ← checkedFormationHoldings {x with distributions := []}
@@ -4185,14 +4173,25 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
   let old := s.preIssueHoldings
   if !(old.map key).Nodup || old.any (·.shares == 0) then throw (if newIssue.isSome then invalidNew else invalidOld)
   for p in x.parties do
-    if p.issuedClasses.isEmpty && p.stockValue > 0 then
-      throw (review .missing "bindingOldShareIssueTrace" "§351(a), §368(c)"
-        "document each transferor's new stock separately from prior shares and reconcile its issue value")
+    let untracedNonProperty :=
+      p.services + p.nonsecurityClaim + p.accruedInterest + p.datedSecurity.elim 0 (·.principalStock) > 0 ||
+      (!afterPreferred && p.nonqualifiedPreferred > 0 && p.preferredIssues.isEmpty) ||
+      !(p.restrictedServiceAwards.getD []).isEmpty ||
+      p.continuingCouponPayments.isSome
+    if (p.issuedClasses.isEmpty && p.stockValue > 0) || untracedNonProperty then
+      throw bindingOldShareIssueTraceIssue
     if (p.issuedClasses.map (·.value)).sum != p.stockValue ||
         !(p.issuedClasses.map (·.stockClass)).Nodup ||
-        p.issuedClasses.any (fun r => r.shares == 0 || r.value == 0) then throw (if newIssue.isSome then invalidNew else invalidOld)
+        p.issuedClasses.any (fun r => r.shares == 0 || r.value == 0) ||
+        !(p.preferredIssues.map (·.stockClass)).Nodup ||
+        p.preferredIssues.any (fun r => r.shares == 0 || r.value == 0 ||
+          p.issuedClasses.any (·.stockClass == r.stockClass)) then
+      throw (if newIssue.isSome then invalidNew else invalidOld)
     validateZeroShareTrace p issue true true
     for r in p.propertyIssueClasses do
+      if (issue.find? (fun h => key h == (p.id,r.stockClass))).isNone then
+        throw (if newIssue.isSome then invalidNew else invalidOld)
+    for r in p.preferredIssues do
       if (issue.find? (fun h => key h == (p.id,r.stockClass))).isNone then
         throw (if newIssue.isSome then invalidNew else invalidOld)
   let issues := bindingIssueEntries issue x.parties
@@ -4220,6 +4219,10 @@ private def validateBindingShareSale (x : Exchange) (s : BindingOldShareSale)
       let block := validated.val
       let within ← if h : s.shares > block.shares then throw invalidNew
         else pure (⟨h⟩ : PLift _)
+      if !x.distributions.isEmpty then
+        let distributed := (x.distributions.filter (fun d =>
+          d.corporateTransferor == s.seller && d.stockClass == s.stockClass) |>.map (·.shares)).sum
+        if distributed + s.shares > block.shares then throw distributedIssueSharesIssue
       let invalidPrice := review .invalid "bindingNewSharePrice" "§351(a)–(b), §1001"
         "reconcile the stipulated issue-value price or the separately documented issue value and direct cash purchase"
       match n.priceEvidence with
@@ -5085,6 +5088,10 @@ private def formDisproportionate (x : Exchange) (otherContributions : List Posit
       let n ← originalCount finalShares p.id c.stockClass transfers
       if n > 0 then issue := issue ++ [⟨c.stockClass,n,← allocate c.value n c.shares⟩]
     original := original ++ [{p with stockValue := (issue.map IssuedClass.value).sum, issuedClasses := issue}]
+  if let some s := x.bindingOldShareSale then
+    validateBindingShareSale {x with parties := original, holdings := before, founderTransfers := []} s none true
+  if let some s := x.bindingNewShareSale then
+    validateBindingShareSale {x with parties := original, holdings := before, founderTransfers := []} s.sale (some s) true
   let invalid := review .invalid "awardPriceShareEvidence" "§351(a),(d), Reg. §§1.351-1(a), 1.83-6(d)"
     "reconcile the identified common shares and distinct property and service prices with the contemporaneous tax register"
   let linkedIssue := review .gap "awardPriceLinkedClosing" "§351(a),(d), Reg. §§1.351-1(a), 1.83-6(d)"
@@ -11666,6 +11673,14 @@ def assessFormation (x : Exchange) : Except FormationReview FormationResult := d
   if x.separateContractClosings.isSome then return ← assessFormationAtKnownValues x
   if x.parties.any (fun p => p.propertyBarters.any (fun terms => terms.any (fun contract => contract.independentPrice.isSome)) &&
       !reconcilesBarterIndependentPrice p) then throw barterTrace
+  let bindingDeferred := x.successiveIssue.isSome || x.cashDebtPurchase.isSome ||
+    x.cashNoncorporateInterestPurchase.isSome || x.cashNoncorporateInterestPurchases.isSome ||
+    x.awardPropertySubscription.isSome || x.forwardTriangularMerger.isSome ||
+    x.foreignAssetTransfer.isSome || x.priorShareSurrender.isSome ||
+    x.surrenderIssuerNewShares.isSome || x.inKindRedemption.isSome ||
+    x.stockConduitRedemption.isSome || x.soleOwnerContribution.isSome ||
+    x.soleOwnerFixedSenior.isSome || x.stockSaleSeries.isSome ||
+    x.relatedAcquisition.isSome || x.reorganizationPlan || x.assetPlan.isSome
   if let some s := x.bindingOldShareSale then
     if x.bindingNewShareSale.isSome then
       throw (review .invalid "multipleBindingShareSales" "§351(a), §368(c)"
@@ -11680,9 +11695,23 @@ def assessFormation (x : Exchange) : Except FormationReview FormationResult := d
     if let some dists := x.assetPlan.bind (mergerBindingRegister x s) then
       let table ← controlTable {x with distributions := dists}
       validateBindingShareSale {x with holdings := table, reorganizationPlan := false, assetPlan := none} s
-    else validateBindingShareSale x s
+    else if !bindingDeferred then
+      if !x.founderTransfers.isEmpty then
+        if x.parties.any (fun p => p.nonqualifiedPreferred > 0 && p.preferredIssues.isEmpty) then
+          throw bindingOldShareIssueTraceIssue
+      else if !x.cashUnderwritings.isEmpty then
+        let direct ← underwritingIssuance x
+        validateBindingShareSale {direct with cashUnderwritings := []} s
+      else validateBindingShareSale x s
   if let some s := x.bindingNewShareSale then
-    validateBindingShareSale x s.sale (some s)
+    if !bindingDeferred then
+      if !x.founderTransfers.isEmpty then
+        if x.parties.any (fun p => p.nonqualifiedPreferred > 0 && p.preferredIssues.isEmpty) then
+          throw bindingOldShareIssueTraceIssue
+      else if !x.cashUnderwritings.isEmpty then
+        let direct ← underwritingIssuance x
+        validateBindingShareSale {direct with cashUnderwritings := []} s.sale (some s)
+      else validateBindingShareSale x s.sale (some s)
   let ranges := x.parties.flatMap fun p => (p.earnouts.getD []).filterMap fun e =>
     e.rightValueLower.map fun lower => (p,e,lower)
   if ranges.isEmpty then return ← assessPoolAlternatives x (assessFormationAtKnownValues x)

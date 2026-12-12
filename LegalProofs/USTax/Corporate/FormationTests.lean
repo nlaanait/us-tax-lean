@@ -2524,4 +2524,57 @@ theorem partialContract_onwardGiftAndService_settled :
      | _ => false) = true := by
   repeat (first | constructor | decide +kernel | cbv)
 
+private def bindingDistributionCase (source : Option String) : Exchange :=
+  let a : Transferor := { id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 25, 100⟩] }
+  let b : Transferor := { id := 1, lots := [asset 1 80 40], stockValue := 80, issuedClasses := [⟨0, 20, 80⟩] }
+  let old : List Holding := [⟨0, 0, 2, 1⟩, ⟨1, 0, 4, 1⟩, ⟨2, 0, 7, 1⟩]
+  let sale : BindingOldShareSale := {
+    seller := 1, buyer := 3, stockClass := 0, shares := 3, cashPaidToSeller := 12,
+    settledOn := 20250630, preIssueHoldings := old }
+  let d1 : ShareDistribution := ⟨0, 1, 0, 5, none⟩
+  let d2 : ShareDistribution := ⟨1, 3, 0, 4, source⟩
+  { date := 20250630, integration := .bindingSale, agreementDate := some 20250601,
+    parties := [a, b],
+    holdings := [⟨0, 0, 22, 1⟩, ⟨1, 0, 22, 1⟩, ⟨2, 0, 7, 1⟩, ⟨3, 0, 7, 1⟩],
+    distributions := [d1, d2],
+    bindingOldShareSale := some sale }
+
+private def bindingNewDistributionCase (distShares : Nat) : Exchange :=
+  let a : Transferor := { id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 25, 100⟩] }
+  let b : Transferor := { id := 1, lots := [asset 1 80 40], stockValue := 80, issuedClasses := [⟨0, 20, 80⟩] }
+  let old : List Holding := [⟨1, 0, 80, 1⟩, ⟨2, 0, 5, 1⟩]
+  let orig : List Holding := [⟨0, 0, 25, 1⟩, ⟨1, 0, 100, 1⟩, ⟨2, 0, 5, 1⟩]
+  let sale : BindingOldShareSale := {
+    seller := 1, buyer := 3, stockClass := 0, shares := 20, cashPaidToSeller := 80,
+    settledOn := 20250630, preIssueHoldings := old }
+  let newSale : BindingNewShareSale := ⟨sale, orig, .issueFairValue⟩
+  let holdings :=
+    if distShares == 0 then [⟨0, 0, 20, 1⟩, ⟨4, 0, 5, 1⟩, ⟨1, 0, 80, 1⟩, ⟨2, 0, 5, 1⟩, ⟨3, 0, 20, 1⟩]
+    else [⟨0, 0, 25, 1⟩, ⟨1, 0, 79, 1⟩, ⟨4, 0, distShares, 1⟩, ⟨2, 0, 5, 1⟩, ⟨3, 0, 20, 1⟩]
+  let dists :=
+    if distShares == 0 then [⟨0, 4, 0, 5, none⟩]
+    else [⟨1, 4, 0, distShares, none⟩]
+  { date := 20250630, integration := .bindingSale, agreementDate := some 20250601,
+    parties := [a, b], holdings := holdings, distributions := dists,
+    bindingNewShareSale := some newSale }
+
+set_option maxHeartbeats 1000000 in
+/-- Overlapping same-class deliveries under a binding share sale request `bindingDistributionSource`
+when `ownIssueSource` is absent and qualify once traced, while `bindingNewShareSale` composes with
+traced §351(c)(1) distributions and rejects combined over-distribution. -/
+theorem bindingShareSale_tracedDistributions :
+    (match assessFormation (bindingDistributionCase none) with
+     | .error r => r.kind == .missing && r.code == "bindingDistributionSource"
+     | _ => false) = true ∧
+    (match assessFormation (bindingDistributionCase (some "Own allotment")) with
+     | .ok (.qualified [p0, _]) => p0.lots.map (·.recognized) == [0]
+     | _ => false) = true ∧
+    (match assessFormation (bindingNewDistributionCase 0) with
+     | .ok (.qualified [p0, _]) => p0.lots.map (·.recognized) == [0]
+     | _ => false) = true ∧
+    (match assessFormation (bindingNewDistributionCase 1) with
+     | .error r => r.kind == .invalid && r.code == "distributedIssueShares"
+     | _ => false) = true := by
+  repeat (first | constructor | cbv)
+
 end Legal.USTax.Corporate.FormationTests
