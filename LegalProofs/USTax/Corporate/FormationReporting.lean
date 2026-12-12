@@ -448,15 +448,19 @@ private def separatePurchase (x : Exchange) (purchase : FormationResult) : Optio
   let l ← p.lots.find? (·.id == a.lot)
   let allCash := p.lots.length == 1 && p.cash == l.value && p.stockValue + p.otherBoot +
     p.debt + p.deductibleDebt + p.nonqualifiedPreferred == 0
+  let sold := a.lot :: a.additionalTargetLots.getD []
+  let allBlocks := a.additionalTargetLots.isSome && sold.length == p.lots.length &&
+    p.lots.all (fun lot => sold.contains lot.id) &&
+    p.stockValue + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred == 0
   let wholeNote := match purchase with
     | .relatedRedemption r => r.redemptionNote.isSome || r.deemedLotCategories.isSome
     | .taxable _ [row] =>
       a.route == .ordinary && row.owner == p.id && row.installment.any (·.lot == l.id)
     | _ => false
-  if !(a.separateCashPrice.isSome || a.separateNotePrice.isSome || (inferredWholeStockNotePrice x a).isSome || allCash || (p.lots.length == 1 && wholeNote)) then none else
+  if !(a.separateCashPrice.isSome || a.separateNotePrice.isSome || (inferredWholeStockNotePrice x a).isSome || allCash || allBlocks || (p.lots.length == 1 && wholeNote)) then none else
     let parties := x.parties.map fun t =>
       if t.id != p.id then t else
-        let lots := t.lots.filter (·.id != l.id)
+        let lots := t.lots.filter (fun lot => !sold.contains lot.id)
         {t with lots, purchaseNote := t.purchaseNote.bind (·.keepLots (lots.map (·.id)))}
     return ({x with parties, relatedAcquisition := none},p,l)
 
@@ -689,13 +693,20 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
   match purchase with
   | .relatedRedemption r =>
     if r.priority.route == .brotherSister && r.exchangeTreatment != some true then
-      let deemed : Except FormationReview StatementSet351 := match r.exchangeTreatment, r.deemedLotCategories with
-        | none, _ => .error missingDeemedCharacter
-        | _, some cs => deemedStatements x rest [(p.id,l,cs)] f denominator
+      let deemed : Except FormationReview StatementSet351 :=
+        if r.exchangeTreatment.isNone then .error missingDeemedCharacter
+        else if r.deemedTargetBlocks.isSome then do
+          let parcels ← deemedSellerParcels x p.id r
+          deemedStatements x rest parcels f denominator
             (laterMerger := companion.any (fun r => match r with
               | .directReorganization .. => true
               | _ => false))
-        | _, none => .error (r.dividendSourceReview.getD compoundReport)
+        else match r.deemedLotCategories with
+          | some cs => deemedStatements x rest [(p.id,l,cs)] f denominator
+              (laterMerger := companion.any (fun r => match r with
+                | .directReorganization .. => true
+                | _ => false))
+          | none => .error (r.dividendSourceReview.getD compoundReport)
       return match deemed with
         | .ok report => {base with deemedContribution := some report}
         | .error issue => {base with deemedReview := some issue}
@@ -1703,6 +1714,7 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     | none => settledPurchasedCouponFiling x claims low f denominator
     | some why => pendingPurchasedCouponFiling x (claims.map (·.owner)) why low high f denominator
   | .stocklessReferral _ issue .. =>
+    let x ← if x.cashUnderwritings.isEmpty then pure x else underwritingIssuance x
     if !(f.transferors.map (·.owner)).Nodup || f.transferors.any (fun t =>
         !x.parties.any (·.id == t.owner) || !validTaxpayer t.taxpayer) then throw reportIdentityIssue
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue

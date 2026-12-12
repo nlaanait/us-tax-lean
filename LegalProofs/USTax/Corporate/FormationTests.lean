@@ -4910,4 +4910,223 @@ theorem directTypeG_withDistributionAndCashUnderwriting_settled :
     directTypeGDistUWGapKey (directTypeGDistUWCase 0 6 false) = true := by
   refine ⟨?_, ?_, ?_⟩ <;> cbv
 
+private def stocklessCompanionDistUWCase (outsideShares distRecipient : Nat) : Exchange :=
+  let seller : Transferor := {
+    id := 0,
+    lots := [{ id := 0, exposure := .interest 91 10 (.otherEntity (some true)),
+               value := 400, basis := 100, acquired := 20200101 }],
+    cash := 400, stockValue := 0 }
+  let comp : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := 100, issuedClasses := [⟨0, 70, 100⟩] }
+  { date := 20250630,
+    investment := { existingPoolDiversifies := some true },
+    parties := [seller, comp],
+    holdings :=
+      if distRecipient == 5 then [⟨1, 0, 50, 1⟩, ⟨5, 0, 20, 1⟩, ⟨2, 0, 10, 1⟩, ⟨3, 0, outsideShares, 1⟩]
+      else [⟨1, 0, 50, 1⟩, ⟨2, 0, 30, 1⟩, ⟨3, 0, outsideShares, 1⟩],
+    distributions := [⟨1, distRecipient, 0, 20, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 10, 0, 10, true, false, none⟩] }
+
+private def stocklessCompTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stocklessReferral [⟨0, [0]⟩] _ (some (.taxable _ [t1, t2])) none none) =>
+    t1.owner == 1 && t1.assetResults == [(1, 60, 100)] && t2.owner == 2
+  | _ => false
+
+private def stocklessCompSplitKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stocklessReferral [⟨0, [0]⟩] _ none (some (.qualified [q1, q2])) (some (.taxable _ [t1, t2]))) =>
+    q1.owner == 1 && q1.aggregateStockBasis == 40 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 10 &&
+    t1.owner == 1 && t2.owner == 2
+  | _ => false
+
+private def stocklessCompBlockedKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stocklessReferral [⟨0, [0]⟩] _ none none none) => true
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Stockless noncorporate-interest transfers compose cleanly with disjoint
+corporate companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+qualified cash underwritings across both maximum-failure (`<80%`) and dual-portfolio
+(`>=80%`) branches, while overlapping distributions withhold companion projection. -/
+theorem stocklessCompanion_withDistributionAndCashUnderwriting_settled :
+    stocklessCompTaxKey (stocklessCompanionDistUWCase 21 5) = true ∧
+    stocklessCompSplitKey (stocklessCompanionDistUWCase 20 5) = true ∧
+    stocklessCompBlockedKey (stocklessCompanionDistUWCase 20 2) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def mergerStockPurchaseDistUWCase (outsideShares sellerId distRecipient : Nat) : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := 100, issuedClasses := [⟨0, 50, 100⟩] }
+  let seller : Transferor := {
+    id := sellerId, lots := [⟨0, .security 4 0, 10, 4, true, 20200101⟩],
+    stockValue := 0, cash := 10 }
+  let comp : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 30, issuedClasses := [⟨0, 20, 30⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := sellerId, acquirer := 9, issuer := 4, lot := 0,
+    separateCashPrice := some 10,
+    sellersInIssuer := stake304 10 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨10, 100⟩, ⟨60, 100⟩, ⟨10, 100⟩, ⟨60, 100⟩, true, false, some true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true,
+    shareholders := [{ owner := 2, sharesReceived := 50, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 100, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [target, seller, comp],
+    holdings := [⟨2, 0, 50, 1⟩, ⟨3, 0, 10, 1⟩, ⟨distRecipient, 0, 10, 1⟩, ⟨6, 0, 10, 1⟩, ⟨8, 0, outsideShares, 1⟩],
+    relatedAcquisition := some acq,
+    assetPlan := some plan,
+    distributions := [⟨3, distRecipient, 0, 10, none⟩],
+    cashUnderwritings := [⟨6, 7, 99, 10, 0, 10, true, false, none⟩] }
+
+private def mergerPurchaseDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.directReorganization m (some (.qualified [q3, q6])))) =>
+    r.exchangeTreatment == some true && r.sellerRealizedGain == some 6 &&
+    m.reorganizationType == "A" && q3.owner == 3 && q3.aggregateStockBasis == 12 &&
+    q6.owner == 6 && q6.aggregateStockBasis == 10
+  | _ => false
+
+private def mergerPurchaseDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.directReorganization m (some (.taxable _ [t3, t6])))) =>
+    r.exchangeTreatment == some true && m.reorganizationType == "A" &&
+    t3.owner == 3 && t3.assetResults == [(3, 18, 30)] && t6.owner == 6
+  | _ => false
+
+private def mergerPurchaseDistUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "reorganization"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct domestic reorganizations paired with a separate §304 cash stock
+purchase compose cleanly with disjoint corporate companion §351(c)(1) stock
+distributions and disjoint Reg. §1.351-1(a)(3) qualified cash underwritings
+across 80% and 79% control, while seller overlap preserves `reorganization`. -/
+theorem mergerAndStockPurchase_withDistributionAndCashUnderwriting_settled :
+    mergerPurchaseDistUWQualKey (mergerStockPurchaseDistUWCase 20 0 5) = true ∧
+    mergerPurchaseDistUWTaxKey (mergerStockPurchaseDistUWCase 21 0 5) = true ∧
+    mergerPurchaseDistUWGapKey (mergerStockPurchaseDistUWCase 20 5 5) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def jointNoteDistUWCase (outsideShares distRecipient : Nat) : Exchange :=
+  let n0 : FinancedLot := ⟨0, 30, 0, 0, 0, 0, .eligible, [⟨20270630, 30, 0⟩], none⟩
+  let n1 : FinancedLot := ⟨1, 20, 0, 0, 0, 0, .eligible, [⟨20270630, 20, 0⟩], none⟩
+  let seller : Transferor := {
+    id := 0,
+    lots := [⟨0, .security 4 0, 50, 10, true, 20200101⟩, asset 1 100 40],
+    stockValue := 85, cash := 15, otherBoot := 50,
+    issuedClasses := [⟨0, 50, 85⟩],
+    purchaseNote := some ⟨20270630, true, [n0, n1], some true⟩ }
+  let comp : Transferor := {
+    id := 1, lots := [asset 2 40 15], stockValue := 40, issuedClasses := [⟨0, 20, 40⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 0, lot := 0, ratableCashExchange := some true,
+    sellersInIssuer := stake304 100 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨100, 100⟩, ⟨60, 100⟩, ⟨100, 100⟩, ⟨60, 100⟩, true, true, some true, none, none⟩,
+    issuerSaleSchedule := some .uniformIssue }
+  { date := 20250630,
+    parties := [seller, comp],
+    holdings :=
+      if distRecipient == 5 then [⟨0, 0, 50, 1⟩, ⟨1, 0, 10, 1⟩, ⟨5, 0, 10, 1⟩, ⟨2, 0, 10, 1⟩, ⟨8, 0, outsideShares, 1⟩]
+      else [⟨0, 0, 60, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 10, 1⟩, ⟨8, 0, outsideShares, 1⟩],
+    relatedAcquisition := some acq,
+    distributions := [⟨1, distRecipient, 0, 10, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 20, 0, 10, true, false, none⟩] }
+
+private def jointNoteDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.qualified [q0, q1, q2])) =>
+    r.exchangeTreatment == some true && r.sellerRealizedGain == some 28 &&
+    q0.owner == 0 && q1.owner == 1 && q1.aggregateStockBasis == 15 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 20
+  | _ => false
+
+private def jointNoteDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.taxable _ [t0, t1, t2])) =>
+    r.exchangeTreatment == some true && t0.owner == 0 &&
+    t1.owner == 1 && t1.assetResults == [(2, 25, 40)] && t2.owner == 2
+  | _ => false
+
+private def jointNoteDistUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption _) (.undeterminedLeg issue)) =>
+    issue.code == "splitInstallmentNote"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Domestic §304 `jointTargetNote` exchanges compose cleanly with disjoint
+corporate companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+qualified cash underwritings across 80% and 79% control, while distribution
+overlap with the note seller preserves `splitInstallmentNote`. -/
+theorem jointTargetNote_withDistributionAndCashUnderwriting_settled :
+    jointNoteDistUWQualKey (jointNoteDistUWCase 20 5) = true ∧
+    jointNoteDistUWTaxKey (jointNoteDistUWCase 21 5) = true ∧
+    jointNoteDistUWGapKey (jointNoteDistUWCase 20 0) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def standaloneTargetDistUWCase (outsideShares : Nat) (qualified : Bool) : Exchange :=
+  let seller : Transferor := {
+    id := 0,
+    lots := [⟨0, .security 4 0, 30, 5, true, 20200101⟩,
+             ⟨1, .security 4 0, 20, 8, true, 20210101⟩],
+    cash := 50, stockValue := 0 }
+  let comp : Transferor := {
+    id := 1, lots := [asset 10 100 40], stockValue := 100, issuedClasses := [⟨0, 70, 100⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 0, lot := 0, additionalTargetLots := some [1],
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 50 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨50, 100⟩, ⟨50, 100⟩, ⟨50, 100⟩, true, false, some true, none, none⟩ }
+  { date := 20250630,
+    parties := [seller, comp],
+    holdings := [⟨0, 0, 20, 1⟩, ⟨1, 0, 50, 1⟩, ⟨5, 0, 20, 1⟩, ⟨2, 0, 10, 1⟩] ++
+      (if outsideShares > 0 then [⟨8, 0, outsideShares, 1⟩] else []),
+    relatedAcquisition := some acq,
+    distributions := [⟨1, 5, 0, 20, none⟩],
+    cashUnderwritings := [⟨2, 9, 99, 10, 0, 10, false, qualified, none⟩] }
+
+private def standaloneDistUWQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.qualified [q1, q2])) =>
+    r.exchangeTreatment == some true && r.purchasedTargetLotIds == some [0, 1] &&
+    q1.owner == 1 && q1.aggregateStockBasis == 40 &&
+    q2.owner == 2 && q2.aggregateStockBasis == 10
+  | _ => false
+
+private def standaloneDistUWTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.taxable _ [t1, t2])) =>
+    r.exchangeTreatment == some true && r.purchasedTargetLotIds == some [0, 1] &&
+    t1.owner == 1 && t1.assetResults == [(10, 60, 100)] && t2.owner == 2
+  | _ => false
+
+private def standaloneDistUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "combinedRelatedAcquisition"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Multi-block §304 `additionalTargetLots` stock sales compose cleanly with
+companion §351 exchanges carrying disjoint §351(c)(1) stock distributions and
+disjoint Reg. §1.351-1(a)(3) qualified cash underwritings across 80% and 79% control,
+while non-qualified principal underwritings preserve `combinedRelatedAcquisition`. -/
+theorem standaloneTargetBlocks_withCompanionDistributionAndCashUnderwriting_settled :
+    standaloneDistUWQualKey (standaloneTargetDistUWCase 0 true) = true ∧
+    standaloneDistUWTaxKey (standaloneTargetDistUWCase 1 true) = true ∧
+    standaloneDistUWGapKey (standaloneTargetDistUWCase 0 false) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

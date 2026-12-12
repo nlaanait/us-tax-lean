@@ -4945,6 +4945,53 @@ def check_related_and_liabilities(executable: Path) -> None:
     assert run_bundle(complete,relatedAcquisition=dict(at_control,separateCashPrice=49000),
                holdings=holdings(50))["code"] == "standaloneTargetBlocks"
 
+    # Multi-block §304 additionalTargetLots cash sales compose with companion
+    # §351 exchanges carrying disjoint §351(c)(1) stock distributions and disjoint
+    # Reg. §1.351-1(a)(3) qualified cash underwritings across both §302(a) and §301.
+    tb_comp = dict(original, id=1, lots=[dict(original["lots"][0], id=10, value=70000, basis=40000)],
+                   stockValue=70000, cash=0, issuedClasses=[dict(stockClass=0, shares=70, value=70000)])
+    tb_rep = dict(filing,
+                  transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=10+i)) for i in (0, 1, 2)],
+                  classes=[dict(stockClass=0, valuePerShare=1000, venue="neither")])
+    tb_deemed = dict(issued=[dict(owner=0, stockClass=0, shares=50, votesPerShare=1)],
+                     classes=[dict(stockClass=0, valuePerShare=1000, venue="neither")],
+                     valueDenominator=1, rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for is_sale, out_shares, through_agent in product((True, False), (0, 1), (False, True)):
+        tb_terms = dict(bundle, sellersInIssuer=control(50, 100), sellersInAcquirer=control(50, 100),
+                        acquiringAvailableEP=50000, issuingAvailableEP=0,
+                        redemption=dict(votesBefore=fraction(50), votesAfter=fraction(50),
+                                        commonBefore=fraction(50), commonAfter=fraction(50),
+                                        ownsAnyIssuerStockAfter=True, disqualifyingSeries=False,
+                                        otherExchangeGround=is_sale))
+        tb_hs = [dict(owner=0, stockClass=0, shares=20, votesPerShare=1),
+                 dict(owner=1, stockClass=0, shares=50, votesPerShare=1),
+                 dict(owner=5, stockClass=0, shares=20, votesPerShare=1),
+                 dict(owner=2, stockClass=0, shares=10, votesPerShare=1)] + (
+                     [dict(owner=8, stockClass=0, shares=out_shares, votesPerShare=1)] if out_shares else [])
+        tb_out = cli_json([executable, "--v1"], input=json.dumps(dict(
+            template, parties=[complete, tb_comp], holdings=tb_hs, relatedAcquisition=tb_terms,
+            distributions=[dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=20)],
+            cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10000, shares=10, stockClass=0,
+                                    agent=through_agent, transitory=not through_agent)],
+            reporting=tb_rep | ({} if is_sale else {"deemed304": tb_deemed}))), text=True)
+        assert tb_out["status"] == "stockPurchaseWithFormation", tb_out
+        tb_sp = tb_out["stockPurchase"]["posting"]
+        assert tb_sp["exchangeTreatment"] is is_sale and tb_sp["purchasedTargetLotIds"] == [0, 1], tb_sp
+        tb_form = tb_out["formation"]
+        assert tb_form["status"] == ("taxable" if out_shares else "qualified"), tb_form
+        assert {r["owner"] for r in tb_form["postings"]} == {1, 2}, tb_form
+        assert (tb_out["reporting"]["corporationStatement"] is not None) == (not out_shares), tb_out["reporting"]
+        assert (tb_out["reporting"]["deemedContribution"] is not None) == (not is_sale), tb_out["reporting"]
+    assert run(complete, parties=[complete, tb_comp], relatedAcquisition=dict(bundle, sellersInIssuer=control(50, 100),
+        sellersInAcquirer=control(50, 100), redemption=dict(votesBefore=fraction(50), votesAfter=fraction(50),
+            commonBefore=fraction(50), commonAfter=fraction(50), ownsAnyIssuerStockAfter=True,
+            disqualifyingSeries=False, otherExchangeGround=True)),
+        holdings=[dict(owner=0, stockClass=0, shares=20, votesPerShare=1), dict(owner=1, stockClass=0, shares=50, votesPerShare=1),
+                  dict(owner=5, stockClass=0, shares=20, votesPerShare=1), dict(owner=2, stockClass=0, shares=10, votesPerShare=1)],
+        distributions=[dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=20)],
+        cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                agent=False, transitory=False)])["code"] == "combinedRelatedAcquisition"
+
     high_basis = dict(complete,lots=[first,dict(second,basis=49000)])
     for related, anchor in product((False,True),(0,1)):
         terms = dict(bundle,lot=anchor,additionalTargetLots=[1-anchor],
@@ -7853,6 +7900,59 @@ def check_related_and_liabilities(executable: Path) -> None:
             assert rest["assetResults"] == [dict(lot=1,recognized=60000,corporateBasis=100000)]
         assert rest["installment"] == []
     assert run(financed,relatedAcquisition=dict(tagged,separateNotePrice=50000))["code"] == "financedStockTerms"
+
+    # Domestic §304 jointTargetNote (both §302(a) sale and §301 dividend) composes
+    # with disjoint companion §351(c)(1) stock distributions and disjoint qualified
+    # cash underwritings across 80%/79% control and §1.351-3 filings.
+    jn_n0 = dict(debt_stock, principal=20, receipts=[dict(paid, principal=20, interestIncome=3)])
+    jn_n1 = dict(debt_stock, lot=1, principal=15, method="electedOut", receipts=[dict(paid, principal=15, interestIncome=2)])
+    jn_seller = dict(seller, lots=[dict(stock, value=50, basis=10), dict(equipment, id=1, value=100, basis=40)],
+                     cash=15, otherBoot=35, stockValue=100, issuedClasses=[dict(stockClass=0, shares=50, value=100)],
+                     purchaseNote=dict(note, lots=[jn_n0, jn_n1]))
+    jn_comp = dict(independent, id=1, lots=[dict(equipment, id=2, value=40, basis=15)],
+                   stockValue=40, cash=0, issuedClasses=[dict(stockClass=0, shares=20, value=40)])
+    jn_rep = dict(rep, deemed304=None,
+                  transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=20+i)) for i in (0, 1, 2)],
+                  classes=[dict(stockClass=0, valuePerShare=2, venue="neither")])
+    for out_shares, through_agent in product((20, 21), (False, True)):
+        jn_acq = dict(facts, owner=0, lot=0, ratableCashExchange=True,
+                      sellersInIssuer=control(100, 100), sellersInAcquirer=control(60, 100),
+                      redemption=dict(votesBefore=fraction(100), votesAfter=fraction(60),
+                                      commonBefore=fraction(100), commonAfter=fraction(60),
+                                      ownsAnyIssuerStockAfter=True, disqualifyingSeries=True, otherExchangeGround=True),
+                      issuerSaleSchedule="uniformIssue")
+        jn_hs = [dict(owner=0, stockClass=0, shares=50, votesPerShare=1),
+                 dict(owner=1, stockClass=0, shares=10, votesPerShare=1),
+                 dict(owner=5, stockClass=0, shares=10, votesPerShare=1),
+                 dict(owner=2, stockClass=0, shares=10, votesPerShare=1),
+                 dict(owner=8, stockClass=0, shares=out_shares, votesPerShare=1)]
+        jn_out = cli_json([executable, "--v1"], input=json.dumps(dict(
+            template, parties=[jn_seller, jn_comp], holdings=jn_hs, relatedAcquisition=jn_acq,
+            distributions=[dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=10)],
+            cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=20, shares=10, stockClass=0,
+                                    agent=through_agent, transitory=not through_agent)],
+            reporting=jn_rep)), text=True)
+        assert jn_out["status"] == "stockPurchaseWithFormation", jn_out
+        assert jn_out["stockPurchase"]["posting"]["exchangeTreatment"] is True, jn_out
+        jn_form = jn_out["formation"]
+        assert jn_form["status"] == ("qualified" if out_shares == 20 else "taxable"), jn_form
+        assert {r["owner"] for r in jn_form["postings"]} == {0, 1, 2}, jn_form
+        assert (jn_out["reporting"]["corporationStatement"] is not None) == (out_shares == 20), jn_out["reporting"]
+    jn_bad = run(jn_seller, parties=[jn_seller, jn_comp],
+                 holdings=[dict(owner=0, stockClass=0, shares=60, votesPerShare=1),
+                           dict(owner=1, stockClass=0, shares=10, votesPerShare=1),
+                           dict(owner=2, stockClass=0, shares=10, votesPerShare=1),
+                           dict(owner=8, stockClass=0, shares=20, votesPerShare=1)],
+                 relatedAcquisition=dict(facts, owner=0, lot=0, ratableCashExchange=True,
+                     sellersInIssuer=control(100, 100), sellersInAcquirer=control(60, 100),
+                     redemption=dict(votesBefore=fraction(100), votesAfter=fraction(60),
+                                     commonBefore=fraction(100), commonAfter=fraction(60),
+                                     ownsAnyIssuerStockAfter=True, disqualifyingSeries=True, otherExchangeGround=True),
+                     issuerSaleSchedule="uniformIssue"),
+                 distributions=[dict(corporateTransferor=1, shareholder=0, stockClass=0, shares=10)],
+                 cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=20, shares=10, stockClass=0,
+                                         agent=True, transitory=False)])
+    assert jn_bad["formation"]["code"] == "splitInstallmentNote", jn_bad
 
     # An expressly priced stock purchase removes only its own residual class.
     # The equipment carries the business liability on the independent sale.
@@ -13380,6 +13480,54 @@ def check_assumed_expenses(executable: Path) -> None:
                 assert several["ifSeparateCashSaleAssetsExcluded"] is None
                 assert several["ifSeparateCashSaleAssetsIncluded"] is None
 
+        # Stockless noncorporate-interest transfers compose cleanly with disjoint
+        # corporate companion §351(c)(1) stock distributions and disjoint Reg. §1.351-1(a)(3)
+        # qualified cash underwritings across <80% and >=80% maximum-control branches.
+        sl_comp = dict(founder, id=1, stockValue=100, issuedClasses=[dict(stockClass=0, shares=70, value=100)])
+        sl_dist = [dict(corporateTransferor=1, shareholder=5, stockClass=0, shares=20)]
+        sl_rep = dict(filing,
+                      transferors=filing["transferors"] + [dict(owner=2, taxpayer=dict(name="UW", ownReturn=8))],
+                      classes=[dict(stockClass=0, valuePerShare=1, venue="neither")])
+        for out_shares, through_agent in product((20, 21), (False, True)):
+            sl_cap = [dict(owner=1, stockClass=0, shares=50, votesPerShare=1),
+                      dict(owner=5, stockClass=0, shares=20, votesPerShare=1),
+                      dict(owner=2, stockClass=0, shares=10, votesPerShare=1),
+                      dict(owner=3, stockClass=0, shares=out_shares, votesPerShare=1)]
+            sl_uw = [dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                          agent=through_agent, transitory=not through_agent)]
+            sl_listed = dict(opaque_equity, value=400, exposure={"interest": dict(
+                entity=91, issue=10, kind={"otherEntity": {"substantiallyAllListed": True}})})
+            sl_seller = dict(equity_sale, cash=400, lots=[sl_listed])
+            sl_out = cli_json([executable, "--v1"], input=json.dumps(dict(
+                template, parties=[sl_seller, sl_comp], holdings=sl_cap,
+                investment=diversification, distributions=sl_dist, cashUnderwritings=sl_uw,
+                reporting=sl_rep)), text=True)
+            assert sl_out["status"] == "pendingStocklessDisposition", sl_out
+            assert sl_out["reporting"]["corporationStatement"] is None, sl_out["reporting"]
+            assert sl_out["reporting"]["actualReview"]["code"] == "stocklessDisposition", sl_out["reporting"]
+            if out_shares == 21:
+                det = sl_out["determinedCompanion"]
+                assert det["status"] == "taxable" and {r["owner"] for r in det["postings"]} == {1, 2}, det
+                assert sl_out["ifSeparateCashSaleAssetsExcluded"] is None
+            else:
+                excl = sl_out["ifSeparateCashSaleAssetsExcluded"]
+                incl = sl_out["ifSeparateCashSaleAssetsIncluded"]
+                assert excl["status"] == "qualified" and {r["owner"] for r in excl["postings"]} == {1, 2}, excl
+                assert incl["status"] == "taxable" and {r["owner"] for r in incl["postings"]} == {1, 2}, incl
+        sl_bad = cli_json([executable, "--v1"], input=json.dumps(dict(
+            template,
+            parties=[dict(equity_sale, cash=400, lots=[dict(opaque_equity, value=400,
+                     exposure={"interest": dict(entity=91, issue=10, kind={"otherEntity": {"substantiallyAllListed": True}})})]),
+                     sl_comp],
+            holdings=[dict(owner=1, stockClass=0, shares=50, votesPerShare=1),
+                      dict(owner=2, stockClass=0, shares=30, votesPerShare=1),
+                      dict(owner=3, stockClass=0, shares=20, votesPerShare=1)],
+            investment=diversification,
+            distributions=[dict(corporateTransferor=1, shareholder=2, stockClass=0, shares=20)],
+            cashUnderwritings=[dict(purchaser=2, underwriter=9, cashLot=99, cash=10, shares=10, stockClass=0,
+                                    agent=True, transitory=False)])), text=True)
+        assert sl_bad["determinedCompanion"] is None and sl_bad["ifSeparateCashSaleAssetsExcluded"] is None, sl_bad
+
         # Identified buyers for the two-seller archive use the same issuer
         # portfolio. A $400 retained interest alone reaches exactly 80%.
         for price,retain,owned,reverse in product(
@@ -16491,6 +16639,56 @@ def check_direct_merger(executable: Path) -> None:
                     assetPlan=dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
                                    shareholders=[holder(2, 50, 50, [block(1, 100, 50)])]))
     assert bad_d_res["code"] == "reorganization", bad_d_res
+
+    # Direct domestic reorganizations paired with a separate §304 cash stock
+    # purchase compose with disjoint corporate companion §351(c)(1) stock
+    # distributions and disjoint Reg. §1.351-1(a)(3) qualified cash underwritings.
+    ms_rep = dict(uw_merg_rep, transferors=[
+        dict(owner=1, taxpayer=dict(name="Tgt", ownReturn=1)),
+        dict(owner=3, taxpayer=dict(name="Comp", ownReturn=3)),
+        dict(owner=6, taxpayer=dict(name="UW", ownReturn=6))])
+    ms_seller = dict(party(0, 10, 4, 0, 10), lots=[dict(
+        party(0, 10, 4, 0, 10)["lots"][0], id=0, exposure={"security": dict(issuer=4, issue=0)})])
+    ms_acq = dict(owner=0, acquirer=9, issuer=4, lot=0, separateCashPrice=10, debts=[],
+                  issuerInAcquirer=dict(votes=dict(owned=0, outstanding=100), value=dict(owned=0, outstanding=100)),
+                  sellersInIssuer=dict(votes=dict(owned=50, outstanding=100), value=dict(owned=50, outstanding=100)),
+                  sellersInAcquirer=dict(votes=dict(owned=60, outstanding=100), value=dict(owned=60, outstanding=100)),
+                  acquiringAvailableEP=0, issuingAvailableEP=0,
+                  redemption=dict(votesBefore=dict(owned=50, outstanding=100),
+                                  votesAfter=dict(owned=60, outstanding=100),
+                                  commonBefore=dict(owned=50, outstanding=100),
+                                  commonAfter=dict(owned=60, outstanding=100),
+                                  ownsAnyIssuerStockAfter=True, disqualifyingSeries=False, otherExchangeGround=True))
+    for out_shares, through_agent in product((20, 21), (False, True)):
+        ms_t = party(1, 100, 40, 100, 0)
+        ms_t["issuedClasses"] = [dict(stockClass=0, shares=50, value=100)]
+        ms_h = holder(2, 50, 0, [block(1, 100, 35)])
+        ms_c = dict(party(3, 30, 12, 30, 0), issuedClasses=[dict(stockClass=0, shares=20, value=30)])
+        ms_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                       shareholders=[ms_h])
+        ms_res = run([ms_t, ms_seller, ms_c], [ms_h], [(2, 50), (3, 10), (5, 10), (6, 10), (8, out_shares)],
+                     relatedAcquisition=ms_acq, assetPlan=ms_plan,
+                     distributions=[dict(corporateTransferor=3, shareholder=5, stockClass=0, shares=10)],
+                     cashUnderwritings=[dict(purchaser=6, underwriter=7, cashLot=99, cash=10, shares=10,
+                                             stockClass=0, agent=through_agent, transitory=not through_agent)],
+                     reporting=ms_rep, mode=("--v1",))
+        assert ms_res["status"] == "stockPurchaseWithFormation", ms_res
+        assert ms_res["stockPurchase"]["posting"]["exchangeTreatment"] is True, ms_res
+        ms_f = ms_res["formation"]
+        assert ms_f["merger"]["reorganizationType"] == "A", ms_f
+        assert ms_f["companion"]["status"] == ("qualified" if out_shares == 20 else "taxable"), ms_f
+        assert {r["owner"] for r in ms_f["companion"]["postings"]} == {3, 6}, ms_f
+        if out_shares == 20:
+            assert {s["subject"]["name"] for s in ms_res["reporting"]["transferorStatements"]} == {"Comp", "UW"}, ms_res["reporting"]
+    bad_ms = run([party(1, 100, 40, 100, 0), dict(ms_seller, id=5), d_c], [holder(2, 50, 0, [block(1, 100, 35)])],
+                 [(2, 50), (3, 10), (5, 10), (6, 10), (8, 20)],
+                 relatedAcquisition=dict(ms_acq, owner=5),
+                 assetPlan=dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                                shareholders=[holder(2, 50, 0, [block(1, 100, 35)])]),
+                 distributions=[dict(corporateTransferor=3, shareholder=5, stockClass=0, shares=10)],
+                 cashUnderwritings=[dict(purchaser=6, underwriter=7, cashLot=99, cash=10, shares=10,
+                                         stockClass=0, agent=True, transitory=False)])
+    assert bad_ms["code"] == "reorganization", bad_ms
     print("Four §356 examples, combined §351 merger, shareholder boot and 54 direct C/D priority combinations passed")
 
 
