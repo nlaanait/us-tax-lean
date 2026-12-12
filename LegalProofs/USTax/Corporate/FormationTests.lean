@@ -3599,4 +3599,200 @@ theorem continuingCouponOnly_withCashUnderwriting_settled :
     continuingCouponOnlyKey continuingCouponOnlyUnderwritingCase = true := by
   cbv
 
+private def mergerDistributionCase (targetShares : Nat) : Exchange :=
+  let cash := 100 - targetShares
+  let t : Transferor := {
+    id := 1, lots := [asset 1 100 40], stockValue := targetShares, cash := cash }
+  let h : MergerShareholder := {
+    owner := 2, sharesReceived := targetShares, cash := cash, acquirerLots := [],
+    targetProperty := [], blocks := [⟨1, 100, 35, none⟩] }
+  let c : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 30, issuedClasses := [⟨0, 30, 30⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true, shareholders := [h] }
+  { date := 20250630, reorganizationPlan := true, parties := [t, c],
+    holdings := [⟨2, 0, targetShares, 1⟩, ⟨3, 0, 20, 1⟩, ⟨5, 0, 10, 1⟩, ⟨8, 0, 100 - targetShares - 30, 1⟩],
+    distributions := [⟨3, 5, 0, 10, none⟩],
+    assetPlan := some plan }
+
+private def mergerDistQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization p (some (.qualified [q3]))) =>
+    p.reorganizationType == "A" && q3.owner == 3 && q3.aggregateStockBasis == 12
+  | _ => false
+
+private def mergerDistTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization p (some (.taxable _ [t3]))) =>
+    p.reorganizationType == "A" && t3.owner == 3
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Domestic direct Type A reorganizations compose cleanly with disjoint
+companion §351(c)(1) stock distributions across 80% and 79% restored control. -/
+theorem merger_withCompanionDistribution_settled :
+    mergerDistQualKey (mergerDistributionCase 50) = true ∧
+    mergerDistTaxKey (mergerDistributionCase 49) = true := by
+  constructor <;> cbv
+
+private def inKindDistributionCase (holderShares : Nat) : Exchange :=
+  let p0 : Transferor := {
+    id := 0, lots := [⟨0, .security 20 2, 120, 20, true, 20200101⟩],
+    stockValue := 120, issuedClasses := [⟨0, 1, 120⟩] }
+  let c : Transferor := {
+    id := 2, lots := [asset 2 400 50], stockValue := 400, issuedClasses := [⟨0, 8, 400⟩] }
+  let r : InKindRedemption := {
+    contributor := 0, departing := 1, acquirer := 10, sourceIssuer := 20, sourceIssue := 2,
+    contributedLot := 0, redeemedBlock := 32, stockClass := 0, redeemedShares := 1,
+    redeemedBasis := 50, redemptionDate := 20251231, propertyValueAtRedemption := 120,
+    character := .unresolved, attributedSharesAfter := 0, qualifies355 := false,
+    personalPurchaseObligation := false, equalizingCash := 0, companionIssueAfterSwap := some true }
+  { date := 20250630, parties := [p0, c],
+    holdings := [⟨0, 0, holderShares, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 4, 1⟩, ⟨5, 0, 4, 1⟩],
+    distributions := [⟨2, 5, 0, 4, none⟩],
+    inKindRedemption := some r }
+
+private def inKindDistQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.inKindRedemption .unresolved (some direct) (some separate) (some (.qualified [_, _]))
+      (some (.qualified [c2])) none none _) =>
+    direct.contributorRecognized == some 100 && separate.corporateGain == some 100 &&
+    c2.owner == 2 && c2.aggregateStockBasis == 50
+  | _ => false
+
+private def inKindDistTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.inKindRedemption .unresolved _ _ (some (.qualified [_, _]))
+      (some (.taxable _ [t2])) none none _) =>
+    t2.owner == 2 && t2.assetResults == [(2, 350, 400)]
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic traced in-kind redemptions compose cleanly with disjoint companion
+§351(c)(1) stock distributions across direct-swap companions (80% vs <80%) and
+the separate-steps formal issuance. -/
+theorem inKindRedemption_withCompanionDistribution_settled :
+    inKindDistQualKey (inKindDistributionCase 2) = true ∧
+    inKindDistTaxKey (inKindDistributionCase 3) = true := by
+  constructor <;> cbv
+
+private def conduitDistributionDirectCase (extraShares : Nat) : Exchange :=
+  let blocks : List ConduitStockBlock := [
+    ⟨0, 0, 1, some 50, 1⟩,
+    ⟨1, 1, 1, some 60, 1⟩,
+    ⟨2, 2, 1, none, 0⟩]
+  let p3 : Transferor := {
+    id := 3, lots := [asset 3 400 150],
+    stockValue := 400, issuedClasses := [⟨0, 16, 400⟩] }
+  let r : StockConduitRedemption := {
+    character := .shareholderExchange, acquirer := 40, stockClass := 0, sourceIssuer := 50,
+    sourceIssue := 0, sourceSharesOutstanding := 3, departing := 2,
+    redeemedBlock := 10, redeemedShares := 2, redemptionDate := 20250301,
+    blocks := blocks, equalizingCash := 0, companionIssueAfterSwap := some true }
+  let baseHoldings := [⟨0, 0, 1, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 2, 1⟩, ⟨3, 0, 10, 1⟩, ⟨6, 0, 6, 1⟩]
+  let hs := if extraShares == 0 then baseHoldings else baseHoldings ++ [⟨5, 0, extraShares, 1⟩]
+  { date := 20250228, parties := [p3],
+    holdings := hs,
+    distributions := [⟨3, 6, 0, 6, none⟩],
+    stockConduitRedemption := some r }
+
+private def conduitDistributionSeparateCase : Exchange :=
+  let blocks : List ConduitStockBlock := [
+    ⟨0, 0, 1, some 50, 1⟩,
+    ⟨1, 1, 1, some 60, 1⟩,
+    ⟨2, 2, 1, none, 0⟩]
+  let p0 : Transferor := {
+    id := 0, lots := [⟨0, .security 50 0, 100, 50, true, 20240101⟩],
+    stockValue := 100, issuedClasses := [⟨0, 1, 100⟩] }
+  let p1 : Transferor := {
+    id := 1, lots := [⟨1, .security 50 0, 100, 60, true, 20240101⟩],
+    stockValue := 100, issuedClasses := [⟨0, 1, 100⟩] }
+  let p2 : Transferor := {
+    id := 2, lots := [⟨2, .security 50 0, 100, 70, true, 20240101⟩],
+    stockValue := 100, issuedClasses := [⟨0, 2, 100⟩] }
+  let p3 : Transferor := {
+    id := 3, lots := [asset 3 400 150],
+    stockValue := 400, issuedClasses := [⟨0, 16, 400⟩] }
+  let r : StockConduitRedemption := {
+    character := .separateSteps, acquirer := 40, stockClass := 0, sourceIssuer := 50,
+    sourceIssue := 0, sourceSharesOutstanding := 3, departing := 2,
+    redeemedBlock := 10, redeemedShares := 2, redemptionDate := 20250301,
+    blocks := blocks, equalizingCash := 0 }
+  { date := 20250228, parties := [p0, p1, p2, p3],
+    holdings := [⟨0, 0, 1, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 2, 1⟩, ⟨3, 0, 10, 1⟩, ⟨6, 0, 6, 1⟩],
+    distributions := [⟨3, 6, 0, 6, none⟩],
+    stockConduitRedemption := some r }
+
+private def conduitDistQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockConduitRedemption red none (some (.qualified [c3])) none none) =>
+    red.character == .shareholderExchange && c3.owner == 3 && c3.aggregateStockBasis == 150
+  | _ => false
+
+private def conduitDistTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockConduitRedemption red none (some (.taxable _ [t3])) none none) =>
+    red.character == .shareholderExchange && t3.owner == 3 && t3.assetResults == [(3, 250, 400)]
+  | _ => false
+
+private def conduitDistSepKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockConduitRedemption red (some (.qualified [s0, s1, s2, s3])) none none none) =>
+    red.character == .separateSteps &&
+    s0.owner == 0 && s1.owner == 1 && s2.owner == 2 &&
+    s3.owner == 3 && s3.aggregateStockBasis == 150
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- Domestic traced stock-conduit (*Kuper*) redemptions compose cleanly with
+disjoint companion §351(c)(1) stock distributions across direct-companion
+(80% vs <80%) and separate-steps arms. -/
+theorem stockConduitRedemption_withCompanionDistribution_settled :
+    conduitDistQualKey (conduitDistributionDirectCase 0) = true ∧
+    conduitDistTaxKey (conduitDistributionDirectCase 1) = true ∧
+    conduitDistSepKey conduitDistributionSeparateCase = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def seriesDistributionCase (outside : Nat) : Exchange :=
+  let base := pairedDividends304
+  let snapHoldings := [⟨0, 0, 49, 1⟩, ⟨1, 0, 1, 1⟩, ⟨2, 0, 50, 1⟩]
+  let comp : Transferor := {
+    id := 3, lots := [asset 3 40000 3000], stockValue := 40000, issuedClasses := [⟨0, 400, 40000⟩] }
+  let after := snapHoldings ++ [⟨3, 0, 300, 1⟩, ⟨4, 0, 100, 1⟩] ++
+    (if outside == 0 then [] else [⟨5, 0, outside, 1⟩])
+  { base with
+    parties := base.parties ++ [comp]
+    holdings := after
+    distributions := [⟨3, 4, 0, 100, none⟩]
+    stockSaleSeries := base.stockSaleSeries.map fun s =>
+      let dated : SaleTimeline304 := {
+        snapshots := [⟨0, 20250601, s.issuerBlocks, s.acquirerBlocks, snapHoldings⟩,
+                      ⟨1, 20250602, s.issuerBlocks, s.acquirerBlocks, snapHoldings⟩]
+        finalIssuer := s.issuerBlocks, finalAcquirer := s.acquirerBlocks, years := [⟨2025, 1000, 2000⟩] }
+      { s with purchasesBeforeCompanion := some true, timeline := some dated } }
+
+private def seriesDistQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [_, _]) (.qualified [q3])) =>
+    q3.owner == 3 && q3.aggregateStockBasis == 3000
+  | _ => false
+
+private def seriesDistTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.stockSaleSeries [_, _]) (.taxable _ [t3])) =>
+    t3.owner == 3 && t3.assetResults == [(3, 37000, 40000)]
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Domestic dated §304 stock-sale series preceding an independent companion
+formation compose cleanly with disjoint companion §351(c)(1) stock
+distributions across 80% and <80% restored control. -/
+theorem stockSaleSeries_withCompanionDistribution_settled :
+    seriesDistQualKey (seriesDistributionCase 0) = true ∧
+    seriesDistTaxKey (seriesDistributionCase 1) = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests

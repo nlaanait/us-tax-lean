@@ -4194,6 +4194,40 @@ def check_authorities(executable: Path) -> None:
                      inKindRedemption=dict(facts, character="unresolved", companionIssueAfterSwap=True))
         assert uw_tax["directCompanion"]["status"] == "taxable", uw_tax
         assert uw_tax["separateFormation"]["status"] == "qualified", uw_tax
+        # Disjoint companion §351(c)(1) stock distributions also compose cleanly
+        # with both direct-swap companion and separate-steps arms.
+        dist_comp = founder(2, 400, 50, issuedClasses=[dict(stockClass=0, shares=8, value=400)])
+        dist_rep = dict(report,
+                        classes=[dict(stockClass=0, valuePerShare=50, venue="neither")],
+                        transferors=report["transferors"] + [dict(owner=2, taxpayer=dict(name="C2", ownReturn=2))])
+        dist_rows = [dict(corporateTransferor=2, shareholder=5, stockClass=0, shares=4)]
+        dist_qual = run([p, dist_comp], [], holdings=[dict(owner=0, stockClass=0, shares=2, votesPerShare=1),
+                                                      dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                                                      dict(owner=2, stockClass=0, shares=4, votesPerShare=1),
+                                                      dict(owner=5, stockClass=0, shares=4, votesPerShare=1)],
+                        distributions=dist_rows,
+                        inKindRedemption=dict(facts, character="unresolved", companionIssueAfterSwap=True),
+                        reporting=dist_rep)
+        assert dist_qual["status"] == "inKindRedemption", dist_qual
+        assert dist_qual["directCompanion"]["postings"][0]["aggregateStockBasis"] == 50, dist_qual
+        assert [r["owner"] for r in dist_qual["separateFormation"]["postings"]] == [0, 2], dist_qual
+        d_alts = dist_qual["reporting"]["redemptionAlternatives"]
+        assert [s["subject"]["name"] for s in d_alts["shareholderExchange"]["statements"]["transferorStatements"]] == ["C2"], d_alts
+        assert [s["subject"]["name"] for s in d_alts["separateSteps"]["statements"]["transferorStatements"]] == ["J", "C2"], d_alts
+        dist_tax = run([p, dist_comp], [], holdings=[dict(owner=0, stockClass=0, shares=3, votesPerShare=1),
+                                                     dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                                                     dict(owner=2, stockClass=0, shares=4, votesPerShare=1),
+                                                     dict(owner=5, stockClass=0, shares=4, votesPerShare=1)],
+                       distributions=dist_rows,
+                       inKindRedemption=dict(facts, character="unresolved", companionIssueAfterSwap=True))
+        assert dist_tax["directCompanion"]["status"] == "taxable", dist_tax
+        assert dist_tax["separateFormation"]["status"] == "qualified", dist_tax
+        bad_dist = run([p, dist_comp], [], holdings=[dict(owner=0, stockClass=0, shares=4, votesPerShare=1),
+                                                     dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                                                     dict(owner=2, stockClass=0, shares=4, votesPerShare=1)],
+                       distributions=[dict(corporateTransferor=2, shareholder=0, stockClass=0, shares=4)],
+                       inKindRedemption=dict(facts, character="unresolved", companionIssueAfterSwap=True))
+        assert bad_dist["code"] == "inKindRedemptionInteraction", bad_dist
 
     check_in_kind_redemption()
 
@@ -5934,6 +5968,48 @@ def check_related_and_liabilities(executable: Path) -> None:
         bad = with_equipment(documented,dict(rep,deemed304=mismatch))["reporting"]
         assert bad["deemedReview"]["code"]=="courtDeemedIssueSnapshot" and bad["actualReview"] is None
         assert with_equipment(series,rep)["code"]=="combinedRelatedAcquisition"
+    # Dated §304 stock-sale series before an independent companion formation
+    # also compose with disjoint companion §351(c)(1) stock distributions.
+    dist_timeline = dict(
+        snapshots=[dict(owner=i, date=20250601+i, issuerBlocks=series["issuerBlocks"],
+                        acquirerBlocks=series["acquirerBlocks"], holdings=before) for i in (0, 1)],
+        finalIssuer=series["issuerBlocks"], finalAcquirer=series["acquirerBlocks"],
+        years=[dict(year=2025, acquiringBudget=series["acquiringDividendBudget"],
+                    issuingBudget=series["issuingDividendBudget"])])
+    dist_series = dict(series, purchasesBeforeCompanion=True, timeline=dist_timeline)
+    dist_eq = dict(original, id=3, cash=0, stockValue=400000,
+                   lots=[dict(original["lots"][0], id=3, value=400000, basis=40000)],
+                   issuedClasses=[dict(stockClass=0, shares=400, value=400000)])
+    dist_rep = dict(form, classes=snap["classes"],
+                    transferors=form["transferors"]+[dict(owner=3, taxpayer=dict(name="Equipment founder", ownReturn=33))],
+                    deemed304=dict(snap, beforeCompanion=before))
+    dist_delivery = [dict(corporateTransferor=3, shareholder=4, stockClass=0, shares=150)]
+    for outsider_share in (0, 1):
+        dist_cap = before + [dict(owner=3, stockClass=0, shares=250, votesPerShare=1),
+                             dict(owner=4, stockClass=0, shares=150, votesPerShare=1)] + (
+            [dict(owner=5, stockClass=0, shares=1, votesPerShare=1)] if outsider_share else [])
+        dist_res = run(sale, parties=sellers+[dist_eq], holdings=dist_cap,
+                       distributions=dist_delivery, stockSaleSeries=dist_series, reporting=dist_rep)
+        assert dist_res["status"] == "stockPurchaseWithFormation", dist_res
+        s_map = indexed(dist_res["stockPurchase"])
+        assert [row["date"] for row in dist_res["stockPurchase"]["sellers"]] == [20250601, 20250602], dist_res["stockPurchase"]
+        assert (s_map[0]["posting"]["acquiringDividend"], s_map[0]["posting"]["issuingDividend"]) == (3000, 2000), s_map
+        assert (s_map[1]["posting"]["stockPurchaseDate"], s_map[1]["posting"]["sellerRealizedGain"]) == (20250602, 12000), s_map
+        assert dist_res["formation"]["status"] == ("taxable" if outsider_share else "qualified"), dist_res
+        dr = dist_res["reporting"]
+        assert dr["deemedReview"] is None and dr["deemedContribution"]["corporationStatement"]["property"]["other"] == dict(marketValue=5000, adjustedBasis=1000), dr
+        if not outsider_share:
+            assert dr["corporationStatement"]["property"]["other"] == dict(marketValue=400000, adjustedBasis=40000), dr
+        else:
+            assert dr["corporationStatement"] is None, dr
+    bad_dist_series = run(sale, parties=sellers+[dist_eq],
+                          holdings=[dict(owner=0, stockClass=0, shares=199, votesPerShare=1),
+                                    dict(owner=1, stockClass=0, shares=1, votesPerShare=1),
+                                    dict(owner=2, stockClass=0, shares=50, votesPerShare=1),
+                                    dict(owner=3, stockClass=0, shares=250, votesPerShare=1)],
+                          distributions=[dict(corporateTransferor=3, shareholder=0, stockClass=0, shares=150)],
+                          stockSaleSeries=dist_series)
+    assert bad_dist_series["code"] == "combinedRelatedAcquisition", bad_dist_series
 
     # A later award for one share changes 400/500 to 400/501 only when
     # the employee owns it for tax at issue. Both earlier cash sales are fixed.
@@ -15584,6 +15660,47 @@ def check_direct_merger(executable: Path) -> None:
     assert solo_uw["merger"]["reorganizationType"] == "A" and solo_uw["companion"]["status"] == "qualified", solo_uw
     sp4, = solo_uw["companion"]["postings"]
     assert (sp4["owner"], sp4["aggregateStockBasis"]) == (4, 40), sp4
+    # Domestic direct Type A and C reorganizations compose cleanly with
+    # disjoint companion §351(c)(1) stock distributions across control and §1.351-3 filings.
+    dist_merg_rep = dict(uw_merg_rep, transferors=[t for t in uw_merg_rep["transferors"] if t["owner"] in (1, 3)])
+    dist_deliveries = [dict(corporateTransferor=3, shareholder=5, stockClass=0, shares=10)]
+    for t_shares in (50, 49):
+        t_cash = 100 - t_shares
+        d_t = party(1, 100, 40, t_shares, t_cash)
+        d_h = holder(2, t_shares, t_cash, [block(1, 100, 50)])
+        d_c = dict(party(3, 30, 12, 30, 0), issuedClasses=[dict(stockClass=0, shares=30, value=30)])
+        d_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                      shareholders=[d_h])
+        d_res = run([d_t, d_c], [d_h], [(2, t_shares), (3, 20), (5, 10), (8, 100 - t_shares - 30)],
+                    distributions=dist_deliveries, assetPlan=d_plan, reporting=dist_merg_rep)
+        assert d_res["merger"]["reorganizationType"] == "A", d_res
+        if t_shares == 50:
+            assert d_res["companion"]["status"] == "qualified" and d_res["companion"]["postings"][0]["aggregateStockBasis"] == 12, d_res
+            assert {s["subject"]["name"] for s in d_res["reporting"]["transferorStatements"]} == {"Comp"}, d_res
+        else:
+            assert d_res["companion"]["status"] == "taxable" and d_res["reporting"]["code"] == "compoundReporting", d_res
+    c_d_t = party(1, 98, 40, 98, 0)
+    c_d_h = holder(2, 49, 0, [block(1, 98, 35)])
+    c_d_c = dict(party(3, 62, 12, 62, 0), issuedClasses=[dict(stockClass=0, shares=31, value=62)])
+    c_d_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                    shareholders=[c_d_h],
+                    acquisitiveTransfer=dict(substantiallyAll=True, completeDistribution=True, votingStockFor368=True,
+                                             targetGroupAfter=dict(votes=dict(owned=49, outstanding=100),
+                                                                   value=dict(owned=49, outstanding=100))),
+                    targetPreDistributionHoldings=table([(1, 49), (3, 21), (5, 10), (8, 20)]))
+    c_d_res = run([c_d_t, c_d_c], [c_d_h], [(2, 49), (3, 21), (5, 10), (8, 20)],
+                  distributions=dist_deliveries, assetPlan=c_d_plan, reporting=dist_merg_rep)
+    assert c_d_res["merger"]["reorganizationType"] == "C" and c_d_res["companion"]["status"] == "qualified", c_d_res
+    cd_rep = c_d_res["reporting"]
+    assert cd_rep.get("actualReview") is None and cd_rep["corporationStatement"] is not None, cd_rep
+    assert cd_rep["corporationStatement"]["property"]["other"] == dict(marketValue=160, adjustedBasis=52), cd_rep
+    assert {s["subject"]["name"] for s in cd_rep["transferorStatements"]} == {"Tgt", "Comp"}, cd_rep
+    bad_d_res = run([party(1, 100, 40, 50, 50), d_c], [holder(2, 50, 50, [block(1, 100, 50)])],
+                    [(2, 60), (3, 20), (8, 20)],
+                    distributions=[dict(corporateTransferor=3, shareholder=2, stockClass=0, shares=10)],
+                    assetPlan=dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                                   shareholders=[holder(2, 50, 50, [block(1, 100, 50)])]))
+    assert bad_d_res["code"] == "reorganization", bad_d_res
     print("Four §356 examples, combined §351 merger, shareholder boot and 54 direct C/D priority combinations passed")
 
 

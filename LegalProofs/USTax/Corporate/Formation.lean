@@ -7435,7 +7435,11 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       (!x.cashUnderwritings.isEmpty && (courtAssets.isSome || x.foreignParty || x.international.isSome ||
         x.cashUnderwritings.any (fun u => u.principalResale.isSome || (!u.agent && !u.transitory) ||
           u.purchaser == m.target || u.purchaser == m.acquirer || m.shareholders.any (·.owner == u.purchaser)))) ||
-      !x.distributions.isEmpty ||
+      (!x.distributions.isEmpty && (courtAssets.isSome || x.foreignParty || x.international.isSome ||
+        x.distributions.any (fun d => d.corporateTransferor == m.target || d.corporateTransferor == m.acquirer ||
+          d.shareholder == m.target || d.shareholder == m.acquirer ||
+          m.shareholders.any (fun h => h.owner == d.corporateTransferor || h.owner == d.shareholder) ||
+          x.cashUnderwritings.any (fun u => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser)))) ||
       x.qualified355ControlTable.isSome || x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
       x.integration != .independent || t.purchaseNote.isSome || t.issuerDebtFacts.isSome || t.expenseSchedule.isSome ||
       t.avoidance || !t.debtAllocation.isEmpty ||
@@ -9281,12 +9285,16 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
   -- §304 ownership. Here every seller must instead have a dated sale register.
   let separateCourtSales := court && (x.qualified355ControlTable.isSome || !x.distributions.isEmpty) &&
     s.timeline.isSome && s.purchasesBeforeCompanion == some true && group.isNone
+  let separateDistributedSales := !court && !adjustedControl && !x.distributions.isEmpty &&
+    s.timeline.isSome && s.purchasesBeforeCompanion == some true && afterIssue.isNone && group.isNone &&
+    x.distributions.all (fun d => !ids.contains d.corporateTransferor && !ids.contains d.shareholder &&
+      d.corporateTransferor != first.acquirer && d.shareholder != first.acquirer)
   let mixedSeller := x.parties.any (fun p => ids.contains p.id && p.lots.length > 1 && (s.companionParty p).isSome)
   if s.sales.any (fun a => a.potentialAcquiringSource.isSome || a.potentialIssuingSource.isSome || a.proprietaryGroup.isSome) ||
       ((mixedSeller || parties.length != ids.length) && group.isNone && s.purchasesBeforeCompanion != some true && afterIssue.isNone) || x.foreignParty ||
       x.international.isSome || x.soleOwnerContribution.isSome ||
       !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
-      ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales) ||
+      ((adjustedControl || !x.distributions.isEmpty) && !separateCourtSales && !separateDistributedSales) ||
       x.integration != .independent || s.sales.any (·.standaloneTargetBlockPrices.isSome) then throw combinedIssue
   let saleDateHoldings ← if court then do
       if !x.bankruptcyStockForDebt || s.purchasesBeforeCompanion != some true ||
@@ -9302,7 +9310,8 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
     else do
       if x.reorganizationPlan || x.assetPlan.isSome || x.bankruptcyStockForDebt || x.courtPayments.isSome ||
           x.courtG.isSome || x.courtRetainedConsideration.isSome || x.bankruptcyStockUsed.isSome then throw combinedIssue
-      if mixedSeller || s.hasTracedCompanionIssue x || afterIssue.isSome then courtOpeningHoldings x else pure x.holdings
+      if separateDistributedSales then pure []
+      else if mixedSeller || s.hasTracedCompanionIssue x || afterIssue.isSome then courtOpeningHoldings x else pure x.holdings
   if let some t := s.timeline then
     let invalidDate := review .invalid "saleTimeline304" "§304(a),(c), Reg. §1.304-2(b)"
       "identify the seller, actual closing date, physical shares and attributed ownership at each sale and at both endpoints"
@@ -9320,7 +9329,7 @@ private def assessStockSaleSeries (x : Exchange) (s : StockSaleSeries304) : Exce
           let later := s.sellsAfterIssue r.owner
           let atPurchase := if later then x.holdings else saleDateHoldings
           !calendarDate r.date || (if later then r.date < x.date else r.date > x.date) ||
-          (separateCourtSales && (r.date == x.date || !saleSnapshotCoversDirectVotes r)) ||
+          ((separateCourtSales || separateDistributedSales) && (r.date == x.date || !saleSnapshotCoversDirectVotes r)) ||
           (afterIssue.isSome && (r.holdings.length != atPurchase.length || !atPurchase.all r.holdings.contains)) ||
           !s.validTable r.issuerBlocks || !s.validTable r.acquirerBlocks || r.holdings.isEmpty ||
           !(r.holdings.map (fun h => (h.owner,h.stockClass))).Nodup ||
@@ -9829,7 +9838,12 @@ private def assessInKindRedemption (x : Exchange) (r : InKindRedemption) : Excep
       x.international.isSome || x.assetPlan.isSome || x.reorganizationPlan ||
       x.bankruptcyStockForDebt || x.courtPayments.isSome || x.courtG.isSome || x.courtTaxYears.isSome ||
       x.courtRetainedConsideration.isSome || x.bankruptcyStockUsed.isSome || x.soleOwnerContribution.isSome ||
-      !x.distributions.isEmpty || x.qualified355ControlTable.isSome || x.distributor355.isSome ||
+      (!x.distributions.isEmpty && (x.foreignParty ||
+        x.distributions.any (fun d => d.corporateTransferor == r.contributor || d.corporateTransferor == r.departing ||
+          d.corporateTransferor == r.acquirer || d.shareholder == r.contributor || d.shareholder == r.departing ||
+          d.shareholder == r.acquirer ||
+          x.cashUnderwritings.any (fun u => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser)))) ||
+      x.qualified355ControlTable.isSome || x.distributor355.isSome ||
       x.ordinary355ControlTable.isSome || !x.founderTransfers.isEmpty ||
       (!x.cashUnderwritings.isEmpty && (x.foreignParty ||
         x.cashUnderwritings.any (fun u => u.principalResale.isSome || (!u.agent && !u.transitory) ||
@@ -10162,7 +10176,11 @@ private def assessStockConduitRedemption (x : Exchange) (r : StockConduitRedempt
     x.relatedAcquisition.isNone && x.inKindRedemption.isNone && x.soleOwnerContribution.isNone &&
     x.stockSaleSeries.isNone && !x.reorganizationPlan && x.assetPlan.isNone && !x.bankruptcyStockForDebt &&
     x.courtPayments.isNone && x.forwardTriangularMerger.isNone && x.foreignAssetTransfer.isNone &&
-    x.distributions.isEmpty && x.qualified355ControlTable.isNone &&
+    (x.distributions.isEmpty || (domestic && x.distributions.all (fun d =>
+      !participants.contains d.corporateTransferor && !participants.contains d.shareholder &&
+      d.corporateTransferor != r.acquirer && d.shareholder != r.acquirer &&
+      !x.cashUnderwritings.any (fun u => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser)))) &&
+    x.qualified355ControlTable.isNone &&
     x.founderTransfers.isEmpty &&
     (x.cashUnderwritings.isEmpty || (domestic && x.cashUnderwritings.all (fun u =>
       u.principalResale.isNone && (u.agent || u.transitory) &&

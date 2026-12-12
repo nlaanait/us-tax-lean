@@ -3072,6 +3072,43 @@ def check_v1_transfers(executable: Path):
                                                  foreignScopeConfinedToLaterIssue=True))
     assert foreign_cu["directCompanion"]["code"] == "inKindRedemptionInteraction", foreign_cu
 
+    # Domestic traced stock-conduit (Kuper) redemptions also compose with
+    # disjoint companion §351(c)(1) stock distributions across direct-companion
+    # and separate-steps arms.
+    cd_parties = cu_parties[:3] + [
+        party(3, [lot(3, 400, 150)], stockValue=400,
+              issuedClasses=[dict(stockClass=0, shares=16, value=400)])
+    ]
+    cd_rep_all = dict(
+        acquirer=dict(name="AcqCorp", ownReturn=9),
+        classes=[dict(stockClass=0, venue="neither", valuePerShare=25)],
+        transferors=[dict(owner=i, taxpayer=dict(name=str(i), ownReturn=i)) for i in (0, 1, 2, 3)],
+        completeAttachmentsOn=[], rulings=[], grandfatheredAgreement=False)
+    cd_rep_dir = dict(cd_rep_all, transferors=[dict(owner=3, taxpayer=dict(name="3", ownReturn=3))])
+    cd_dist = [dict(corporateTransferor=3, shareholder=6, stockClass=0, shares=6)]
+    for extra_out in (0, 1):
+        cd_cap = [holding(0, 1), holding(1, 1), holding(2, 2), holding(3, 10), holding(6, 6)] + (
+            [holding(5, 1)] if extra_out else [])
+        res_cd_dir = run([cd_parties[-1]], cd_cap, date=20250228,
+                         distributions=cd_dist, stockConduitRedemption=cu_dir, reporting=cd_rep_dir)
+        dc = res_cd_dir["directCompanion"]
+        assert dc["status"] == ("taxable" if extra_out else "qualified"), res_cd_dir
+        assert [r["owner"] for r in dc["postings"]] == [3], dc
+        assert len(res_cd_dir["reporting"]["transferorStatements"]) == (0 if extra_out else 1), res_cd_dir["reporting"]
+
+        res_cd_sep = run(cd_parties, cd_cap, date=20250228,
+                         distributions=cd_dist, stockConduitRedemption=cu_sep, reporting=cd_rep_all)
+        sf = res_cd_sep["separateFormation"]
+        assert sf["status"] == "qualified" and [r["owner"] for r in sf["postings"]] == [0, 1, 2, 3], res_cd_sep
+        assert len(res_cd_sep["reporting"]["transferorStatements"]) == 4, res_cd_sep["reporting"]
+
+    bad_cd = run(cd_parties, [holding(0, 1), holding(1, 1), holding(2, 2), holding(3, 10), holding(6, 6)],
+                 date=20250228,
+                 distributions=[dict(corporateTransferor=3, shareholder=0, stockClass=0, shares=6)],
+                 stockConduitRedemption=dict(cu_dir, character="unresolved"))
+    assert bad_cd["directCompanion"]["code"] == "inKindRedemptionInteraction", bad_cd
+    assert bad_cd["separateFormation"]["code"] == "inKindRedemptionInteraction", bad_cd
+
     print("V1 connected transfers passed through the public CLI")
 
 

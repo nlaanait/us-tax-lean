@@ -607,7 +607,7 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
     if x.foreignParty || x.international.isSome || !sameRegister ||
         !(ordinaryA || posting.reorganizationType == "C" || posting.reorganizationType == "D") ||
         plan.targetDivisiveDistribution.any (·.jointlyQualifies) ||
-        posting.targetExchangeGain != some 0 || !controls owners issueHoldings ||
+        posting.targetExchangeGain != some 0 || !(controls owners issueHoldings || (!x.distributions.isEmpty && !qualified.isEmpty)) ||
         !issueHoldings.any (fun h => h.owner == posting.target && h.stockClass == plan.stockClass &&
           h.votesPerShare > 0) || t.stockValue == 0 ||
         (!ordinaryA && t.cash + t.otherBoot != 0) ||
