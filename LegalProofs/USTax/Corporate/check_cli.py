@@ -8765,6 +8765,29 @@ def check_zero_value_and_issuer_debt(executable: Path) -> None:
         special_debt = dict(financed_holder,avoidance=True)
         rejected = assess(terms,extra=dict(parties=[opener,special_debt]))
         assert rejected["code"] == "issuerSecurityInteraction", rejected
+        post_terms = schedule(False)
+        post_holder = dict(financed_holder, issuerDebtFacts=dict(
+            datedSecurity=post_terms, interestPreviouslyIncluded=15, excludedCancellation=0))
+        post_avoid = dict(post_holder, avoidance=True)
+        post_qual = assess(post_terms, extra=dict(parties=[opener, post_avoid]), shares=(70, 10, 20), reporting=report)
+        assert post_qual["status"] == "qualified", post_qual
+        pq_row = next(p for p in post_qual["postings"] if p["owner"] == 1)
+        assert (pq_row["lots"][0]["recognized"], pq_row["lots"][0]["corporateBasis"]) == (10, 32), pq_row
+        assert pq_row["aggregateStockBasis"] == 22, pq_row
+        pq_bond = pq_row["issuerDebt"]["security"]
+        assert (pq_bond["remainingBondBasis"], pq_bond["excludedInterestStock"], pq_bond["currentInterest"]) == (700, 100, 85), pq_bond
+        pq_stmt = next(t for t in post_qual["reporting"]["transferorStatements"] if t["subject"]["name"] == "1")
+        assert pq_stmt["property"]["recognized"] == dict(marketValue=100, adjustedBasis=22), pq_stmt
+        post_tax = assess(post_terms, extra=dict(parties=[opener, post_avoid]), shares=(69, 10, 21))
+        assert post_tax["status"] == "taxable", post_tax
+        pt_row = next(p for p in post_tax["postings"] if p["owner"] == 1)
+        assert pt_row["assetResults"] == [dict(lot=31, recognized=78, corporateBasis=100)], pt_row
+        assert pt_row["stockCost"] == 190 and pt_row["issuerDebt"]["security"]["currentInterest"] == 85, pt_row
+        post_excess = assess(post_terms, extra=dict(parties=[opener, dict(post_holder, stockValue=70, debt=30)]), shares=(70, 10, 20))
+        assert post_excess["status"] == "qualified", post_excess
+        pe_row = next(p for p in post_excess["postings"] if p["owner"] == 1)
+        assert (pe_row["lots"][0]["recognized"], pe_row["lots"][0]["corporateBasis"]) == (8, 30), pe_row
+        assert pe_row["aggregateStockBasis"] == 0 and pe_row["issuerDebt"]["security"]["currentInterest"] == 85, pe_row
         excess = assess(dict(terms,openingBasis=39))
         assert excess["review"]["code"] == "purchasedArrearsBasis"
         assert excess["excludedInterestStock"] == 60

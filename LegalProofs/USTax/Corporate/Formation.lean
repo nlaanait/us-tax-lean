@@ -2292,6 +2292,15 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
   let datedArrearsOnly := x.relatedAcquisition.isNone && s.unresolvedPurchasedClaim &&
     !x.foreignParty && x.international.isNone && x.integration == .independent &&
     statedOrdinaryIssuerPropertyPrice p
+  -- Post-purchase accrued interest on a continuing bond is statutorily
+  -- excluded non-property under §351(d)(3), so it never shares Rev. Rul. 68-55
+  -- boot allocation or §357(c) aggregate basis with the holder's separate
+  -- domestic property exchange.
+  let purePostPurchaseCoupon := x.relatedAcquisition.isNone &&
+    s.principal == .outstanding && s.purchasedArrears == 0 &&
+    !s.unresolvedPurchasedClaim && !p.nominalForQualification &&
+    p.stockValue > 0 && !p.lots.isEmpty &&
+    p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone
   if x.international.isSome || x.foreignParty || !x.founderTransfers.isEmpty || !x.cashUnderwritings.isEmpty ||
       (x.relatedAcquisition.isSome && separateSale.isNone) ||
       x.stockSaleSeries.isSome || x.assetPlan.isSome || x.courtPayments.isSome || x.reorganizationPlan ||
@@ -2299,7 +2308,7 @@ private def validateSecurity (x : Exchange) (p : Transferor) (s : DatedIssuerSec
       (p.nominalForQualification && (s.principalStock == 0 || s.purchasedArrears > 0 ||
         !p.lots.isEmpty || p.stockValue + p.cash + p.otherBoot + p.services + p.nonqualifiedPreferred +
           p.debt + p.deductibleDebt > 0)) ||
-      (!remaining.isEmpty && !separateOrdinaryStock && !datedArrearsOnly &&
+      (!remaining.isEmpty && !separateOrdinaryStock && !datedArrearsOnly && !purePostPurchaseCoupon &&
         (p.stockValue == 0 || otherCash + p.otherBoot + p.debt + p.deductibleDebt + p.nonqualifiedPreferred > 0)) then
     throw (review .gap "issuerSecurityInteraction" "§351(d)(3), §§354, 358"
       "trace the security and coupon across the connected transfers, basis allocations and competing exchange rules")

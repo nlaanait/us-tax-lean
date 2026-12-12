@@ -2577,4 +2577,59 @@ theorem bindingShareSale_tracedDistributions :
      | _ => false) = true := by
   repeat (first | constructor | cbv)
 
+private def postPurchaseCouponCase (openerShares : Nat) : Exchange :=
+  let opener : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100 }
+  let bond : DatedIssuerSecurity := {
+    instrument := 9, issuer := 12, purchasedOn := 20250101, holdingPeriodStart := 20250102,
+    openingBasis := 700, principal := .outstanding,
+    accruals := [⟨20250102, 40⟩, ⟨20250601, 60⟩],
+    marketDiscount := some (.excluded "Separate §1278 status review") }
+  let holder : Transferor := {
+    id := 1, lots := [asset 31 100 22], stockValue := 90, debt := 10, avoidance := true,
+    accruedInterest := 100,
+    issuerDebtFacts := some {
+      datedSecurity := some bond,
+      interestPreviouslyIncluded := some 15,
+      excludedCancellation := some 0 } }
+  { date := 20250630, parties := [opener, holder],
+    holdings := [⟨0, 0, openerShares, 1⟩, ⟨1, 0, 10, 1⟩, ⟨2, 0, 90 - openerShares, 1⟩] }
+
+private def postPurchaseCouponQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.qualified [_, h]) =>
+    match h.lots, h.issuerDebt with
+    | [l], some idp =>
+      match idp.security with
+      | some s =>
+        l.recognized == 10 && l.corporateBasis == 32 &&
+        h.aggregateStockBasis == 22 && h.interestConsideration == 100 &&
+        s.remainingBondBasis == 700 && s.excludedInterestStock == 100 && s.currentInterest == some 85
+      | none => false
+    | _, _ => false
+  | _ => false
+
+private def postPurchaseCouponTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxable _ [_, h]) =>
+    match h.assetResults, h.issuerDebt with
+    | [(31, 78, 100)], some idp =>
+      match idp.security with
+      | some s =>
+        h.stockCost == 190 &&
+        s.remainingBondBasis == 700 && s.excludedInterestStock == 100 && s.currentInterest == some 85
+      | none => false
+    | _, _ => false
+  | _ => false
+
+set_option maxHeartbeats 1500000 in
+/-- A pure post-purchase continuing coupon (`§351(d)(3)`) on an outstanding bond
+alongside a domestic property exchange with §357(b) avoidance debt settles cleanly at
+both 80% control (qualified, §357(b) recognition on the equipment only) and 79% control
+(taxable), preserving exact excluded-interest and remaining-bond-basis amounts. -/
+theorem postPurchaseCoupon_withAvoidanceDebt_settled :
+    postPurchaseCouponQualKey (postPurchaseCouponCase 70) = true ∧
+    postPurchaseCouponTaxKey (postPurchaseCouponCase 69) = true := by
+  constructor <;> cbv
+
 end Legal.USTax.Corporate.FormationTests
