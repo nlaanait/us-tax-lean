@@ -21,6 +21,8 @@ deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleO
 deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
 deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, AwardPriceClosingFacts, ReportingFacts
 deriving instance ToJson for ReportAmount, ReportRecognitionChoice
+deriving instance FromJson, ToJson for ParentLiquidation
+deriving instance ToJson for FailedAcquisitiveBlockPosting, FailedAcquisitiveHolderPosting
 deriving instance ToJson for ReviewKind, FormationReview, FailedAcquisitivePosting
 
 /-- Independent review must resolve three questions under §1.351-3(a)(3)(iii)
@@ -676,8 +678,16 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     | none => Json.mkObj (fields ++ [("companions",formationJson x low)])
     | some r => Json.mkObj (fields ++ [("ifNoneQualify",formationJson x low),("ifAllEligibleQualify",formationJson x r)])
   | .taxableAcquisitiveLiquidation posting =>
+    let authority := if posting.section332Parent.isSome then
+      "26 USC 331, 332, 334, 336, 337, 1001, 1012, 1032"
+      else "26 USC 331, 334(a), 336, 1001, 1012, 1032"
+    let encoded := toJson posting
+    let encoded := if posting.section332Parent.isNone then withoutKey "section332Parent" encoded else encoded
+    let encoded := if posting.section332Parent.isNone && posting.shareholderPostings.length <= 1 &&
+        posting.shareholderPostings.all (·.blocks.length <= 1) then
+      withoutKey "shareholderPostings" encoded else encoded
     Json.mkObj [("status","taxableAcquisitiveLiquidation"),
-      ("authority","26 USC 331, 334(a), 336, 1001, 1012, 1032"),("liquidation",toJson posting)]
+      ("authority",authority),("liquidation",encoded)]
   | .directReorganization posting companion =>
     let merger := Json.mkObj ([
       ("reorganizationType",toJson posting.reorganizationType),("target",toJson posting.target),

@@ -1,4 +1,5 @@
 import LegalProofs.USTax.Corporate.RelatedAcquisition
+import LegalProofs.USTax.Corporate.Liquidation
 
 namespace Legal.USTax.Corporate
 
@@ -91,7 +92,7 @@ structure FailedAcquisitiveLiquidation where
   The sole cancelled block's value includes this amount and all distributed
   cash. Purchase-date issuer share FMV is the target's separate stockValue. -/
   stockValueAtDistribution : Nat
-  soleIndividualShareholder : Nat
+  soleIndividualShareholder : Option Nat := none
   targetSolventDomesticCCorporation : Bool
   /-- No deemed asset election, special liquidation regime or related-party
   purchase changes either of the two ordinary dispositions. -/
@@ -106,6 +107,26 @@ structure FailedAcquisitiveLiquidation where
   with no separate discharge or missing opening-basis inclusion. -/
   debtTreatedAsSaleProceeds : Bool
   soldLotHistory : Option LiquidatingLotHistory := none
+  parentLiquidation : Option ParentLiquidation := none
+  allIndividualShareholders : Option Bool := none
+  deriving Repr, BEq
+
+structure FailedAcquisitiveBlockPosting where
+  block : Nat
+  value : Nat
+  basis : Nat
+  recognized : Int
+  deriving Repr, BEq
+
+structure FailedAcquisitiveHolderPosting where
+  owner : Nat
+  section332Parent : Bool
+  cashDistributed : Nat
+  issuerSharesDistributed : Nat
+  issuerStockDistributed : Nat
+  recognized : Int
+  stockBasis : Nat
+  blocks : List FailedAcquisitiveBlockPosting
   deriving Repr, BEq
 
 structure FailedAcquisitivePosting where
@@ -127,6 +148,8 @@ structure FailedAcquisitivePosting where
   issuerStockDistributed : Nat
   shareholderRecognized : Int
   shareholderStockBasis : Nat
+  section332Parent : Option Nat := none
+  shareholderPostings : List FailedAcquisitiveHolderPosting := []
   deriving Repr, BEq
 
 structure DirectAssetPlan where
