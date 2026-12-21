@@ -21,9 +21,9 @@ deriving instance FromJson, ToJson for PriorCommonBlock, FixedSeniorFacts, SoleO
 deriving instance ToJson for AddedHoldingPeriod, LiquidationProceeds, CommonCapitalBlock
 deriving instance FromJson, ToJson for ListingVenue, MixedListingRule, ReportClass, ReportTaxpayer, ReportOwner, ReportRuling, Holding, Deemed304StatementFacts, SaleReturns304, SaleClosing304, IssueStatementFacts, AwardPriceClosingFacts, ReportingFacts
 deriving instance ToJson for ReportAmount, ReportRecognitionChoice
-deriving instance FromJson, ToJson for ParentLiquidation
+deriving instance FromJson, ToJson for ParentLiquidation, LiquidatingLotHistoryKind, LiquidatingLotHistory, LiquidatingLotHistoryEntry
 deriving instance ToJson for FailedAcquisitiveBlockPosting, FailedAcquisitiveHolderPosting
-deriving instance ToJson for ReviewKind, FormationReview, FailedAcquisitivePosting
+deriving instance ToJson for ReviewKind, FormationReview, FailedAcquisitiveLotPosting, FailedAcquisitivePosting
 
 /-- Independent review must resolve three questions under §1.351-3(a)(3)(iii)
 and (b)(3)(iii): whether installment gain on post-closing collections in
@@ -686,6 +686,8 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     let encoded := if posting.section332Parent.isNone && posting.shareholderPostings.length <= 1 &&
         posting.shareholderPostings.all (·.blocks.length <= 1) then
       withoutKey "shareholderPostings" encoded else encoded
+    let encoded := if posting.lotPostings.length <= 1 then
+      withoutKey "lotPostings" encoded else encoded
     Json.mkObj [("status","taxableAcquisitiveLiquidation"),
       ("authority",authority),("liquidation",encoded)]
   | .directReorganization posting companion =>

@@ -573,10 +573,11 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
   let attachmentIssue := if !f.completeAttachmentsOn.Nodup ||
     !f.completeAttachmentsOn.all f.acquirer.returns.contains then some reportAttachmentIssue else none
   let records := {f with completeAttachmentsOn := []}
-  let screen := fun (register : Exchange) owner =>
+  let screen (register : Exchange) (owner : Nat) : Except FormationReview (Option ReportTaxpayer) := do
+    let snap ← actualIssueSnapshot register
     let supplied := f.transferors.find? (·.owner == owner)
-    if supplied.any (fun t => !validTaxpayer t.taxpayer) then .error reportIdentityIssue
-    else reportingTaxpayer register f owner
+    if supplied.any (fun t => !validTaxpayer t.taxpayer) then throw reportIdentityIssue
+    else reportingTaxpayer snap f owner
   let statementsAt := fun (register : Exchange) (additional : List OwnerReportProperty) => do
     let rows := (qualified.filter hasReportableProperty).map fun q => (q, screen register q.owner)
     let added := additional.map fun q => (q, screen register q.owner)
@@ -722,8 +723,10 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
     let units := parcelUnits rest denominator
     match c with
     | .undeterminedLeg issue => throw issue
-    | .directReorganization posting (some (.qualified qualified)) =>
-      mergerCompanionFiling actualSource posting qualified f units
+    | .directReorganization posting (some sub) =>
+      match founderIssuanceResult sub with
+      | .qualified qualified => mergerCompanionFiling actualSource posting qualified f units
+      | _ => return {toStatementSet351 := ← actualStatements actualSource c f [] units}
     | .courtPlan .. | .courtAttributeReductions .. =>
       courtFiling actualSource c f denominator
     | _ => return {toStatementSet351 := ← actualStatements actualSource c f [] units}
@@ -1179,8 +1182,10 @@ private def filingForIssuance (physical : Exchange) (result : FormationResult) (
       let basisReview := if let [row] := pending then row.basisIssue else compoundReport
       if qualified.isEmpty then throw compoundReport
       partialIssuanceStatements x qualified f (pending.map (·.owner)) basisReview units
-    | .directReorganization posting (some (.qualified qualified)) =>
-      mergerCompanionFiling x posting qualified f units
+    | .directReorganization posting (some sub) =>
+      match founderIssuanceResult sub with
+      | .qualified qualified => mergerCompanionFiling x posting qualified f units
+      | _ => directIssuanceStatements x result f units
     | .directReorganization posting none =>
       if posting.reorganizationType == "A" && x.assetPlan.any (·.targetPreDistributionHoldings.isSome) then
         mergerCompanionFiling x posting [] f units

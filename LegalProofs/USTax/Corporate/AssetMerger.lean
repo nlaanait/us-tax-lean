@@ -81,6 +81,11 @@ structure LiquidatingLotHistory where
   principalLossPurpose : Option Bool := none
   deriving Repr, BEq
 
+structure LiquidatingLotHistoryEntry where
+  lot : Nat
+  history : LiquidatingLotHistory
+  deriving Repr, BEq
+
 /-- One solvent C corporation sold property to an unrelated domestic issuer
 and then cancelled its sole domestic individual owner's shares in a complete
 2025 liquidation. The two records establish distinct taxpayer dispositions. -/
@@ -109,6 +114,7 @@ structure FailedAcquisitiveLiquidation where
   soldLotHistory : Option LiquidatingLotHistory := none
   parentLiquidation : Option ParentLiquidation := none
   allIndividualShareholders : Option Bool := none
+  soldLotHistories : Option (List LiquidatingLotHistoryEntry) := none
   deriving Repr, BEq
 
 structure FailedAcquisitiveBlockPosting where
@@ -127,6 +133,16 @@ structure FailedAcquisitiveHolderPosting where
   recognized : Int
   stockBasis : Nat
   blocks : List FailedAcquisitiveBlockPosting
+  deriving Repr, BEq
+
+structure FailedAcquisitiveLotPosting where
+  lot : Nat
+  saleAmountRealized : Nat
+  basis : Nat
+  saleRealized : Int
+  saleRecognized : Option Int
+  saleLossReview : Option FormationReview
+  acquirerCostBasis : Nat
   deriving Repr, BEq
 
 structure FailedAcquisitivePosting where
@@ -150,6 +166,7 @@ structure FailedAcquisitivePosting where
   shareholderStockBasis : Nat
   section332Parent : Option Nat := none
   shareholderPostings : List FailedAcquisitiveHolderPosting := []
+  lotPostings : List FailedAcquisitiveLotPosting := []
   deriving Repr, BEq
 
 structure DirectAssetPlan where
