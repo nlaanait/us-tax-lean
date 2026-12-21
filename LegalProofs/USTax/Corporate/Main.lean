@@ -135,7 +135,7 @@ deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, Condu
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
 deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, LiquidatingLotHistoryKind, LiquidatingLotHistory, FailedAcquisitiveLiquidation, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
-  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
+  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, ReverseTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
 deriving instance FromJson, ToJson for SuccessiveIssue, SeparateContractClosings, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
@@ -713,6 +713,15 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
       ("parent",toJson parent),("lots",toJson lots),("directSection351Exchange",toJson false),
       ("route",match issue with
         | none => toJson "§368(a)(1)(A), (a)(2)(D)"
+        | some r => reviewJson r),
+      ("targetExchangeGain",toJson (if issue.isNone then some (0 : Nat) else none)),
+      ("companion",formationJson x companion)]
+  | .reverseTriangular target mergedSubsidiary parent lots issue companion =>
+    Json.mkObj [("status","reverseTriangularMerger"),("target",toJson target),("survivor",toJson target),
+      ("mergedSubsidiary",toJson mergedSubsidiary),("parent",toJson parent),("lots",toJson lots),
+      ("directSection351Exchange",toJson false),
+      ("route",match issue with
+        | none => toJson "§368(a)(1)(A), (a)(2)(E)"
         | some r => reviewJson r),
       ("targetExchangeGain",toJson (if issue.isNone then some (0 : Nat) else none)),
       ("companion",formationJson x companion)]

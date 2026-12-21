@@ -54,7 +54,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "status", "owner", "lot", "year", "code", "kind", "route", "authority", "typeG", "character",
     "directSection351Exchange", "qualifies1031", "stockClass", "shares", "votesPerShare",
     "controlBounds", "passesWithoutPossible", "passesWithPossible", "section351c2", "passes", "section357bApplies", "issuerSecurity", "treatment", "debtor",
-    "creditor", "departing", "instrument", "recipient", "target", "survivor", "parent", "finding", "holder", "bond", "obligation",
+    "creditor", "departing", "instrument", "recipient", "target", "survivor", "mergedSubsidiary", "parent", "finding", "holder", "bond", "obligation",
     "claimStock", "earnedInterestStock", "claimAcquiredOn", "claimHoldingPeriodStart",
     "companion", "companions", "ifNoneQualify", "ifAllEligibleQualify", "remainingExchange",
     "ifHolderCounts", "ifHolderDoesNotCount", "ifControlPasses", "ifControlFails", "baseControl", "ifNoDomesticPropertyExchange",

@@ -171,6 +171,10 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           forwardTriangularMerger := x.forwardTriangularMerger.map fun m => {m with
             parentStockValue := k*m.parentStockValue, targetGrossAssetValue := k*m.targetGrossAssetValue,
             targetLots := m.targetLots.map fun l => {l with value := k*l.value, basis := k*l.basis}}
+          reverseTriangularMerger := x.reverseTriangularMerger.map fun m => {m with
+            parentStockValue := k*m.parentStockValue, bootValue := m.bootValue.map (k * ·),
+            targetGrossAssetValue := k*m.targetGrossAssetValue,
+            targetLots := m.targetLots.map fun l => {l with value := k*l.value, basis := k*l.basis}}
           foreignAssetTransfer := x.foreignAssetTransfer.map fun f => {f with
             lot := {f.lot with value := k*f.lot.value, basis := k*f.lot.basis}}
           investment := investment x.investment
