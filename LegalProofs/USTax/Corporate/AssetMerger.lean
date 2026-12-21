@@ -398,7 +398,11 @@ def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
         stockValueAtDistribution := f.stockValueAtDistribution * k
         soldLotHistory := f.soldLotHistory.map fun h => {h with
           acquisitionBasis := h.acquisitionBasis.map (k * ·)
-          acquisitionValue := h.acquisitionValue.map (k * ·)}}
+          acquisitionValue := h.acquisitionValue.map (k * ·)}
+        soldLotHistories := f.soldLotHistories.map fun hs => hs.map fun e =>
+          {e with history := {e.history with
+            acquisitionBasis := e.history.acquisitionBasis.map (k * ·)
+            acquisitionValue := e.history.acquisitionValue.map (k * ·)}}}
     shareholders := m.shareholders.map fun h => {h with
     cash := k*h.cash, ratableEP := h.ratableEP.map (k*·)
     targetProperty := h.targetProperty.map fun a => {a with value := k*a.value, basis := k*a.basis}

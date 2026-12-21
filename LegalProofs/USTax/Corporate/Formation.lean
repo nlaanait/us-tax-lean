@@ -3320,7 +3320,7 @@ def directMergerIssueHoldings (x : Exchange) (target stockClass : Nat)
     (holders : List MergerHolderPosting) : Except FormationReview (List Holding) := do
   let dists := (holders.filter (·.sharesReceived > 0)).map fun h =>
     (⟨target,h.owner,stockClass,h.sharesReceived,none⟩ : ShareDistribution)
-  controlTable {x with distributions := dists}
+  controlTable {x with distributions := dists, qualified355ControlTable := none}
 
 private def checkTransferorIds (x : Exchange) : Except FormationReview Unit := do
   if x.parties.isEmpty || !(x.parties.map (·.id)).Nodup then throw (review .invalid "transferorIdentity" "§351(a)" "invalid or duplicate transferor")
@@ -7377,15 +7377,18 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
     p.votesOwned ≤ p.votesOutstanding && p.valueOwned ≤ p.valueOutstanding &&
     p.votesOwned * 5 ≥ 4 * p.votesOutstanding && p.valueOwned * 5 ≥ 4 * p.valueOutstanding &&
     p.continuousFromPlan && p.timelyCompleteCancellation && p.paymentForStock
+  let allCash := t.stockValue == 0
   let totalShares := (m.shareholders.map (·.sharesReceived)).sum
-  if totalShares == 0 || (m.shareholders.map (·.cash)).sum != t.cash ||
+  if (if allCash then totalShares != 0 || f.stockValueAtDistribution != 0 || t.cash == 0
+      else totalShares == 0) ||
+      (m.shareholders.map (·.cash)).sum != t.cash ||
       !(m.shareholders.map (·.owner)).Nodup ||
       m.shareholders.any (fun h => h.owner == t.id || h.owner == m.acquirer ||
         h.blocks.isEmpty || !(h.blocks.map (·.block)).Nodup || h.blocks.any (·.value == 0)) then
     throw reviewFacts
   let holderSplits ← m.shareholders.mapM fun h => do
-    let hStockDist ← allocate f.stockValueAtDistribution h.sharesReceived totalShares
-    let hStockPurchase ← allocate t.stockValue h.sharesReceived totalShares
+    let hStockDist ← if allCash then pure 0 else allocate f.stockValueAtDistribution h.sharesReceived totalShares
+    let hStockPurchase ← if allCash then pure 0 else allocate t.stockValue h.sharesReceived totalShares
     let specifiedSum := (h.blocks.filterMap (·.specifiedBoot)).sum
     if (h.blocks.map (·.value)).sum != h.cash + hStockDist || specifiedSum > h.cash ||
         (h.blocks.all (·.specifiedBoot.isSome) && specifiedSum != h.cash) then
@@ -7407,14 +7410,17 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
           parent.valueOwned < parent.valueOutstanding &&
           (hP.cash + hPStockDist) * parent.valueOutstanding ==
             (t.cash + f.stockValueAtDistribution) * parent.valueOwned
-  let proRata := holderSplits.all fun (h, _, _) =>
+  let proRata := allCash || holderSplits.all fun (h, _, _) =>
     h.cash * totalShares == h.sharesReceived * t.cash
   -- Non-pro-rata multi-holder liquidation losses may implicate §336(d)(1)
   -- related-party disallowance beyond this model's pro-rata loss rule.
   if parentValid && !qualifies332 && f.stockValueAtDistribution < t.stockValue && !proRata &&
       (m.shareholders.length > 1 || parentOpt.isSome) then
     throw mergerGap
-  if !m.acquisitiveTransfer.any (fun a => a.substantiallyAll == some true && a.completeDistribution == some true) ||
+  if !m.acquisitiveTransfer.any (fun a => a.substantiallyAll.isSome && a.completeDistribution == some true) ||
+      (t.lots.any (fun l => l.basis > l.value) && m.acquisitiveTransfer.any (fun a =>
+        a.targetGroupAfter.votes.owned * 2 > a.targetGroupAfter.votes.outstanding ||
+        a.targetGroupAfter.value.owned * 2 > a.targetGroupAfter.value.outstanding)) ||
       x.parties.length != 1 || x.foreignParty || x.international.isSome || m.targetDivisiveDistribution.isSome ||
       x.forwardTriangularMerger.isSome || x.foreignAssetTransfer.isSome || x.stockSaleSeries.isSome ||
       x.bindingOldShareSale.isSome || x.inKindRedemption.isSome || x.stockConduitRedemption.isSome ||
@@ -7437,26 +7443,38 @@ private def assessFailedAcquisitive (x : Exchange) (m : DirectAssetPlan) (t : Tr
   if f.saleReference.trimAscii.toString.isEmpty || f.liquidationReference.trimAscii.toString.isEmpty ||
       !calendarDate f.liquidationDate || f.liquidationDate / 10000 != 2025 || f.liquidationDate < x.date then
     throw reviewFacts
-  let settledClass : IssuedClass := ⟨m.stockClass,totalShares,t.stockValue⟩
-  if !t.issuedClasses.isEmpty && t.issuedClasses != [settledClass] then throw reviewFacts
-  let receivedRows ← m.shareholders.filterMapM fun h => do
-    let rows := x.holdings.filter (fun row => row.owner == h.owner && row.stockClass == m.stockClass)
-    if h.sharesReceived == 0 then
-      if rows.isEmpty then return none else throw reviewFacts
-    let [row] := rows | throw reviewFacts
-    if row.shares != h.sharesReceived || row.votesPerShare == 0 then throw reviewFacts
-    return some row
-  let some firstReceived := receivedRows.head? | throw reviewFacts
-  if receivedRows.any (·.votesPerShare != firstReceived.votesPerShare) then throw reviewFacts
-  let expected := ⟨t.id, m.stockClass, totalShares, firstReceived.votesPerShare⟩ ::
-    x.holdings.filter (fun row => !(row.stockClass == m.stockClass && m.shareholders.any (·.owner == row.owner)))
-  let matchesOwnership := fun (table : List Holding) =>
-    table.length == expected.length && expected.all (table.contains ·)
-  if !(expected.map (fun h => (h.owner,h.stockClass))).Nodup ||
-      expected.any (fun h => h.shares == 0 || h.stockClass != m.stockClass ||
-        h.votesPerShare != firstReceived.votesPerShare) ||
-      !matchesOwnership f.ownershipAfterSale || m.targetPreDistributionHoldings.any (fun table => !matchesOwnership table) then
-    throw reviewFacts
+  if allCash then
+    let expected := x.holdings
+    let matchesOwnership := fun (table : List Holding) =>
+      table.length == expected.length && expected.all (table.contains ·)
+    if !t.issuedClasses.isEmpty || expected.isEmpty ||
+        !(expected.map (fun h => (h.owner,h.stockClass))).Nodup ||
+        expected.any (fun h => h.shares == 0 || h.owner == t.id || h.owner == m.acquirer ||
+          expected.any (fun k => h.stockClass == k.stockClass && h.votesPerShare != k.votesPerShare)) ||
+        !matchesOwnership f.ownershipAfterSale ||
+        m.targetPreDistributionHoldings.any (fun table => !matchesOwnership table) then
+      throw reviewFacts
+  else
+    let settledClass : IssuedClass := ⟨m.stockClass,totalShares,t.stockValue⟩
+    if !t.issuedClasses.isEmpty && t.issuedClasses != [settledClass] then throw reviewFacts
+    let receivedRows ← m.shareholders.filterMapM fun h => do
+      let rows := x.holdings.filter (fun row => row.owner == h.owner && row.stockClass == m.stockClass)
+      if h.sharesReceived == 0 then
+        if rows.isEmpty then return none else throw reviewFacts
+      let [row] := rows | throw reviewFacts
+      if row.shares != h.sharesReceived || row.votesPerShare == 0 then throw reviewFacts
+      return some row
+    let some firstReceived := receivedRows.head? | throw reviewFacts
+    if receivedRows.any (·.votesPerShare != firstReceived.votesPerShare) then throw reviewFacts
+    let expected := ⟨t.id, m.stockClass, totalShares, firstReceived.votesPerShare⟩ ::
+      x.holdings.filter (fun row => !(row.stockClass == m.stockClass && m.shareholders.any (·.owner == row.owner)))
+    let matchesOwnership := fun (table : List Holding) =>
+      table.length == expected.length && expected.all (table.contains ·)
+    if !(expected.map (fun h => (h.owner,h.stockClass))).Nodup ||
+        expected.any (fun h => h.shares == 0 || h.stockClass != m.stockClass ||
+          h.votesPerShare != firstReceived.votesPerShare) ||
+        !matchesOwnership f.ownershipAfterSale || m.targetPreDistributionHoldings.any (fun table => !matchesOwnership table) then
+      throw reviewFacts
   if controls [t.id] f.ownershipAfterSale then throw mergerGap
   if f.soldLotHistory.isSome && (t.lots.length > 1 || f.soldLotHistories.isSome) then
     throw reviewFacts
@@ -7549,9 +7567,54 @@ and its shareholders take bases by reference to their own surrendered shares.
 Reg. §1.362-4(c)(1) consequently preserves the transferred asset bases even
 when the merger also satisfies §351. Ordinary co-contributors are assessed
 using the cap table restored under §351(c)(1). -/
+private def validateDisjointMerger355 (x : Exchange) (m : DirectAssetPlan)
+    (table : List Holding) (companions : List Transferor)
+    (extraFixed : List (Nat × Nat × Nat) := []) : Except FormationReview Unit := do
+  let ok : Bool := match x.qualified355ControlTable, x.distributor355.bind (fun d => companions.find? (·.id == d)) with
+    | some special, some distParty =>
+      let dist := distParty.id
+      let completeIssue (p : Transferor) : Bool :=
+        (p.issuedClasses.map (·.value)).sum == p.stockValue &&
+          p.closingServiceIncome + p.nonqualifiedPreferred + p.nonsecurityClaim + p.accruedInterest == 0 &&
+          p.issuerDebtFacts.isNone && p.preferredIssues.isEmpty && p.issuerPurchaseRights.isNone &&
+          p.restrictedServiceAwards.isNone && p.zeroStockExchanges.isEmpty
+      let sharesIn (rows : List Holding) (cls : Nat) : Nat :=
+        ((rows.filter (·.stockClass == cls)).map (·.shares)).sum
+      let actualInTable (owner cls : Nat) : Nat :=
+        ((table.filter (fun k => k.owner == owner && k.stockClass == cls)).map (·.shares)).sum
+      let distReceived (cls : Nat) : Nat :=
+        ((distParty.issuedClasses.filter (·.stockClass == cls)).map (·.shares)).sum
+      let fixed : List (Nat × Nat × Nat) :=
+        (table.filter (·.owner == m.target)).map (fun h => (h.owner, h.stockClass, h.shares)) ++
+        (companions.filter (·.id != dist)).flatMap (fun p =>
+          p.issuedClasses.map (fun c => (p.id, c.stockClass, c.shares))) ++
+        extraFixed
+      let preservesFixed := fixed.all fun (owner, cls, _) =>
+        let count := (fixed.filterMap fun (o, c, n) => if o == owner && c == cls then some n else none).sum
+        special.any (fun h => h.owner == owner && h.stockClass == cls && count ≤ h.shares)
+      let ordOk := x.ordinary355ControlTable.all fun ord =>
+        ord.length == table.length && table.all ord.contains
+      let specialValid :=
+        !special.isEmpty &&
+        (special.map (fun h => (h.owner, h.stockClass))).Nodup &&
+        special.all (fun h => h.shares > 0 && table.any (fun k =>
+          k.stockClass == h.stockClass && k.votesPerShare == h.votesPerShare)) &&
+        (table.map (·.stockClass)).all (fun cls => sharesIn special cls == sharesIn table cls) &&
+        (special.map (·.stockClass)).all (fun cls => sharesIn special cls == sharesIn table cls) &&
+        special.all (fun h =>
+          if h.owner == dist then h.shares ≤ actualInTable dist h.stockClass + distReceived h.stockClass
+          else h.shares ≤ actualInTable h.owner h.stockClass) &&
+        preservesFixed
+      !distParty.lots.isEmpty && distParty.stockValue > 0 &&
+        companions.all (fun p => p.stockValue == 0 || completeIssue p) &&
+        ordOk && specialValid
+    | _, _ => false
+  if !ok then throw invalidOrdinaryTable
+
 private def assessMerger (x : Exchange) (m : DirectAssetPlan)
     (courtAssets : Option (List Position) := none)
-    (testCourtControlGroup : Bool := false) : Except FormationReview FormationResult := do
+    (testCourtControlGroup : Bool := false)
+    (extraFixed355 : List (Nat × Nat × Nat) := []) : Except FormationReview FormationResult := do
   validateExchangeContext x
   checkTransferorIds x
   if !x.reorganizationPlan || m.target == m.acquirer || x.parties.any (·.id == m.acquirer) ||
@@ -7596,6 +7659,15 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       !x.cashUnderwritings.any (fun u =>
         ft.payer == u.purchaser || ft.recipient == u.purchaser ||
         ft.payer == u.underwriter || ft.recipient == u.underwriter)
+  let disjointCompanion355 := courtAssets.isNone && !x.foreignParty && x.international.isNone &&
+    x.foreignAssetTransfer.isNone && x.integration == .independent &&
+    x.founderTransfers.isEmpty && x.distributions.isEmpty &&
+    x.qualified355ControlTable.isSome &&
+    x.distributor355.any fun dist =>
+      dist != m.target && dist != m.acquirer &&
+      !m.shareholders.any (·.owner == dist) &&
+      companion.any (·.id == dist) &&
+      !x.cashUnderwritings.any (fun u => u.purchaser == dist || u.underwriter == dist)
   if (courtAssets.isNone && m.commonRequirements != some true) || m.commonRequirements == some false ||
       x.relatedAcquisition.isSome || x.bankruptcyStockForDebt || x.courtG.isSome ||
       x.courtPayments.isSome || x.bankruptcyStockUsed.isSome || x.courtRetainedConsideration.isSome ||
@@ -7608,7 +7680,7 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
           d.shareholder == m.target || d.shareholder == m.acquirer ||
           m.shareholders.any (fun h => h.owner == d.corporateTransferor || h.owner == d.shareholder) ||
           x.cashUnderwritings.any (fun u => d.corporateTransferor == u.purchaser || d.shareholder == u.purchaser)))) ||
-      x.qualified355ControlTable.isSome || x.ordinary355ControlTable.isSome || x.distributor355.isSome ||
+      ((x.qualified355ControlTable.isSome || x.ordinary355ControlTable.isSome || x.distributor355.isSome) && !disjointCompanion355) ||
       x.integration != .independent || t.purchaseNote.isSome || t.issuerDebtFacts.isSome ||
       t.expenseSchedule.any (fun s => x.foreignParty || x.international.isSome ||
         t.deductibleDebt == 0 || s.avoidanceDetermination ||
@@ -7619,7 +7691,8 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       t.nonqualifiedPreferred+t.services+t.nonsecurityClaim+t.accruedInterest != 0 ||
       t.reduceStock || t.nominalForQualification || !t.preferredIssues.isEmpty ||
       (!companionBoot.isEmpty && (courtAssets.isSome || x.foreignParty ||
-        x.international.isSome || companionBoot.any (·.issuerPurchaseRights.isSome))) then throw mergerGap
+        x.international.isSome || companionBoot.any (fun p => p.issuerPurchaseRights.isSome &&
+          (tangibleBoot p > 0 || m.shareholders.any (·.owner == p.id))))) then throw mergerGap
   if let some s := t.expenseSchedule then
     validateExpenses s x.date t.deductibleDebt t.debt (t.lots.map (·.id))
   if companion.any financingLinked then
@@ -7641,7 +7714,10 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       (m.statutoryMerger == some false && m.acquisitiveTransfer.isSome && m.failedAcquisitiveLiquidation.isNone)) &&
     !x.foreignParty && x.international.isNone &&
     portfolioValue < operatingValue
-  if t.stockValue == 0 || t.lots.isEmpty || t.lots.any (fun l => l.value == 0 ||
+  let allCashLiquidation := courtAssets.isNone &&
+    m.statutoryMerger == some false && m.acquisitiveTransfer.isSome &&
+    m.failedAcquisitiveLiquidation.isSome && t.stockValue == 0
+  if (t.stockValue == 0 && !allCashLiquidation) || t.lots.isEmpty || t.lots.any (fun l => l.value == 0 ||
       !(match l.exposure with
         | .operating _ | .money => true
         | e => directPortfolio && portfolioStock e)) then throw mergerGap
@@ -7724,6 +7800,8 @@ private def assessMerger (x : Exchange) (m : DirectAssetPlan)
       reorganizationPlan := false
       assetPlan := none}
     let closing ← if baseClosing.cashUnderwritings.isEmpty then pure baseClosing else underwritingIssuance baseClosing
+    if disjointCompanion355 then
+      validateDisjointMerger355 closing m table closing.parties extraFixed355
     let evaluate := fun owners => captureLeg (
       if closing.founderTransfers.isEmpty then
         formProportionate closing (courtAssets.getD [] ++ merged) owners
@@ -7891,6 +7969,57 @@ private def mergerRelatedStockSeller (a : RelatedAcquisition) (seller : Transfer
     | _, _ => none
   else (mergerCashStockParcel seller).map (fun stock => [stock])
 
+private def splitMergerRelatedStockSeller (a : RelatedAcquisition) (seller : Transferor) :
+    Option (Transferor × Option Transferor × List Lot) :=
+  match mergerRelatedStockSeller a seller with
+  | some soldLots => some (seller, none, soldLots)
+  | none =>
+    let overlapsSold (soldIds : List Nat) : Bool :=
+      seller.debtAllocation.any (fun (id, n) => soldIds.contains id && n != 0) ||
+      (seller.earnouts.getD []).any (fun e => soldIds.contains e.lot) ||
+      (seller.zeroValueFacts.getD []).any (fun f => soldIds.contains f.lot) ||
+      (seller.propertyBarters.getD []).any (fun b => soldIds.contains b.surrenderedLot) ||
+      (seller.abandonmentDeductibleDebt.getD []).any (fun (id, n) => soldIds.contains id && n != 0) ||
+      seller.investmentContractLots.any (fun ids => ids.any (soldIds.contains ·)) ||
+      (seller.investmentContract.isSome && seller.investmentContractLots.isNone) ||
+      seller.pooledZeroValuePrice.any (fun p => p.positiveLots.any (soldIds.contains ·)) ||
+      seller.operatingPurchaseDebt.any (fun d => d.purchasedLots.all (fun ids => ids.any (soldIds.contains ·))) ||
+      seller.expenseSchedule.any (fun s => match s.allocation with
+        | .relativeValues => true
+        | .residual classes => classes.any (fun (id, _) => soldIds.contains id))
+    if a.additionalTargetLots.isSome || a.ratableCashExchange.getD false ||
+        a.bankFormation.isSome || a.proprietaryGroup.isSome || !a.debts.isEmpty then none
+    else do
+      let lot ← seller.lots.find? (·.id == a.lot)
+      let residualLots := seller.lots.filter (·.id != lot.id)
+      if lot.value == 0 || lot.exposure.stockIssuer?.isNone || residualLots.isEmpty then none
+      let stockNote := if a.separateNotePrice.isSome then seller.purchaseNote.bind (·.keepLots [lot.id]) else none
+      if a.separateNotePrice.isSome &&
+          !stockNote.any (fun n => n.lots.all (fun f => f.permittedStockPurchaseNote a.route)) then none
+      if a.separateNotePrice.isNone &&
+          seller.purchaseNote.any (fun n => n.lots.any (fun f => f.lot == lot.id && f.hasEconomicNoteTerms)) then none
+      let gross ← a.separateNotePrice.orElse (fun () => a.separateCashPrice)
+      let principal := stockNote.elim 0 PurchaseNote.principal
+      if gross != lot.value || principal > gross || gross - principal > seller.cash ||
+          principal > seller.otherBoot || overlapsSold [lot.id] then none
+      let price := gross - principal
+      let sold : Transferor := {
+        id := seller.id, lots := [lot], cash := price, stockValue := 0,
+        purchaseNote := stockNote, otherBoot := principal,
+        allowableLossLots := seller.allowableLossLots.filter (· == lot.id),
+        section267CashLossLots := seller.section267CashLossLots.map (·.filter (· == lot.id)) }
+      let residual : Transferor := {
+        seller with
+        lots := residualLots
+        purchaseNote := seller.purchaseNote.bind (·.keepLots (residualLots.map (·.id)))
+        expenseSchedule := seller.expenseSchedule.map (·.keepLots (residualLots.map (·.id)))
+        cash := seller.cash - price
+        otherBoot := seller.otherBoot - principal
+        debtAllocation := seller.debtAllocation.filter (fun (id, _) => id != lot.id)
+        allowableLossLots := seller.allowableLossLots.filter (· != lot.id),
+        section267CashLossLots := seller.section267CashLossLots.map (·.filter (· != lot.id)) }
+      some (sold, some residual, [lot])
+
 private def assessMergerAndStockPurchase (x : Exchange) (m : DirectAssetPlan) :
     Except FormationReview FormationResult := do
   -- Public assessment has reconciled the old sale against the register
@@ -7907,31 +8036,33 @@ private def assessMergerAndStockPurchase (x : Exchange) (m : DirectAssetPlan) :
       let some seller := x.parties.find? (·.id == a.owner) | throw missingRelatedSeller
       let some stock := seller.lots.find? (·.id == a.lot) | throw missingRelatedLot
       validatePurchaseIdentity a stock
-      let some soldLots := (if a.acquirer != m.acquirer then none else mergerRelatedStockSeller a seller)
+      let some (sold, residualOpt, soldLots) := (if a.acquirer != m.acquirer then none else splitMergerRelatedStockSeller a seller)
         | throw mergerGap
-      if a.additionalTargetLots.isNone && a.separateNotePrice.isNone && seller.purchaseNote.isNone then
+      if residualOpt.isNone && a.additionalTargetLots.isNone && a.separateNotePrice.isNone && seller.purchaseNote.isNone then
         if seller.cash != stock.value || a.separateCashPrice.any (· != seller.cash) then throw relatedPriceIssue
-      pure (some (seller, soldLots))
+      pure (some (seller, sold, residualOpt, soldLots))
     | none => pure (match x.parties.filterMap (fun p => do
         let stock ← mergerCashStockParcel p
-        if p.cash == stock.value then some (p, [stock]) else none) with
+        if p.cash == stock.value then some (p, p, none, [stock]) else none) with
       | [priced] => some priced
       | _ => none)
-  let some (seller, soldLots) := priced | return ← assessMerger x m
+  let some (seller, sold, residualOpt, soldLots) := priced | return ← assessMerger x m
   checkTransferorIds x
   if seller.id == m.target || seller.id == m.acquirer ||
       soldLots.any (fun stock => stock.exposure.stockIssuer?.any (fun issuer => issuer == m.target || issuer == m.acquirer)) ||
       m.shareholders.any (·.owner == seller.id) ||
       x.distributions.any (fun d => d.corporateTransferor == seller.id || d.shareholder == seller.id) ||
-      x.cashUnderwritings.any (fun u => u.purchaser == seller.id || u.underwriter == seller.id) then throw mergerGap
+      x.cashUnderwritings.any (fun u => u.purchaser == seller.id || u.underwriter == seller.id) ||
+      x.founderTransfers.any (fun t => t.payer == seller.id || t.recipient == seller.id) then throw mergerGap
   let sale := {x with
-    parties := [seller], reorganizationPlan := false, assetPlan := none,
-    distributions := [], cashUnderwritings := []}
+    parties := [sold], reorganizationPlan := false, assetPlan := none,
+    distributions := [], cashUnderwritings := [], founderTransfers := []}
   let purchase ← if x.relatedAcquisition.isSome then captureLeg (assessDirect sale) else do
     let .stocklessReferral .. ← formProportionate sale | throw mergerGap
     pure (.undeterminedLeg stockPurchaseOwnership)
   let remaining := {x with
-    relatedAcquisition := none, parties := x.parties.filter (·.id != seller.id),
+    relatedAcquisition := none,
+    parties := x.parties.filterMap (fun p => if p.id != seller.id then some p else residualOpt),
     existingAssets := x.existingAssets ++ soldLots.map (fun stock => ⟨m.acquirer, stock.exposure, stock.value⟩)}
   let plan ← match purchase with
     | .undeterminedLeg _ => assessMerger remaining m
@@ -8613,8 +8744,8 @@ private def assessCourtAndStockPurchase (x : Exchange) (payments : List CourtPay
   else
     let some seller := x.parties.find? (·.id == a.owner) | fallback
     let some stock := seller.lots.find? (·.id == a.lot) | fallback
-    let some soldLots := mergerRelatedStockSeller a seller | fallback
-    if (a.additionalTargetLots.isNone && a.separateNotePrice.isNone && seller.purchaseNote.isNone &&
+    let some (sold, residualOpt, soldLots) := splitMergerRelatedStockSeller a seller | fallback
+    if (residualOpt.isNone && a.additionalTargetLots.isNone && a.separateNotePrice.isNone && seller.purchaseNote.isNone &&
           (seller.cash != stock.value || a.separateCashPrice.any (· != seller.cash))) ||
         !x.assetPlan.all (fun m => a.acquirer == m.acquirer && seller.id != m.target &&
           seller.id != m.acquirer && !m.shareholders.any (·.owner == seller.id) &&
@@ -8629,7 +8760,7 @@ private def assessCourtAndStockPurchase (x : Exchange) (payments : List CourtPay
       checkTransferorIds x
       validatePurchaseIdentity a stock
       let sale := {x with
-        parties := [seller], reorganizationPlan := false, assetPlan := none,
+        parties := [sold], reorganizationPlan := false, assetPlan := none,
         bankruptcyStockForDebt := false, bankruptcyStockUsed := none,
         courtG := none, courtPayments := none, courtTaxYears := none,
         courtRetainedConsideration := none, distributions := [],
@@ -8638,7 +8769,8 @@ private def assessCourtAndStockPurchase (x : Exchange) (payments : List CourtPay
         distributor355 := none}
       let purchase ← captureLeg (assessDirect sale)
       let remaining := {x with
-        relatedAcquisition := none, parties := x.parties.filter (·.id != seller.id),
+        relatedAcquisition := none,
+        parties := x.parties.filterMap (fun p => if p.id != seller.id then some p else residualOpt),
         existingAssets := x.existingAssets ++ soldLots.map (fun s => ⟨a.acquirer, s.exposure, s.value⟩)}
       let courtResult ← captureLeg (assessCourt (← courtUnderwritingIssuance remaining payments) payments)
       return .stockPurchaseWithFormation purchase courtResult
@@ -9268,7 +9400,13 @@ private def assessIndividualFormation (input : Exchange) (priorCashSale : Bool :
           (l.basis > l.value || (p.expenseSchedule.isSome && l.basis > 0)))))
     if contradictsClosingLoss || invalidCashLoss then throw cashLossFacts
   let input ← if input.parties.any (fun p => rightsValue p > 0) then do
+    let disjointMergerCompanionRights (p : Transferor) : Bool :=
+      !input.bankruptcyStockForDebt && !input.foreignParty && input.international.isNone &&
+      input.assetPlan.any fun m =>
+        p.id != m.target && p.id != m.acquirer &&
+        !m.shareholders.any (·.owner == p.id)
     if (input.reorganizationPlan || input.assetPlan.isSome) && input.parties.any (fun p =>
+        !disjointMergerCompanionRights p &&
         rightsValue p > 0 && (p.issuerPurchaseRights.any (·.stockRights > 0) ||
         ((input.courtPayments.getD []).filter (·.debtor == p.id) |>.map CourtPayment.warrantValue).sum < rightsValue p)) then throw mergerGap
     if input.international.isSome then throw foreignInteraction
