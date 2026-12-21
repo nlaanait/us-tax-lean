@@ -1225,4 +1225,395 @@ theorem wave20_soundnessRegressions_settled :
     failedAcqAllCashSingleKey (failedAcqRelatedLossCase 40) = true := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> cbv
 
+private def courtTypeGBootRightsCase (outsiderShares rightsOwner : Nat)
+    (withDistAsset : Bool) (outsidePlanOpt : Option (List (Date × Bool))) : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let comp : Transferor := {
+    id := 3, lots := [asset 3 40 16], stockValue := 30,
+    otherBoot := if withDistAsset then 10 else 0,
+    issuerPurchaseRights := if rightsOwner == 3 then some ⟨5, 5⟩ else none,
+    distributedAssets := if withDistAsset then some [⟨31, 10, 4⟩] else none,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let credComp : Transferor := {
+    id := 2, lots := [asset 2 20 8], stockValue := 10,
+    otherBoot := if rightsOwner == 20 then 10 else 0,
+    issuerPurchaseRights := if rightsOwner == 2 then some ⟨5, 5⟩ else none,
+    issuedClasses := [⟨0, 10, 10⟩] }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 10,
+    assets := [⟨0, 10, 4⟩], claim := some ⟨15, 10, true, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 90, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 90, 35, none⟩] }],
+    companionBootOutsidePlan := outsidePlanOpt }
+  { date := 20250630, reorganizationPlan := true,
+    parties := if rightsOwner == 2 || rightsOwner == 20 then [debtor, credComp] else [debtor, comp],
+    holdings := if rightsOwner == 2 || rightsOwner == 20
+      then [⟨2, 0, 20, 1⟩, ⟨4, 0, 90, 1⟩, ⟨8, 0, outsiderShares, 1⟩]
+      else [⟨2, 0, 10, 1⟩, ⟨4, 0, 90, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, outsiderShares, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 10,
+    courtG := some { corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+                     substantiallyAllAssets := true, distributesAllProperties := true, debtor := some 0 },
+    courtPayments := some [pay],
+    assetPlan := some plan }
+
+private def courtTypeGBootRightsQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m (some (.qualified [q])))) =>
+    c.creditorRecognized == some 0 && c.creditorStockBasis == some 10 &&
+    m.reorganizationType == "G" && q.owner == 3 &&
+    q.lots.map (·.recognized) == [10] && q.aggregateStockBasis == 16 &&
+    q.corporateBootGain == some 0 && q.corporateBootGainReview.isNone
+  | _ => false
+
+private def courtTypeGBootRightsTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m (some (.taxable _ [t])))) =>
+    c.creditorRecognized == some 0 && m.reorganizationType == "G" &&
+    t.owner == 3 && t.assetResults == [(3, 24, 40)] && t.stockCost == 30 &&
+    t.bootPropertyBasis == some 10 && t.corporateBootRealized == some 0
+  | _ => false
+
+private def courtTypeGBootDistSettledKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [_] (.directReorganization m (some (.qualified [q])))) =>
+    m.reorganizationType == "G" && q.owner == 3 &&
+    q.lots.map (·.recognized) == [10] && q.aggregateStockBasis == 16 &&
+    q.corporateBootGain == some 6 && q.corporateBootGainReview.isNone
+  | _ => false
+
+private def courtTypeGBootDistReviewKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [_] (.directReorganization m (some (.qualified [q])))) =>
+    m.reorganizationType == "G" && q.owner == 3 &&
+    q.lots.map (·.recognized) == [10] && q.aggregateStockBasis == 16 &&
+    q.corporateBootGain.isNone &&
+    q.corporateBootGainReview.any (·.code == "mergerCompanionBootRegime")
+  | _ => false
+
+private def courtTypeGCreditorRightsGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "reorganization"
+  | _ => false
+
+private def courtTypeGCreditorBootGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "partialBankruptcy"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct Type G court plans settle disjoint companion `issuerPurchaseRights` as
+§351(b) boot at 80% control (`qualified`) and §1001 at <80% (`taxable`), settle
+disjoint companion tangible boot when `companionBootOutsidePlan` flags outside-plan
+§351(f)/§311(b) treatment while leaving `mergerCompanionBootRegime` review when omitted,
+and reject non-debtor creditor boot/rights companions. -/
+theorem courtTypeG_disjointCompanionBootAndRights_settled :
+    courtTypeGBootRightsQualKey (courtTypeGBootRightsCase 20 3 false none) = true ∧
+    courtTypeGBootRightsTaxKey (courtTypeGBootRightsCase 21 3 false none) = true ∧
+    courtTypeGBootDistSettledKey (courtTypeGBootRightsCase 20 0 true (some [(3, true)])) = true ∧
+    courtTypeGBootDistReviewKey (courtTypeGBootRightsCase 20 0 true none) = true ∧
+    courtTypeGCreditorRightsGapKey (courtTypeGBootRightsCase 20 2 false none) = true ∧
+    courtTypeGCreditorBootGapKey (courtTypeGBootRightsCase 20 20 false none) = true := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def courtTypeG355SingleCase (distId : Nat) : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let comp : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 30, issuedClasses := [⟨0, 30, 30⟩] }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 10,
+    assets := [⟨0, 10, 4⟩], claim := some ⟨15, 10, true, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 90, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 90, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [debtor, comp],
+    holdings := [⟨2, 0, 10, 1⟩, ⟨4, 0, 90, 1⟩, ⟨6, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 10,
+    courtG := some { corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+                     substantiallyAllAssets := true, distributesAllProperties := true, debtor := some 0 },
+    courtPayments := some [pay],
+    assetPlan := some plan,
+    distributor355 := some distId,
+    qualified355ControlTable := some [⟨0, 0, 90, 1⟩, ⟨2, 0, 10, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩] }
+
+private def courtTypeG355MixedCase : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let comp3 : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 30, issuedClasses := [⟨0, 30, 30⟩] }
+  let comp5 : Transferor := {
+    id := 5, lots := [asset 5 20 8], stockValue := 20, issuedClasses := [⟨0, 20, 20⟩] }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 10,
+    assets := [⟨0, 10, 4⟩], claim := some ⟨15, 10, true, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 90, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 90, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [debtor, comp3, comp5],
+    holdings := [⟨2, 0, 10, 1⟩, ⟨4, 0, 90, 1⟩, ⟨6, 0, 30, 1⟩, ⟨5, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 10,
+    courtG := some { corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+                     substantiallyAllAssets := true, distributesAllProperties := true, debtor := some 0 },
+    courtPayments := some [pay],
+    assetPlan := some plan,
+    distributor355 := some 3,
+    qualified355ControlTable := some [⟨0, 0, 90, 1⟩, ⟨2, 0, 10, 1⟩, ⟨3, 0, 30, 1⟩, ⟨5, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩],
+    ordinary355ControlTable := some [⟨0, 0, 90, 1⟩, ⟨2, 0, 10, 1⟩, ⟨6, 0, 30, 1⟩, ⟨5, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩] }
+
+private def courtTypeG355QualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m (some (.qualified [q3])))) =>
+    c.creditorRecognized == some 0 && m.reorganizationType == "G" &&
+    q3.owner == 3 && q3.aggregateStockBasis == 12
+  | _ => false
+
+private def courtTypeG355MixedKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m (some (.mixed [q3] [t5])))) =>
+    c.creditorRecognized == some 0 && m.reorganizationType == "G" &&
+    q3.owner == 3 && q3.aggregateStockBasis == 12 &&
+    t5.owner == 5 && t5.assetResults == [(5, 12, 20)] && t5.stockCost == 20
+  | _ => false
+
+private def courtTypeG355GapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "partialBankruptcy"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct Type G court plans compose cleanly with disjoint corporate companion
+§351(c)(2)/§355 distributions for both single-companion `.qualified` and
+two-companion `.mixed` (distributor vs. non-distributor) outcomes, while setting
+`distributor355` to a creditor or merger shareholder throws `partialBankruptcy`. -/
+theorem courtTypeG_disjointCompanionSection355_settled :
+    courtTypeG355QualKey (courtTypeG355SingleCase 3) = true ∧
+    courtTypeG355MixedKey courtTypeG355MixedCase = true ∧
+    courtTypeG355GapKey (courtTypeG355SingleCase 2) = true ∧
+    courtTypeG355GapKey (courtTypeG355SingleCase 4) = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def courtTypeGFounderUWCase (recipientId purchaserId : Nat) : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let comp3 : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 25, issuedClasses := [⟨0, 25, 25⟩] }
+  let comp5 : Transferor := {
+    id := 5, lots := [asset 5 20 8], stockValue := 25, issuedClasses := [⟨0, 25, 25⟩] }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 20,
+    assets := [⟨0, 20, 8⟩], claim := some ⟨25, 15, true, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 80, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 80, 30, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [debtor, comp3, comp5],
+    holdings := [⟨2, 0, 20, 1⟩, ⟨4, 0, 80, 1⟩, ⟨3, 0, 25, 1⟩, ⟨5, 0, 25, 1⟩, ⟨purchaserId, 0, 20, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 20,
+    courtG := some { corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+                     substantiallyAllAssets := true, distributesAllProperties := true, debtor := some 0 },
+    courtPayments := some [pay],
+    assetPlan := some plan,
+    founderTransfers := [{ payer := 3, recipient := recipientId, shares := 5, purpose := .gift }],
+    cashUnderwritings := [{ purchaser := purchaserId, underwriter := 7, cashLot := 60, cash := 20,
+                            stockClass := 0, shares := 20, agent := true, transitory := false }] }
+
+private def courtTypeGFounderUWKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.courtPlan (some true) [c] (.directReorganization m (some (.qualified [q3, q5, q6])))) =>
+    c.creditorRecognized == some 0 && m.reorganizationType == "G" &&
+    q3.owner == 3 && q3.aggregateStockBasis == 10 &&
+    q3.outgoingFounderTransfers.map (·.grossGift) == [5] &&
+    q5.owner == 5 && q5.aggregateStockBasis == 10 &&
+    q6.owner == 6 && q6.aggregateStockBasis == 20
+  | _ => false
+
+private def courtTypeGFounderUWGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "partialBankruptcy"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct Type G court plans compose cleanly with disjoint companion
+`founderTransfers` alongside disjoint Reg. §1.351-1(a)(3) qualified
+`cashUnderwritings`, while overlapping a `founderTransfers` participant with the
+underwriter's `purchaser` or a merger shareholder throws `partialBankruptcy`. -/
+theorem courtTypeG_founderTransfersWithQualifiedUnderwriting_settled :
+    courtTypeGFounderUWKey (courtTypeGFounderUWCase 5 6) = true ∧
+    courtTypeGFounderUWGapKey (courtTypeGFounderUWCase 6 6) = true ∧
+    courtTypeGFounderUWGapKey (courtTypeGFounderUWCase 4 6) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def mergerMultiBlockDual304Case : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let dual : Transferor := {
+    id := 3,
+    lots := [⟨10, .security 4 0, 18, 7, true, 20200101⟩,
+             ⟨11, .security 4 0, 12, 5, true, 20210101⟩,
+             asset 12 30 12],
+    stockValue := 30, cash := 30,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 3, acquirer := 9, issuer := 4, lot := 10,
+    additionalTargetLots := some [11], separateCashPrice := some 30,
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨60, 100⟩, ⟨50, 100⟩, ⟨60, 100⟩, true, false, some true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true,
+    shareholders := [{ owner := 2, sharesReceived := 100, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨20, 100, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [target, dual],
+    holdings := [⟨2, 0, 100, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩],
+    relatedAcquisition := some acq,
+    assetPlan := some plan }
+
+private def courtMultiBlockDual304Case (typeG : Bool) : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let dual : Transferor := {
+    id := 3,
+    lots := [⟨10, .security 4 0, 18, 7, true, 20200101⟩,
+             ⟨11, .security 4 0, 12, 5, true, 20210101⟩,
+             asset 12 30 12],
+    stockValue := 30, cash := 30,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 3, acquirer := 9, issuer := 4, lot := 10,
+    additionalTargetLots := some [11], separateCashPrice := some 30,
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨60, 100⟩, ⟨50, 100⟩, ⟨60, 100⟩, true, false, some true, none, none⟩ }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 20,
+    assets := [⟨0, 20, 8⟩], claim := some ⟨25, 15, typeG, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 80, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 80, 30, none⟩] }] }
+  { date := 20250630, reorganizationPlan := typeG,
+    parties := [debtor, dual],
+    holdings := if typeG then [⟨2, 0, 20, 1⟩, ⟨4, 0, 80, 1⟩, ⟨3, 0, 30, 1⟩]
+      else [⟨0, 0, 80, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 30, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 20,
+    courtG := if typeG then some {
+      corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+      substantiallyAllAssets := true, distributesAllProperties := true, debtor := some 0 } else none,
+    courtPayments := some [pay],
+    assetPlan := if typeG then some plan else none,
+    relatedAcquisition := some acq }
+
+private def mergerMultiBlockDual304Key (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.directReorganization m (some (.qualified [q])))) =>
+    r.purchasedTargetLotIds == some [10, 11] && r.exchangeTreatment == some true &&
+    r.sellerRealizedGain == some 18 &&
+    m.reorganizationType == "A" && q.owner == 3 &&
+    q.lots.map (fun l => (l.lot, l.stockBasis)) == [(12, 12)] && q.aggregateStockBasis == 12
+  | _ => false
+
+private def courtMultiBlockDual304OrdKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.courtPlan (some false) [c] (.qualified [q0, q3]))) =>
+    r.purchasedTargetLotIds == some [10, 11] && r.exchangeTreatment == some true &&
+    r.sellerRealizedGain == some 18 &&
+    c.creditorRecognized == some 5 && c.creditorStockBasis == some 20 &&
+    c.assets.map (·.recognized) == [some 12] &&
+    q0.owner == 0 && q0.aggregateStockBasis == 32 &&
+    q3.owner == 3 && q3.lots.map (fun l => (l.lot, l.stockBasis)) == [(12, 12)] &&
+    q3.aggregateStockBasis == 12
+  | _ => false
+
+private def courtMultiBlockDual304TypeGKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.courtPlan (some true) [c] (.directReorganization m (some (.qualified [q3]))))) =>
+    r.purchasedTargetLotIds == some [10, 11] && r.exchangeTreatment == some true &&
+    r.sellerRealizedGain == some 18 &&
+    c.creditorRecognized == some 0 && c.creditorStockBasis == some 15 &&
+    m.reorganizationType == "G" && m.acquiredAssets == [⟨0, 32⟩] &&
+    q3.owner == 3 && q3.lots.map (fun l => (l.lot, l.stockBasis)) == [(12, 12)] &&
+    q3.aggregateStockBasis == 12
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Multi-block (`additionalTargetLots := some [11]`, `separateCashPrice := some 30`)
+dual-role §304 companions selling two target stock blocks while contributing a
+residual operating lot settle cleanly across direct Type A mergers, ordinary
+court plans, and direct Type G court plans. -/
+theorem mergerAndCourt_multiBlockDualRole304Companion_settled :
+    mergerMultiBlockDual304Key mergerMultiBlockDual304Case = true ∧
+    courtMultiBlockDual304OrdKey (courtMultiBlockDual304Case false) = true ∧
+    courtMultiBlockDual304TypeGKey (courtMultiBlockDual304Case true) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def courtTypeG355BogusCreditorTableCase : Exchange :=
+  let base := courtTypeG355SingleCase 3
+  { base with qualified355ControlTable := some [⟨0, 0, 80, 1⟩, ⟨3, 0, 70, 1⟩] }
+
+private def mergerMultiBlockDualLoss304Case (elect : Bool) : Exchange :=
+  let base := mergerMultiBlockDual304Case
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let dual : Transferor := {
+    id := 3,
+    lots := [⟨10, .security 4 0, 20, 30, true, 20200101⟩,
+             ⟨11, .security 4 0, 10, 15, true, 20210101⟩,
+             asset 20 30 12],
+    stockValue := 30, cash := 30, reduceStock := !elect,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 3, acquirer := 9, issuer := 4, lot := 10,
+    additionalTargetLots := some [11], separateCashPrice := some 30,
+    reduceDeemedStock := some elect,
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨60, 100⟩, ⟨50, 100⟩, ⟨60, 100⟩, true, false, some false, none, none⟩ }
+  { base with parties := [target, dual], relatedAcquisition := some acq }
+
+private def mergerMultiBlockDualOverlapExpenseCase : Exchange :=
+  let base := mergerMultiBlockDualLoss304Case false
+  let oblig : AssumedExpense := {
+    id := 902, price := 10, expense := 10, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := false,
+    allocation := .relativeValues, obligations := [oblig] }
+  { base with
+    holdings := [⟨2, 0, 100, 1⟩, ⟨3, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩]
+    parties := base.parties.map fun p =>
+      if p.id == 3 then
+        { p with stockValue := 20, deductibleDebt := 10, issuedClasses := [⟨0, 20, 20⟩],
+                 expenseSchedule := some sched }
+      else p }
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+theorem wave21_soundnessRegressions_settled :
+    invalidOrdinaryKey courtTypeG355BogusCreditorTableCase = true ∧
+    dualRoleLossBasisKey (mergerMultiBlockDualLoss304Case true) 45 = true ∧
+    dualRoleLossBasisKey (mergerMultiBlockDualLoss304Case false) 30 = true ∧
+    mergerRightsGapKey mergerMultiBlockDualOverlapExpenseCase = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
 end Legal.USTax.Corporate.ReorgCourtTests
