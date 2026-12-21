@@ -819,4 +819,410 @@ theorem courtPlan_ordinaryAndG355_withQualifiedUnderwriting_settled :
     courtG355UWKey courtG355UWCase = true := by
   constructor <;> cbv
 
+private def failedAcqAllCashSingleCase (substAll : Option Bool) (groupCtrl : Nat) : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 0, cash := 90, debt := 10 }
+  let acq : AcquisitiveTransfer := {
+    substantiallyAll := substAll, completeDistribution := some true,
+    targetGroupAfter := ⟨⟨groupCtrl, 100⟩, ⟨groupCtrl, 100⟩⟩, votingStockFor368 := false }
+  let hs : List Holding :=
+    if groupCtrl == 0 then [⟨8, 0, 100, 1⟩]
+    else [⟨2, 0, groupCtrl, 1⟩, ⟨8, 0, 100 - groupCtrl, 1⟩]
+  let liq : FailedAcquisitiveLiquidation := {
+    saleReference := "sale-ac-1", liquidationReference := "liq-ac-1", liquidationDate := 20250701,
+    stockValueAtDistribution := 0, soleIndividualShareholder := some 2,
+    targetSolventDomesticCCorporation := true, ordinaryTaxRegimesOnly := true,
+    onlyRemainingAssetsAreSaleProceeds := true,
+    ownershipAfterSale := hs,
+    debtTreatedAsSaleProceeds := true }
+  let h : MergerShareholder := {
+    owner := 2, sharesReceived := 0, cash := 90, acquirerLots := [], targetProperty := [],
+    blocks := [⟨5, 90, 35, none⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true, shareholders := [h],
+    acquisitiveTransfer := some acq, failedAcquisitiveLiquidation := some liq }
+  { date := 20250630, reorganizationPlan := true, parties := [target],
+    holdings := hs, assetPlan := some plan }
+
+private def failedAcqAllCash332MultiLotCase : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 60 20, asset 1 40 70], stockValue := 0, cash := 90, debt := 10 }
+  let acq : AcquisitiveTransfer := {
+    substantiallyAll := some true, completeDistribution := some true,
+    targetGroupAfter := ⟨⟨49, 100⟩, ⟨49, 100⟩⟩, votingStockFor368 := false }
+  let parent : ParentLiquidation := ⟨2, 80, 100, 80, 100, true, true, true⟩
+  let liq : FailedAcquisitiveLiquidation := {
+    saleReference := "sale-ac-2", liquidationReference := "liq-ac-2", liquidationDate := 20250701,
+    stockValueAtDistribution := 0, allIndividualShareholders := some true,
+    targetSolventDomesticCCorporation := true, ordinaryTaxRegimesOnly := true,
+    onlyRemainingAssetsAreSaleProceeds := true,
+    ownershipAfterSale := [⟨2, 0, 49, 1⟩, ⟨8, 0, 51, 1⟩],
+    debtTreatedAsSaleProceeds := true, parentLiquidation := some parent,
+    soldLotHistories := some [⟨1, { kind := .taxableCost, reference := "cost-1", acquisitionDate := 20200101 }⟩] }
+  let hParent : MergerShareholder := {
+    owner := 2, sharesReceived := 0, cash := 72, acquirerLots := [], targetProperty := [],
+    blocks := [⟨5, 72, 30, none⟩] }
+  let hMinority : MergerShareholder := {
+    owner := 3, sharesReceived := 0, cash := 18, acquirerLots := [], targetProperty := [],
+    blocks := [⟨6, 18, 5, none⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true, shareholders := [hParent, hMinority],
+    acquisitiveTransfer := some acq, failedAcquisitiveLiquidation := some liq }
+  { date := 20250630, reorganizationPlan := true, parties := [target],
+    holdings := [⟨2, 0, 49, 1⟩, ⟨8, 0, 51, 1⟩], assetPlan := some plan }
+
+private def failedAcqAllCashSingleKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxableAcquisitiveLiquidation p) =>
+    p.targetSaleRecognized == some 60 && p.targetDistributionRecognized == 0 &&
+    p.shareholderRecognized == 55 && p.shareholderStockBasis == 0 &&
+    p.issuerSharesDistributed == 0 && p.issuerStockDistributed == 0 &&
+    p.lotPostings.length == 1
+  | _ => false
+
+private def failedAcqAllCash332Key (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.taxableAcquisitiveLiquidation p) =>
+    p.section332Parent == some 2 && p.targetSaleRealized == 10 &&
+    p.targetSaleRecognized == some 10 && p.targetDistributionRecognized == 0 &&
+    p.shareholderRecognized == 13 && p.shareholderStockBasis == 0 &&
+    p.lotPostings.length == 2
+  | _ => false
+
+private def failedAcqMeaninglessDKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "liquidationWithReorganization"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- All-cash and not-substantially-all (`substantiallyAll := some false`) failed
+acquisitive C/D liquidations settle single-lot and multi-lot §332 parent-plus-minority
+taxable asset sales and liquidations, while all-cash transfers meeting Type D
+(`substantiallyAll := some true`, `targetGroupAfter.controls = true`) reject as
+`liquidationWithReorganization`. -/
+theorem failedAcquisitive_allCashAndNotSubstantiallyAll_settled :
+    failedAcqAllCashSingleKey (failedAcqAllCashSingleCase (some false) 0) = true ∧
+    failedAcqAllCashSingleKey (failedAcqAllCashSingleCase (some false) 50) = true ∧
+    failedAcqAllCash332Key failedAcqAllCash332MultiLotCase = true ∧
+    failedAcqMeaninglessDKey (failedAcqAllCashSingleCase (some true) 50) = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def mergerDualRole304Case : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let n0 : FinancedLot := ⟨10, 10, 0, 0, 0, 0, .eligible, [⟨20270630, 10, 0⟩], none⟩
+  let dual : Transferor := {
+    id := 3,
+    lots := [⟨10, .security 4 0, 20, 10, true, 20200101⟩, asset 11 30 12],
+    stockValue := 30, cash := 10, otherBoot := 10,
+    issuedClasses := [⟨0, 30, 30⟩],
+    purchaseNote := some ⟨20270630, false, [n0, FinancedLot.unfinanced 11], none⟩ }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 3, acquirer := 9, issuer := 4, lot := 10, separateNotePrice := some 20,
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨60, 100⟩, ⟨50, 100⟩, ⟨60, 100⟩, true, false, some true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true,
+    shareholders := [{ owner := 2, sharesReceived := 100, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨20, 100, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [target, dual],
+    holdings := [⟨2, 0, 100, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩],
+    relatedAcquisition := some acq,
+    assetPlan := some plan }
+
+private def courtDualRole304Case (typeG : Bool) : Exchange :=
+  let debtor : Transferor := {
+    id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let dual : Transferor := {
+    id := 3,
+    lots := [⟨10, .security 4 0, 20, 8, true, 20200101⟩, asset 11 30 12],
+    stockValue := 30, cash := 20,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 3, acquirer := 9, issuer := 4, lot := 10, separateCashPrice := some 20,
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨60, 100⟩, ⟨50, 100⟩, ⟨60, 100⟩, true, false, some true, none, none⟩ }
+  let pay : CourtPayment := {
+    claimId := 1, debtor := 0, creditor := 2, stockClass := 0, shares := 20,
+    assets := [⟨0, 20, 8⟩], claim := some ⟨25, 15, typeG, true, none, none⟩ }
+  let plan : DirectAssetPlan := {
+    target := 0, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true,
+    shareholders := [{ owner := 4, sharesReceived := 80, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨1, 80, 30, none⟩] }] }
+  { date := 20250630, reorganizationPlan := typeG,
+    parties := [debtor, dual],
+    holdings := if typeG then [⟨2, 0, 20, 1⟩, ⟨4, 0, 80, 1⟩, ⟨3, 0, 30, 1⟩]
+      else [⟨0, 0, 80, 1⟩, ⟨2, 0, 20, 1⟩, ⟨3, 0, 30, 1⟩],
+    bankruptcyStockForDebt := true, bankruptcyStockUsed := some 20,
+    courtG := if typeG then some {
+      corporatePartiesAndContinuity := true, courtApprovedPlan := true,
+      substantiallyAllAssets := true, distributesAllProperties := true, debtor := some 0 } else none,
+    courtPayments := some [pay],
+    assetPlan := if typeG then some plan else none,
+    relatedAcquisition := some acq }
+
+private def mergerDualRole304Key (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.directReorganization m (some (.qualified [q])))) =>
+    r.exchangeTreatment == some true && r.sellerRealizedGain == some 10 &&
+    r.redemptionNote.any (fun n => n.closingGain == 5 && n.years.map (·.gain) == [5, 5]) &&
+    m.reorganizationType == "A" && q.owner == 3 && q.aggregateStockBasis == 12
+  | _ => false
+
+private def courtDualRoleOrdKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.courtPlan (some false) [c] (.qualified [q0, q3]))) =>
+    r.exchangeTreatment == some true && r.sellerRealizedGain == some 12 &&
+    c.assets.map (·.recognized) == [some 12] &&
+    q0.owner == 0 && q0.aggregateStockBasis == 32 &&
+    q3.owner == 3 && q3.aggregateStockBasis == 12
+  | _ => false
+
+private def courtDualRoleTypeGKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.courtPlan (some true) [c] (.directReorganization m (some (.qualified [q3]))))) =>
+    r.exchangeTreatment == some true && r.sellerRealizedGain == some 12 &&
+    c.creditorRecognized == some 0 && c.creditorStockBasis == some 15 &&
+    m.reorganizationType == "G" && m.acquiredAssets == [⟨0, 32⟩] &&
+    q3.owner == 3 && q3.aggregateStockBasis == 12
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Dual-role §304 companions selling third-party stock via `separateNotePrice` or
+`separateCashPrice` while contributing a separate operating lot settle cleanly across
+direct Type A mergers, ordinary court plans, and direct Type G court plans via
+`splitMergerRelatedStockSeller`. -/
+theorem mergerAndCourt_dualRoleRelated304Companion_settled :
+    mergerDualRole304Key mergerDualRole304Case = true ∧
+    courtDualRoleOrdKey (courtDualRole304Case false) = true ∧
+    courtDualRoleTypeGKey (courtDualRole304Case true) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def mergerCompanionRightsCase (outsiderShares rightsOwner : Nat) : Exchange :=
+  let target : Transferor := {
+    id := 1,
+    lots := [asset 0 100 40],
+    stockValue := if rightsOwner == 1 then 90 else 100,
+    issuerPurchaseRights := if rightsOwner == 1 then some ⟨0, 10⟩ else none,
+    issuedClasses := if rightsOwner == 1 then [⟨0, 60, 90⟩] else [⟨0, 60, 100⟩] }
+  let comp : Transferor := {
+    id := 3,
+    lots := [asset 3 30 12],
+    stockValue := 20,
+    issuerPurchaseRights := if rightsOwner == 3 then some ⟨5, 5⟩ else none,
+    issuedClasses := [⟨0, 20, 20⟩] }
+  let holder : Transferor := {
+    id := 2,
+    lots := [asset 2 20 8],
+    stockValue := 10,
+    issuerPurchaseRights := if rightsOwner == 2 then some ⟨0, 10⟩ else none,
+    issuedClasses := [⟨0, 10, 10⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true,
+    shareholders := [{ owner := 2, sharesReceived := 60, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨20, 100, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := if rightsOwner == 2 then [target, holder] else [target, comp],
+    holdings := if rightsOwner == 2 then [⟨2, 0, 70, 1⟩, ⟨8, 0, outsiderShares, 1⟩]
+      else [⟨2, 0, 60, 1⟩, ⟨3, 0, 20, 1⟩, ⟨8, 0, outsiderShares, 1⟩],
+    assetPlan := some plan }
+
+private def mergerCompanionRightsQualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization m (some (.qualified [q]))) =>
+    m.reorganizationType == "A" && q.owner == 3 &&
+    q.lots.map (·.recognized) == [10] && q.aggregateStockBasis == 12 &&
+    q.corporateBootGain == some 0
+  | _ => false
+
+private def mergerCompanionRightsTaxKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization m (some (.taxable _ [t]))) =>
+    m.reorganizationType == "A" && t.owner == 3 &&
+    t.assetResults == [(3, 18, 30)] && t.stockCost == 20 &&
+    t.bootPropertyBasis == some 10 && t.corporateBootRealized == some 0
+  | _ => false
+
+private def mergerRightsGapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "reorganization"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct Type A mergers settle disjoint companion `issuerPurchaseRights` as
+§351(b) boot at 80% control (`qualified`) and §1001 at 79% control (`taxable`),
+while target or merger-shareholder purchase rights preserve `reorganization`. -/
+theorem directMerger_disjointCompanionIssuerPurchaseRights_settled :
+    mergerCompanionRightsQualKey (mergerCompanionRightsCase 20 3) = true ∧
+    mergerCompanionRightsTaxKey (mergerCompanionRightsCase 21 3) = true ∧
+    mergerRightsGapKey (mergerCompanionRightsCase 20 1) = true ∧
+    mergerRightsGapKey (mergerCompanionRightsCase 20 2) = true := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> cbv
+
+private def mergerCompanion355SingleCase (distId : Nat) : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 50, 100⟩] }
+  let comp : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 30, issuedClasses := [⟨0, 30, 30⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true,
+    shareholders := [{ owner := 2, sharesReceived := 50, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨20, 100, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [target, comp],
+    holdings := [⟨2, 0, 50, 1⟩, ⟨5, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩],
+    assetPlan := some plan,
+    distributor355 := some distId,
+    qualified355ControlTable := some [⟨1, 0, 50, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩] }
+
+private def mergerCompanion355MixedCase : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 50, 100⟩] }
+  let comp3 : Transferor := {
+    id := 3, lots := [asset 3 30 12], stockValue := 30, issuedClasses := [⟨0, 30, 30⟩] }
+  let comp4 : Transferor := {
+    id := 4, lots := [asset 4 20 8], stockValue := 20, issuedClasses := [⟨0, 20, 20⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some true,
+    commonRequirements := some true,
+    shareholders := [{ owner := 2, sharesReceived := 50, cash := 0, acquirerLots := [],
+                       targetProperty := [], blocks := [⟨20, 100, 35, none⟩] }] }
+  { date := 20250630, reorganizationPlan := true,
+    parties := [target, comp3, comp4],
+    holdings := [⟨2, 0, 50, 1⟩, ⟨5, 0, 30, 1⟩, ⟨4, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩],
+    assetPlan := some plan,
+    distributor355 := some 3,
+    qualified355ControlTable := some [⟨1, 0, 50, 1⟩, ⟨3, 0, 30, 1⟩, ⟨4, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩],
+    ordinary355ControlTable := some [⟨1, 0, 50, 1⟩, ⟨5, 0, 30, 1⟩, ⟨4, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩] }
+
+private def merger355QualKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization m (some (.qualified [q3]))) =>
+    m.reorganizationType == "A" && q3.owner == 3 && q3.aggregateStockBasis == 12
+  | _ => false
+
+private def merger355MixedKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .ok (.directReorganization m (some (.mixed [q3] [t4]))) =>
+    m.reorganizationType == "A" &&
+    q3.owner == 3 && q3.aggregateStockBasis == 12 &&
+    t4.owner == 4 && t4.assetResults == [(4, 12, 20)] && t4.stockCost == 20
+  | _ => false
+
+private def merger355GapKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "reorganization"
+  | _ => false
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+/-- Direct Type A mergers compose cleanly with disjoint corporate companion
+§351(c)(2)/§355 distributions for both single-companion `.qualified` and
+two-companion `.mixed` (distributor vs. non-distributor) outcomes, while
+`distributor355 == m.target` preserves `reorganization`. -/
+theorem directMerger_disjointCompanionSection355_settled :
+    merger355QualKey (mergerCompanion355SingleCase 3) = true ∧
+    merger355MixedKey mergerCompanion355MixedCase = true ∧
+    merger355GapKey (mergerCompanion355SingleCase 1) = true := by
+  refine ⟨?_, ?_, ?_⟩ <;> cbv
+
+private def invalidOrdinaryKey (x : Exchange) : Bool :=
+  match assessFormation x with
+  | .error issue => issue.code == "invalidOrdinaryTable"
+  | _ => false
+
+private def merger355BogusTableCase (q : List Holding) (ord : Option (List Holding) := none) : Exchange :=
+  let base := mergerCompanion355SingleCase 3
+  { base with qualified355ControlTable := some q, ordinary355ControlTable := ord }
+
+private def dualRoleLoss304Case (elect : Bool) : Exchange :=
+  let base := mergerDualRole304Case
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 100, 100⟩] }
+  let dual : Transferor := {
+    id := 3,
+    lots := [⟨10, .security 4 0, 10, 25, true, 20200101⟩, asset 11 30 12],
+    stockValue := 30, cash := 10, reduceStock := !elect,
+    issuedClasses := [⟨0, 30, 30⟩] }
+  let acq : RelatedAcquisition := {
+    sale304Facts with
+    owner := 3, acquirer := 9, issuer := 4, lot := 10, separateCashPrice := some 10,
+    reduceDeemedStock := some elect,
+    sellersInIssuer := stake304 50 100, sellersInAcquirer := stake304 60 100,
+    redemption := some ⟨⟨50, 100⟩, ⟨60, 100⟩, ⟨50, 100⟩, ⟨60, 100⟩, true, false, some false, none, none⟩ }
+  { base with parties := [target, dual], relatedAcquisition := some acq }
+
+private def dualRoleLossBasisKey (x : Exchange) (expected : Nat) : Bool :=
+  match assessFormation x with
+  | .ok (.stockPurchaseWithFormation (.relatedRedemption r) (.directReorganization _ (some (.qualified _)))) =>
+    r.acquiredLotBasis == some expected
+  | _ => false
+
+private def dualRoleOverlapExpenseCase : Exchange :=
+  let base := dualRoleLoss304Case false
+  let oblig : AssumedExpense := {
+    id := 901, price := 10, expense := 10, previouslyDeducted := 0,
+    sellerPrice := .closing, sellerMethod := .cash (some true),
+    buyerMethod := .cashPayment, payment := .dated 20250630,
+    expresslyAssumed := true, businessExpense := true }
+  let sched : ExpenseSchedule := {
+    throughDate := 20251231, tradeOrBusiness := false, avoidanceDetermination := false,
+    allocation := .relativeValues, obligations := [oblig] }
+  { base with
+    holdings := [⟨2, 0, 100, 1⟩, ⟨3, 0, 20, 1⟩, ⟨8, 0, 20, 1⟩]
+    parties := base.parties.map fun p =>
+      if p.id == 3 then
+        { p with stockValue := 20, deductibleDebt := 10, issuedClasses := [⟨0, 20, 20⟩],
+                 expenseSchedule := some sched }
+      else p }
+
+private def failedAcqRelatedLossCase (basisVal : Nat) : Exchange :=
+  let target : Transferor := {
+    id := 1, lots := [asset 0 100 basisVal], stockValue := 0, cash := 90, debt := 10 }
+  let acq : AcquisitiveTransfer := {
+    substantiallyAll := some false, completeDistribution := some true,
+    targetGroupAfter := ⟨⟨51, 100⟩, ⟨51, 100⟩⟩, votingStockFor368 := false }
+  let liq : FailedAcquisitiveLiquidation := {
+    saleReference := "sale-rel", liquidationReference := "liq-rel", liquidationDate := 20250701,
+    stockValueAtDistribution := 0, soleIndividualShareholder := some 2,
+    targetSolventDomesticCCorporation := true, ordinaryTaxRegimesOnly := true,
+    onlyRemainingAssetsAreSaleProceeds := true,
+    ownershipAfterSale := [⟨2, 0, 51, 1⟩, ⟨8, 0, 49, 1⟩],
+    debtTreatedAsSaleProceeds := true,
+    soldLotHistory := some { kind := .taxableCost, reference := "cost-rel", acquisitionDate := 20200101 } }
+  let h : MergerShareholder := {
+    owner := 2, sharesReceived := 0, cash := 90, acquirerLots := [], targetProperty := [],
+    blocks := [⟨5, 90, 35, none⟩] }
+  let plan : DirectAssetPlan := {
+    target := 1, acquirer := 9, stockClass := 0, statutoryMerger := some false,
+    commonRequirements := some true, shareholders := [h],
+    acquisitiveTransfer := some acq, failedAcquisitiveLiquidation := some liq }
+  { date := 20250630, reorganizationPlan := true, parties := [target],
+    holdings := [⟨2, 0, 51, 1⟩, ⟨8, 0, 49, 1⟩], assetPlan := some plan }
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1500000 in
+theorem wave20_soundnessRegressions_settled :
+    invalidOrdinaryKey (merger355BogusTableCase [⟨1, 0, 20, 1⟩, ⟨3, 0, 60, 1⟩, ⟨8, 0, 20, 1⟩]) = true ∧
+    invalidOrdinaryKey (merger355BogusTableCase [⟨1, 0, 50, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩]
+      (some [⟨1, 0, 50, 1⟩, ⟨3, 0, 30, 1⟩, ⟨8, 0, 20, 1⟩])) = true ∧
+    dualRoleLossBasisKey (dualRoleLoss304Case true) 25 = true ∧
+    dualRoleLossBasisKey (dualRoleLoss304Case false) 10 = true ∧
+    mergerRightsGapKey dualRoleOverlapExpenseCase = true ∧
+    mergerRightsGapKey (failedAcqRelatedLossCase 140) = true ∧
+    failedAcqAllCashSingleKey (failedAcqRelatedLossCase 40) = true := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> cbv
+
 end Legal.USTax.Corporate.ReorgCourtTests

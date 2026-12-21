@@ -11800,6 +11800,91 @@ def check_court_plan(executable: Path) -> None:
                        cashUnderwritings=[dict(purchaser=0, underwriter=7, cashLot=99, cash=10,
                                                stockClass=0, shares=10, agent=True, transitory=False)])
     assert run(g355_uw_bad)["code"] == "partialBankruptcy", g355_uw_bad
+    # Wave 20 Branch 2-court: Dual-role §304 (cash + note variants) + operating companion
+    # alongside ordinary and direct Type G court plans + §1.351-3 / deemed304 reporting.
+    w20_cash_seller = dict(first, id=3, stockValue=30, cash=10, otherBoot=0,
+                           issuedClasses=[dict(stockClass=0, shares=30, value=30)],
+                           lots=[dict(first["lots"][0], id=10, value=10, basis=4, exposure={"security": dict(issuer=4, issue=0)}),
+                                 dict(first["lots"][0], id=20, value=30, basis=12)])
+    w20_deemed_cash = dict(w19_304_deemed, issued=[dict(owner=3, stockClass=0, shares=10, votesPerShare=1)])
+    for is_g, ground in ((False, True), (False, False), (True, True), (True, False)):
+        c_pay = dict(payment(0, 1, 20, 8, creditor=2),
+                     claim=dict(adjustedIssuePrice=25, holderBasis=15, security=is_g, title11Discharge=True))
+        w20_acq = dict(c304_acq, redemption=dict(c304_acq["redemption"], otherExchangeGround=ground))
+        w20_rep = court_report((3,) if is_g else (0, 3))
+        if not ground:
+            w20_rep["deemed304"] = w20_deemed_cash
+        w20_case = dict(base, reorganizationPlan=is_g, parties=[first, w20_cash_seller],
+                        holdings=[holding(2, 20), holding(4, 80), holding(3, 30)] if is_g else [holding(0, 80), holding(2, 20), holding(3, 30)],
+                        bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+                        courtG=dict(g355_cond) if is_g else None,
+                        courtPayments=[c_pay],
+                        assetPlan=c304_plan if is_g else None,
+                        relatedAcquisition=w20_acq,
+                        reporting=w20_rep)
+        w20_out = run(w20_case)
+        assert w20_out["status"] == "stockPurchaseWithFormation", w20_out
+        assert w20_out["stockPurchase"]["status"] == "relatedRedemption", w20_out
+        sp = w20_out["stockPurchase"]["posting"]
+        assert sp["exchangeTreatment"] is ground, sp
+        assert sp["sellerRealizedGain"] == (6 if ground else None), sp
+        if not ground:
+            assert sp["excessOverEP"] == 10, sp
+        fc = w20_out["formation"]
+        assert fc["status"] == "courtPlan" and fc["typeG"] is is_g, fc
+        assert w20_out["reporting"].get("actualReview") is None and w20_out["reporting"].get("deemedReview") is None, w20_out["reporting"]
+        if not ground:
+            dc = w20_out["reporting"]["deemedContribution"]
+            assert dc is not None and dc["corporationStatement"]["property"]["other"] == dict(marketValue=10, adjustedBasis=4), dc
+        if not is_g:
+            assert fc["remainingExchange"]["status"] == "qualified", fc
+            assert {r["owner"]: r["aggregateStockBasis"] for r in fc["remainingExchange"]["postings"]} == {0: 32, 3: 12}, fc
+            assert w20_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=110, adjustedBasis=44), w20_out["reporting"]
+            assert {s["subject"]["name"] for s in w20_out["reporting"]["transferorStatements"]} == {"0", "3"}, w20_out["reporting"]
+        else:
+            rem = fc["remainingExchange"]
+            assert rem["status"] == "assetReorganization" and rem["merger"]["reorganizationType"] == "G", rem
+            assert rem["merger"]["acquiredAssets"] == [dict(lot=0, basis=32)], rem
+            assert rem["companion"]["status"] == "qualified", rem
+            assert [(r["owner"], r["aggregateStockBasis"]) for r in rem["companion"]["postings"]] == [(3, 12)], rem
+            assert w20_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=30, adjustedBasis=12), w20_out["reporting"]
+            assert {s["subject"]["name"] for s in w20_out["reporting"]["transferorStatements"]} == {"3"}, w20_out["reporting"]
+
+    w20_note_unfinanced = dict(lot=20, principal=0, qualifyingDebt=0, otherDebt=0, sellingCosts=0, recapture=0,
+                               method="eligible", receipts=[])
+    w20_note_seller = dict(first, id=3, stockValue=30, cash=20, otherBoot=30,
+                           issuedClasses=[dict(stockClass=0, shares=30, value=30)],
+                           lots=[dict(first["lots"][0], id=10, value=50, basis=10, exposure={"security": dict(issuer=4, issue=0)}),
+                                 dict(first["lots"][0], id=20, value=30, basis=12)],
+                           purchaseNote=dict(due=20270630, useProposed351=False, lots=[w19_note_lot, w20_note_unfinanced]))
+    w20_note_acq = dict(c304_acq, separateCashPrice=None, separateNotePrice=50)
+    for is_g in (False, True):
+        c_pay = dict(payment(0, 1, 20, 8, creditor=2),
+                     claim=dict(adjustedIssuePrice=25, holderBasis=15, security=is_g, title11Discharge=True))
+        w20_note_case = dict(base, reorganizationPlan=is_g, parties=[first, w20_note_seller],
+                             holdings=[holding(2, 20), holding(4, 80), holding(3, 30)] if is_g else [holding(0, 80), holding(2, 20), holding(3, 30)],
+                             bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+                             courtG=dict(g355_cond) if is_g else None,
+                             courtPayments=[c_pay],
+                             assetPlan=c304_plan if is_g else None,
+                             relatedAcquisition=w20_note_acq,
+                             reporting=court_report((3,) if is_g else (0, 3)))
+        wn_out = run(w20_note_case)
+        assert wn_out["status"] == "stockPurchaseWithFormation", wn_out
+        wn_sp = wn_out["stockPurchase"]["posting"]
+        assert wn_sp["exchangeTreatment"] is True and wn_sp["sellerRealizedGain"] == 40, wn_sp
+        assert wn_sp["redemptionNote"]["closingGain"] == 16 and [y["gain"] for y in wn_sp["redemptionNote"]["years"]] == [16, 24], wn_sp
+        wn_fc = wn_out["formation"]
+        assert wn_fc["status"] == "courtPlan" and wn_fc["typeG"] is is_g, wn_fc
+        assert wn_out["reporting"].get("actualReview") is None and wn_out["reporting"].get("deemedReview") is None, wn_out["reporting"]
+        if not is_g:
+            assert {r["owner"]: r["aggregateStockBasis"] for r in wn_fc["remainingExchange"]["postings"]} == {0: 32, 3: 12}, wn_fc
+            assert wn_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=110, adjustedBasis=44), wn_out["reporting"]
+        else:
+            rem = wn_fc["remainingExchange"]
+            assert rem["merger"]["reorganizationType"] == "G" and rem["companion"]["status"] == "qualified", rem
+            assert [(r["owner"], r["aggregateStockBasis"]) for r in rem["companion"]["postings"]] == [(3, 12)], rem
+            assert wn_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=30, adjustedBasis=12), wn_out["reporting"]
     print("Court-plan partial, complete and zero payments, two debtors, type G priority, exact fractions and inconsistent evidence passed")
 
 
@@ -17472,6 +17557,252 @@ def check_direct_merger(executable: Path) -> None:
                      assetPlan=ft_a_plan,
                      founderTransfers=[dict(payer=bad_payer, recipient=bad_recip, shares=5, purpose="gift")])
         assert ft_bad["code"] == "reorganization", (bad_payer, bad_recip, ft_bad)
+    # Wave 20 Branch 1: All-cash & failed-substantially-all complete liquidations (single-lot,
+    # multi-lot, §332 80%/20% parent+minority, and controlling all-cash -> liquidationWithReorganization).
+    ac_holdings = [(8, 100)]
+    ac_after = table(ac_holdings)
+    ac_rec = dict(records, stockValueAtDistribution=0, ownershipAfterSale=ac_after)
+    ac_t = dict(party(1, 100, 40, 0, 90), debt=10, issuedClasses=[])
+    ac_h = holder(2, 0, 90, [block(5, 90, 35)])
+    ac_single = acquisition([ac_t], [ac_h], ac_holdings, 49, 49,
+                            voting=False, liquidation=ac_rec, pre_distribution=ac_after,
+                            reporting=two_rep, mode=("--v1",))
+    assert ac_single["status"] == "taxableAcquisitiveLiquidation", ac_single
+    acl = ac_single["liquidation"]
+    assert "lotPostings" not in acl, acl
+    assert (acl["saleAmountRealized"], acl["targetSaleRecognized"], acl["targetDistributionRecognized"],
+            acl["cashDistributed"], acl["issuerSharesDistributed"], acl["issuerStockDistributed"],
+            acl["shareholderRecognized"], acl["shareholderStockBasis"]) == (100, 60, 0, 90, 0, 0, 55, 0), acl
+    assert ac_single["reporting"] == filed["reporting"], ac_single
+
+    ac_ml_t = dict(ml_target, stockValue=0, cash=90, debt=10, issuedClasses=[])
+    ac_ml = acquisition([ac_ml_t], [ac_h], ac_holdings, 49, 49,
+                        voting=False, substantial=False, complete=True,
+                        liquidation=dict(ac_rec, soldLotHistories=ml_histories))
+    assert ac_ml["status"] == "taxableAcquisitiveLiquidation", ac_ml
+    amll = ac_ml["liquidation"]
+    assert (amll["targetSaleRealized"], amll["targetSaleRecognized"], amll["targetDistributionRecognized"],
+            amll["cashDistributed"], amll["issuerStockDistributed"],
+            amll["shareholderRecognized"], amll["shareholderStockBasis"]) == (15, 25, 0, 90, 0, 55, 0), amll
+    assert len(amll["lotPostings"]) == 2 and amll["saleLossReview"] is None, amll
+
+    ac_p80_hp = holder(2, 0, 72, [block(5, 72, 30)])
+    ac_p80_hm = holder(3, 0, 18, [block(6, 18, 5)])
+    ac_p80 = acquisition([ac_t], [ac_p80_hp, ac_p80_hm], ac_holdings, 49, 49,
+                         voting=False,
+                         liquidation=dict(ac_rec, soleIndividualShareholder=None, allIndividualShareholders=True,
+                                          parentLiquidation=p80_parent),
+                         reporting=two_rep)
+    assert ac_p80["status"] == "taxableAcquisitiveLiquidation", ac_p80
+    assert "332" in ac_p80["authority"] and "337" in ac_p80["authority"], ac_p80
+    assert ac_p80["reporting"] == filed["reporting"], ac_p80
+    ap80l = ac_p80["liquidation"]
+    assert (ap80l["section332Parent"], ap80l["targetSaleRecognized"], ap80l["targetDistributionRecognized"],
+            ap80l["shareholderRecognized"], ap80l["shareholderStockBasis"]) == (2, 60, 0, 13, 0), ap80l
+    ap_hp, ap_hm = ap80l["shareholderPostings"]
+    assert (ap_hp["owner"], ap_hp["section332Parent"], ap_hp["recognized"], ap_hp["stockBasis"]) == (2, True, 0, 0), ap80l
+    assert (ap_hm["owner"], ap_hm["section332Parent"], ap_hm["recognized"], ap_hm["stockBasis"]) == (3, False, 13, 0), ap80l
+
+    ac_d_conflict = acquisition([ac_t], [ac_h], [(2, 50), (8, 50)], 50, 50,
+                                voting=False, substantial=True, complete=True,
+                                liquidation=dict(ac_rec, ownershipAfterSale=table([(2, 50), (8, 50)])))
+    assert ac_d_conflict["code"] == "liquidationWithReorganization", ac_d_conflict
+
+    # Wave 20 Branch 2-merger: Dual-role §304 (cash + note variants) + operating companion
+    # alongside a direct Type A merger, checking both legs + §1.351-3 / deemed304 reporting.
+    dr_t = dict(party(1, 100, 40, 100, 0), issuedClasses=[dict(stockClass=0, shares=70, value=100)])
+    dr_h = holder(2, 70, 0, [block(1, 100, 35)])
+    dr_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                   shareholders=[dr_h], targetPreDistributionHoldings=table([(1, 70), (0, 30)]))
+    dr_rep = dict(acquirer=dict(name="Acq", ownReturn=9),
+                  transferors=[dict(owner=1, taxpayer=dict(name="Tgt", ownReturn=1)),
+                               dict(owner=0, taxpayer=dict(name="Seller", ownReturn=10))],
+                  classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+                  rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    dr_cash_seller = dict(ms_seller, cash=10, otherBoot=0, stockValue=30, distributedAssets=None,
+                          issuedClasses=[dict(stockClass=0, shares=30, value=30)],
+                          lots=[ms_seller["lots"][0],
+                                dict(lot, id=20, value=30, basis=12, exposure={"operating": dict(identity=20)})])
+    dr_deemed = dict(
+        beforeCompanion=[],
+        issued=[dict(owner=0, stockClass=0, shares=10, votesPerShare=1)],
+        classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+        valueDenominator=1, rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for ground in (True, False):
+        dr_acq = dict(ms_acq, redemption=dict(ms_acq["redemption"], otherExchangeGround=ground))
+        dr_out = run([dr_t, dr_cash_seller], [dr_h], [(2, 70), (0, 30)],
+                     relatedAcquisition=dr_acq, assetPlan=dr_plan,
+                     reporting=dr_rep if ground else dict(dr_rep, deemed304=dr_deemed), mode=("--v1",))
+        assert dr_out["status"] == "stockPurchaseWithFormation", dr_out
+        dsp = dr_out["stockPurchase"]["posting"]
+        assert dsp["exchangeTreatment"] is ground, dsp
+        assert dsp["sellerRealizedGain"] == (6 if ground else None), dsp
+        if not ground:
+            assert dsp["excessOverEP"] == 10, dsp
+        df = dr_out["formation"]
+        assert df["status"] == "assetReorganization" and df["merger"]["reorganizationType"] == "A", df
+        assert df["merger"]["acquiredAssets"] == [dict(lot=1, basis=40)], df
+        assert df["companion"]["status"] == "qualified", df
+        assert [(r["owner"], r["aggregateStockBasis"]) for r in df["companion"]["postings"]] == [(0, 12)], df
+        assert dr_out["reporting"]["actualReview"]["code"] == "compoundReporting", dr_out["reporting"]
+        assert {s["subject"]["name"] for s in dr_out["reporting"]["transferorStatements"]} == {"Seller"}, dr_out["reporting"]
+        assert dr_out["reporting"].get("deemedReview") is None, dr_out["reporting"]
+        if not ground:
+            ddc = dr_out["reporting"]["deemedContribution"]
+            assert ddc is not None and ddc["corporationStatement"]["property"]["other"] == dict(marketValue=10, adjustedBasis=4), ddc
+            assert {s["subject"]["name"] for s in ddc["transferorStatements"]} == {"Seller"}, ddc
+
+    dr_note_unfinanced = dict(lot=20, principal=0, qualifyingDebt=0, otherDebt=0, sellingCosts=0, recapture=0,
+                              method="eligible", receipts=[])
+    dr_note_seller = dict(ms_seller, cash=20, otherBoot=30, stockValue=30, distributedAssets=None,
+                          issuedClasses=[dict(stockClass=0, shares=30, value=30)],
+                          lots=[dict(ms_seller["lots"][0], id=0, value=50, basis=10),
+                                dict(lot, id=20, value=30, basis=12, exposure={"operating": dict(identity=20)})],
+                          purchaseNote=dict(due=20270630, useProposed351=False, lots=[note_lot, dr_note_unfinanced]))
+    dr_note_out = run([dr_t, dr_note_seller], [dr_h], [(2, 70), (0, 30)],
+                      relatedAcquisition=dict(ms_acq, separateCashPrice=None, separateNotePrice=50),
+                      assetPlan=dr_plan)
+    assert dr_note_out["status"] == "stockPurchaseWithFormation", dr_note_out
+    dnsp = dr_note_out["stockPurchase"]["posting"]
+    assert dnsp["exchangeTreatment"] is True and dnsp["sellerRealizedGain"] == 40, dnsp
+    assert dnsp["redemptionNote"]["closingGain"] == 16 and [y["gain"] for y in dnsp["redemptionNote"]["years"]] == [16, 24], dnsp
+    dnf = dr_note_out["formation"]
+    assert dnf["merger"]["reorganizationType"] == "A" and dnf["companion"]["status"] == "qualified", dnf
+    assert [(r["owner"], r["aggregateStockBasis"]) for r in dnf["companion"]["postings"]] == [(0, 12)], dnf
+
+    # Wave 20 Branch 3: Direct Type A merger + disjoint companion issuerPurchaseRights (80% qualified vs 79% taxable)
+    # and negative cases (target / merger-shareholder warrants -> "reorganization" gap).
+    pr_t = party(1, 100, 40, 100, 0)
+    pr_h = holder(2, 50, 0, [block(1, 100, 35)])
+    pr_c = dict(party(3, 50, 20, 30, 0), issuerPurchaseRights=dict(stockRights=5, warrants=15))
+    for comp_shares, exp_status in ((30, "qualified"), (29, "taxable")):
+        pr_res = run([pr_t, pr_c], [pr_h], [(2, 50), (3, comp_shares), (8, 50 - comp_shares)])
+        assert pr_res["status"] == "assetReorganization" and pr_res["merger"]["reorganizationType"] == "A", pr_res
+        prc = pr_res["companion"]
+        assert prc["status"] == exp_status, prc
+        if exp_status == "qualified":
+            assert prc["postings"][0]["lots"][0]["recognized"] == 20, prc
+            assert prc["postings"][0]["lots"][0]["corporateBasis"] == 40, prc
+            assert prc["postings"][0]["aggregateStockBasis"] == 20, prc
+        else:
+            assert prc["postings"][0]["assetResults"] == [dict(lot=3, recognized=30, corporateBasis=50)], prc
+
+    assert run([dict(party(1, 100, 40, 80, 0), issuerPurchaseRights=dict(stockRights=0, warrants=20))],
+               [holder(2, 50, 0, [block(1, 80, 35)])], [(2, 50)])["code"] == "reorganization"
+    assert run([pr_t, dict(party(2, 50, 20, 30, 0), issuerPurchaseRights=dict(stockRights=0, warrants=20))],
+               [pr_h], [(2, 80)])["code"] == "reorganization"
+
+    # Wave 20 Branch 4: Direct Type C/A merger + disjoint corporate companion §351(c)(2)/§355
+    # (1-companion qualified + §1.351-3 reporting, 2-companion mixed, and distributor355 == target -> "reorganization").
+    m355_t = party(1, 100, 40, 100, 0)
+    m355_h = holder(2, 45, 0, [block(1, 100, 35)])
+    m355_c1 = dict(party(3, 50, 20, 50, 0), issuedClasses=[dict(stockClass=0, shares=35, value=50)])
+    m355_holdings = [(2, 45), (3, 10), (6, 25), (8, 20)]
+    m355_q_table = table([(1, 45), (3, 35), (8, 20)])
+    m355_pre = table([(1, 45), (3, 10), (6, 25), (8, 20)])
+    m355_c_plan = dict(target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                       shareholders=[m355_h],
+                       acquisitiveTransfer=dict(substantiallyAll=True, completeDistribution=True, votingStockFor368=True,
+                                                targetGroupAfter=dict(votes=dict(owned=45, outstanding=100),
+                                                                      value=dict(owned=45, outstanding=100))),
+                       targetPreDistributionHoldings=m355_pre)
+    m355_rep = dict(acquirer=dict(name="Acq", ownReturn=9),
+                    transferors=[dict(owner=1, taxpayer=dict(name="Tgt", ownReturn=1)),
+                                 dict(owner=3, taxpayer=dict(name="Comp", ownReturn=3))],
+                    classes=[dict(stockClass=0, valuePerShare=2, venue="neither")],
+                    rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    m355_one = run([m355_t, m355_c1], [m355_h], m355_holdings,
+                   assetPlan=m355_c_plan, distributor355=3, qualified355ControlTable=m355_q_table,
+                   reporting=m355_rep, mode=("--v1",))
+    assert m355_one["status"] == "assetReorganization" and m355_one["merger"]["reorganizationType"] == "C", m355_one
+    assert m355_one["companion"]["status"] == "qualified", m355_one
+    assert [(r["owner"], r["aggregateStockBasis"]) for r in m355_one["companion"]["postings"]] == [(3, 20)], m355_one
+    assert m355_one["reporting"]["actualReview"]["code"] == "compoundReporting", m355_one["reporting"]
+    assert m355_one["reporting"]["corporationStatement"] is None, m355_one["reporting"]
+    assert {s["subject"]["name"] for s in m355_one["reporting"]["transferorStatements"]} == {"Comp"}, m355_one["reporting"]
+
+    # Bug #2: fabricated qualified355ControlTable and mismatched ordinary355ControlTable reject with invalidOrdinaryTable.
+    for bogus_q in (
+        table([(1, 45), (3, 55)]),
+        table([(1, 20), (3, 60), (8, 20)]),
+        table([(1, 45), (3, 35), (8, 25)]),
+    ):
+        assert run([m355_t, m355_c1], [m355_h], m355_holdings,
+                   assetPlan=m355_c_plan, distributor355=3, qualified355ControlTable=bogus_q)["code"] == "invalidOrdinaryTable"
+    assert run([m355_t, m355_c1], [m355_h], m355_holdings,
+               assetPlan=m355_c_plan, distributor355=3, qualified355ControlTable=m355_q_table,
+               ordinary355ControlTable=table([(1, 45), (3, 35), (8, 20)]))["code"] == "invalidOrdinaryTable"
+
+    m355_c1_two = dict(party(3, 50, 20, 50, 0), issuedClasses=[dict(stockClass=0, shares=30, value=50)])
+    m355_c2 = dict(party(4, 20, 8, 20, 0), issuedClasses=[dict(stockClass=0, shares=15, value=20)])
+    m355_two_holdings = [(2, 45), (3, 10), (6, 20), (4, 15), (8, 10)]
+    m355_two_q = table([(1, 45), (3, 30), (4, 15), (8, 10)])
+    m355_two_ord = table([(1, 45), (3, 10), (6, 20), (4, 15), (8, 10)])
+    m355_two_rep = dict(m355_rep, transferors=m355_rep["transferors"] + [dict(owner=4, taxpayer=dict(name="Other", ownReturn=4))])
+    m355_two = run([m355_t, m355_c1_two, m355_c2], [m355_h], m355_two_holdings,
+                   assetPlan=dict(target=1, acquirer=9, stockClass=0, statutoryMerger=True, commonRequirements=True,
+                                  shareholders=[m355_h], targetPreDistributionHoldings=m355_two_ord),
+                   distributor355=3, qualified355ControlTable=m355_two_q, ordinary355ControlTable=m355_two_ord,
+                   reporting=m355_two_rep)
+    assert m355_two["status"] == "assetReorganization" and m355_two["merger"]["reorganizationType"] == "A", m355_two
+    m355_mix = m355_two["companion"]
+    assert m355_mix["status"] == "mixed", m355_mix
+    assert [(r["owner"], r["aggregateStockBasis"]) for r in m355_mix["qualifiedPostings"]] == [(3, 20)], m355_mix
+    assert m355_mix["taxablePostings"][0]["owner"] == 4 and m355_mix["taxablePostings"][0]["assetResults"] == [dict(lot=4, recognized=12, corporateBasis=20)], m355_mix
+    assert m355_two["reporting"]["code"] == "compoundReporting", m355_two["reporting"]
+
+    # Bug #1: .mixed NQP-only companion alongside direct merger + §304 must return compoundReporting (no silent omission).
+    nqp_comp = dict(party(4, 20, 8, 0, 0), nonqualifiedPreferred=20, issuedClasses=[])
+    nqp_rep = dict(dr_rep, transferors=dr_rep["transferors"] + [dict(owner=4, taxpayer=dict(name="NQP", ownReturn=4))])
+    nqp_acq = dict(ms_acq, redemption=dict(ms_acq["redemption"], otherExchangeGround=True))
+    nqp_out = run([dr_t, dr_cash_seller, nqp_comp], [dr_h], [(2, 70), (0, 30)],
+                  relatedAcquisition=nqp_acq, assetPlan=dr_plan, reporting=nqp_rep)
+    assert nqp_out["status"] == "stockPurchaseWithFormation", nqp_out
+    assert nqp_out["formation"]["companion"]["status"] == "mixed", nqp_out["formation"]
+    assert nqp_out["reporting"]["code"] == "compoundReporting", nqp_out["reporting"]
+
+    # Bug #3: reduceDeemedStock controls deemed §304 §351 basis independently of seller.reduceStock; overlapping expenseSchedule/earnouts reject.
+    for elect, exp_basis in ((True, 25), (False, 10)):
+        loss_dual = dict(dr_cash_seller, reduceStock=not elect, lots=[
+            dict(ms_seller["lots"][0], id=0, value=10, basis=25),
+            dict(lot, id=20, value=30, basis=12, exposure={"operating": dict(identity=20)})])
+        loss_acq = dict(ms_acq, reduceDeemedStock=elect,
+                        redemption=dict(ms_acq["redemption"], otherExchangeGround=False))
+        loss_out = run([dr_t, loss_dual], [dr_h], [(2, 70), (0, 30)],
+                       relatedAcquisition=loss_acq, assetPlan=dr_plan)
+        assert loss_out["status"] == "stockPurchaseWithFormation", loss_out
+        assert loss_out["stockPurchase"]["posting"]["acquiredLotBasis"] == exp_basis, loss_out["stockPurchase"]
+    ov_oblig = dict(id=901, price=10, expense=10, previouslyDeducted=0, sellerPrice="closing",
+                    sellerMethod={"cash": dict(paidThroughPrice=True)}, buyerMethod="cashPayment",
+                    payment={"dated": dict(date=20250630)}, expresslyAssumed=True, businessExpense=True)
+    ov_sched = dict(throughDate=20251231, tradeOrBusiness=False, avoidanceDetermination=False,
+                    allocation="relativeValues", obligations=[ov_oblig])
+    ov_seller = dict(dr_cash_seller, stockValue=20, deductibleDebt=10,
+                     issuedClasses=[dict(stockClass=0, shares=20, value=20)], expenseSchedule=ov_sched)
+    assert run([dr_t, ov_seller], [dr_h], [(2, 70), (0, 20)],
+               relatedAcquisition=dict(ms_acq, redemption=dict(ms_acq["redemption"], otherExchangeGround=True)),
+               assetPlan=dr_plan)["code"] == "reorganization"
+    ov_earnout = [dict(lot=0, rightValue=0, qualifyingDebt=0, sellingCosts=0, recapture=0,
+                       years=[], terms={"maximum": {"grossPrice": 10}}, ended=False)]
+    assert run([dr_t, dict(dr_cash_seller, earnouts=ov_earnout)], [dr_h], [(2, 70), (0, 30)],
+               relatedAcquisition=dict(ms_acq, redemption=dict(ms_acq["redemption"], otherExchangeGround=True)),
+               assetPlan=dr_plan)["code"] in ("reorganization", "contingentInstallment")
+
+    # Bug #6: >50% commonly-owned built-in loss asset sale returns reorganization, while gain-only settles.
+    rel_loss_t = dict(party(1, 100, 140, 0, 90), debt=10, issuedClasses=[])
+    rel_loss_res = acquisition([rel_loss_t], [ac_h], [(2, 51), (8, 49)], 51, 51,
+                               voting=False, substantial=False, complete=True,
+                               liquidation=dict(ac_rec, ownershipAfterSale=table([(2, 51), (8, 49)]),
+                                                soldLotHistory=h_taxable_cost))
+    assert rel_loss_res["code"] == "reorganization", rel_loss_res
+    rel_gain_res = acquisition([ac_t], [ac_h], [(2, 51), (8, 49)], 51, 51,
+                               voting=False, substantial=False, complete=True,
+                               liquidation=dict(ac_rec, ownershipAfterSale=table([(2, 51), (8, 49)])))
+    assert rel_gain_res["status"] == "taxableAcquisitiveLiquidation", rel_gain_res
+
+    m355_bad = run([m355_t, m355_c1], [m355_h], m355_holdings,
+                   assetPlan=m355_c_plan, distributor355=1, qualified355ControlTable=m355_q_table)
+    assert m355_bad["code"] == "reorganization", m355_bad
     print("Four §356 examples, combined §351 merger, shareholder boot and 54 direct C/D priority combinations passed")
 
 
