@@ -28,7 +28,7 @@ structure ParentLiquidation where
   continuousFromPlan : Bool
   timelyCompleteCancellation : Bool
   paymentForStock : Bool
-  deriving Repr
+  deriving Repr, BEq
 
 inductive LiquidationIssue where
   | lotCover
@@ -94,5 +94,79 @@ theorem assessLiquidation_cashAndSharesWithFullLoss (owner cash stockPurchase st
         [(owner,0,cash),(owner,1,stockDistributed)]⟩ := by
   by_cases ge : stockPurchase ≤ stockDistributed <;>
     simp [assessLiquidation, ge, Except.pure, pure, Except.bind, bind] <;> omega
+
+/-- Under a qualifying §332 liquidation with one corporate parent and one
+minority individual receiving cash and acquired stock, §337(a) gives zero
+corporate gain or loss on the parent's assets with §334(b)(1) carryover basis,
+while §336(a)/§336(d)(3) recognizes gain (and disallows loss) on the minority
+stock distribution with §334(a) FMV basis. -/
+theorem assessLiquidation_section332_parentAndMinority
+    (parentId minorityId : Nat) (hDistinct : parentId ≠ minorityId)
+    (parent : ParentLiquidation) (hParentId : parent.parent = parentId)
+    (hVotesPos : 0 < parent.votesOutstanding) (hValuePos : 0 < parent.valueOutstanding)
+    (hVotesLe : parent.votesOwned ≤ parent.votesOutstanding)
+    (hValueLe : parent.valueOwned ≤ parent.valueOutstanding)
+    (hVotes80 : 4 * parent.votesOutstanding ≤ parent.votesOwned * 5)
+    (hValue80 : 4 * parent.valueOutstanding ≤ parent.valueOwned * 5)
+    (hCont : parent.continuousFromPlan = true)
+    (hCancel : parent.timelyCompleteCancellation = true)
+    (hPay : parent.paymentForStock = true)
+    (pCash pStockPurchase pStockDist pOldBasis : Nat)
+    (mCash mStockPurchase mStockDist mOldBasis : Nat)
+    (hParentPaid : 0 < pCash ∨ 0 < pStockDist) :
+    assessLiquidation
+      { assets := [(0, pCash), (1, pStockPurchase), (2, mCash), (3, mStockPurchase)],
+        stock := [(parentId, pOldBasis), (minorityId, mOldBasis)] }
+      [ { id := 0, recipient := parentId, value := pCash },
+        { id := 1, recipient := parentId, value := pStockDist },
+        { id := 2, recipient := minorityId, value := mCash },
+        { id := 3, recipient := minorityId, value := mStockDist,
+          allowedLoss := some (mStockPurchase - mStockDist) } ]
+      (some parent)
+    = .ok ⟨if mStockPurchase ≤ mStockDist then (mStockDist : Int) - mStockPurchase else 0,
+        [(parentId, 0), (minorityId, (mCash : Int) + mStockDist - mOldBasis)],
+        [(parentId, 0, pCash), (parentId, 1, pStockPurchase),
+         (minorityId, 2, mCash), (minorityId, 3, mStockDist)]⟩ := by
+  have hNe : minorityId ≠ parentId := Ne.symm hDistinct
+  have hPaidBool : (decide (0 < pCash) || decide (0 < pStockDist)) = true := by
+    rcases hParentPaid with hc | hs
+    · simp [hc]
+    · simp [hs]
+  by_cases hGain : mStockPurchase ≤ mStockDist <;>
+    simp [assessLiquidation, hParentId, hVotes80, hValue80, hCont, hCancel, hPay, hDistinct, hNe,
+      hGain, Except.pure, pure, Except.bind, bind,
+      show ¬ (parent.votesOutstanding = 0) by omega,
+      show ¬ (parent.valueOutstanding = 0) by omega,
+      show ¬ (parent.votesOwned > parent.votesOutstanding) by omega,
+      show ¬ (parent.valueOwned > parent.valueOutstanding) by omega] <;>
+    first | omega | (rcases hParentPaid with hc | hs <;> simp_all <;> omega)
+
+/-- When two domestic individuals receive cash and acquired stock with fully
+allowable distribution losses, corporate recognition equals the sum of the
+two stock distribution gains or losses and each holder takes FMV basis. -/
+theorem assessLiquidation_proRataTwoIndividuals
+    (s1 s2 : Nat) (hDistinct : s1 ≠ s2)
+    (s1Cash s1StockPurchase s1StockDist s1OldBasis : Nat)
+    (s2Cash s2StockPurchase s2StockDist s2OldBasis : Nat) :
+    assessLiquidation
+      { assets := [(0, s1Cash), (1, s1StockPurchase), (2, s2Cash), (3, s2StockPurchase)],
+        stock := [(s1, s1OldBasis), (s2, s2OldBasis)] }
+      [ { id := 0, recipient := s1, value := s1Cash },
+        { id := 1, recipient := s1, value := s1StockDist,
+          allowedLoss := some (s1StockPurchase - s1StockDist) },
+        { id := 2, recipient := s2, value := s2Cash },
+        { id := 3, recipient := s2, value := s2StockDist,
+          allowedLoss := some (s2StockPurchase - s2StockDist) } ]
+      none
+    = .ok ⟨((s1StockDist : Int) - s1StockPurchase) + ((s2StockDist : Int) - s2StockPurchase),
+        [(s1, (s1Cash : Int) + s1StockDist - s1OldBasis),
+         (s2, (s2Cash : Int) + s2StockDist - s2OldBasis)],
+        [(s1, 0, s1Cash), (s1, 1, s1StockDist),
+         (s2, 2, s2Cash), (s2, 3, s2StockDist)]⟩ := by
+  have hNe : s2 ≠ s1 := Ne.symm hDistinct
+  by_cases h1 : s1StockPurchase ≤ s1StockDist <;>
+    by_cases h2 : s2StockPurchase ≤ s2StockDist <;>
+    simp [assessLiquidation, hDistinct, hNe, h1, h2, Except.pure, pure, Except.bind, bind] <;>
+    omega
 
 end Legal.USTax.Corporate

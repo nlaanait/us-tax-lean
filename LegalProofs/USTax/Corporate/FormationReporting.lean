@@ -498,12 +498,21 @@ private def deemedStatements (x rest : Exchange) (parcels : List (Nat × Lot × 
     if !companions.all Transferor.hasTracedIssues then
       throw (review .missing "actualIssueRecords" "Reg. §1.351-3(d)"
         "trace the actual shares issued after the deemed exchange to reconcile the two ownership snapshots")
+    let payments := rest.courtPayments.getD []
+    let sentTooMuch := companions.any fun p =>
+      p.issuedClasses.any fun c =>
+        ((payments.filter (fun r => r.debtor == p.id && r.stockClass == c.stockClass)).map (·.shares)).sum > c.shares
     let issues := companions.flatMap fun p =>
-      (p.issuedClasses ++ p.electedServiceIssues).map (fun c => (p.id,c.stockClass,c.shares))
+      (p.issuedClasses.filterMap fun c =>
+        let sent := ((payments.filter (fun r => r.debtor == p.id && r.stockClass == c.stockClass)).map (·.shares)).sum
+        if c.shares ≤ sent then none else some (p.id, c.stockClass, c.shares - sent)) ++
+      p.electedServiceIssues.map (fun c => (p.id, c.stockClass, c.shares))
     let deliveries := plan.elim [] fun m =>
       (m.shareholders.filter (·.sharesReceived > 0)).map (fun h => (h.owner,m.stockClass,h.sharesReceived))
-    let additions := issues ++ deliveries
-    if before.any (fun h => !x.holdings.any (fun k => h.owner == k.owner && h.stockClass == k.stockClass &&
+    let creditorDeliveries := (payments.filter (·.shares > 0)).map fun r => (r.creditor,r.stockClass,r.shares)
+    let additions := issues ++ deliveries ++ creditorDeliveries
+    if sentTooMuch ||
+        before.any (fun h => !x.holdings.any (fun k => h.owner == k.owner && h.stockClass == k.stockClass &&
         h.votesPerShare == k.votesPerShare)) || additions.any (fun (owner, stockClass, _) =>
           !x.holdings.any (fun h => h.owner == owner && h.stockClass == stockClass)) ||
         x.holdings.any (fun h =>
@@ -641,6 +650,35 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
     else "establish whether the merger target also belongs on the transferee statement and reconcile any change in significant transferor status across the merger share distribution"}
   return {toStatementSet351 := known, actualReview := some ((chooseIssue (physicalIssues ++ issuedIssues)).getD unresolved)}
 
+/-- Use the original debtor lot IDs to exclude only the portions exchanged for
+creditor shares. The same computation applies after an earlier §304 purchase. -/
+private def courtStatements (x : Exchange) (r : FormationResult) (f : ReportingFacts)
+    (denominator : Nat) : Except FormationReview StatementSet351 := do
+  let r := match r with | .courtAttributeReductions plan .. => plan | other => other
+  let .courtPlan _ payments remainder := r | return ← actualStatements x r f [] (parcelUnits x denominator)
+  if let .directReorganization _ companion := remainder then
+    let some other := companion | return emptyStatements
+    if let .pendingCourtGControlGroup _ issue _ _ _ := other then throw issue
+    return ← actualStatements x other f [] (parcelUnits x denominator)
+  if payments.any (fun p => p.typeG.isNone && p.commonWarrantValue > 0) then throw compoundReport
+  let cuts := payments.flatMap fun payment => payment.assets.map fun a =>
+    (⟨payment.debtor,a.lot,⟨a.value,a.basis⟩⟩ : ExcludedProperty)
+  if x.parties.all (fun p => p.lots.all (fun l =>
+      excludedAmount cuts p.id l.id == ⟨l.value*denominator,l.basis*denominator⟩)) then
+    return emptyStatements
+  return ← actualStatements x remainder f cuts denominator
+
+/-- A determined distributor can file its own statement while the
+corporation's aggregate property categories depend on the ordinary view. -/
+private def courtFiling (x : Exchange) (result : FormationResult) (f : ReportingFacts)
+    (denominator : Nat) : Except FormationReview Filing351 := do
+  let plan := match result with | .courtAttributeReductions r .. => r | other => other
+  if let .courtPlan route payments (.pendingOrdinary355Control _ _ issue posting _ _) := plan then
+    let known ← courtStatements x (.courtPlan route payments posting)
+      {f with completeAttachmentsOn := []} denominator
+    return {toStatementSet351 := withoutCorporateStatement known, actualReview := some issue}
+  return {toStatementSet351 := ← courtStatements x plan f denominator}
+
 private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companion : Option FormationResult)
     (f : ReportingFacts) (denominator : Nat) : Except FormationReview Filing351 := do
   if let .relatedRedemption r := purchase then
@@ -686,10 +724,17 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
     | .undeterminedLeg issue => throw issue
     | .directReorganization posting (some (.qualified qualified)) =>
       mergerCompanionFiling actualSource posting qualified f units
+    | .courtPlan .. | .courtAttributeReductions .. =>
+      courtFiling actualSource c f denominator
     | _ => return {toStatementSet351 := ← actualStatements actualSource c f [] units}
   let base : Filing351 := match actual with
     | .ok report => report
     | .error issue => {toStatementSet351 := emptyStatements, actualReview := some issue}
+  let isLaterMerger := companion.any fun r => match r with
+    | .directReorganization ..
+    | .courtPlan _ _ (.directReorganization ..)
+    | .courtAttributeReductions (.courtPlan _ _ (.directReorganization ..)) .. => true
+    | _ => false
   match purchase with
   | .relatedRedemption r =>
     if r.priority.route == .brotherSister && r.exchangeTreatment != some true then
@@ -698,14 +743,10 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
         else if r.deemedTargetBlocks.isSome then do
           let parcels ← deemedSellerParcels x p.id r
           deemedStatements x rest parcels f denominator
-            (laterMerger := companion.any (fun r => match r with
-              | .directReorganization .. => true
-              | _ => false))
+            (laterMerger := isLaterMerger)
         else match r.deemedLotCategories with
           | some cs => deemedStatements x rest [(p.id,l,cs)] f denominator
-              (laterMerger := companion.any (fun r => match r with
-                | .directReorganization .. => true
-                | _ => false))
+              (laterMerger := isLaterMerger)
           | none => .error (r.dividendSourceReview.getD compoundReport)
       return match deemed with
         | .ok report => {base with deemedContribution := some report}
@@ -715,35 +756,6 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
   | _ => throw compoundReport
   if f.deemed304.isSome then throw unexpectedIssue
   return ← actual
-
-/-- Use the original debtor lot IDs to exclude only the portions exchanged for
-creditor shares. The same computation applies after an earlier §304 purchase. -/
-private def courtStatements (x : Exchange) (r : FormationResult) (f : ReportingFacts)
-    (denominator : Nat) : Except FormationReview StatementSet351 := do
-  let r := match r with | .courtAttributeReductions plan .. => plan | other => other
-  let .courtPlan _ payments remainder := r | return ← actualStatements x r f [] (parcelUnits x denominator)
-  if let .directReorganization _ companion := remainder then
-    let some other := companion | return emptyStatements
-    if let .pendingCourtGControlGroup _ issue _ _ _ := other then throw issue
-    return ← actualStatements x other f [] (parcelUnits x denominator)
-  if payments.any (fun p => p.typeG.isNone && p.commonWarrantValue > 0) then throw compoundReport
-  let cuts := payments.flatMap fun payment => payment.assets.map fun a =>
-    (⟨payment.debtor,a.lot,⟨a.value,a.basis⟩⟩ : ExcludedProperty)
-  if x.parties.all (fun p => p.lots.all (fun l =>
-      excludedAmount cuts p.id l.id == ⟨l.value*denominator,l.basis*denominator⟩)) then
-    return emptyStatements
-  return ← actualStatements x remainder f cuts denominator
-
-/-- A determined distributor can file its own statement while the
-corporation's aggregate property categories depend on the ordinary view. -/
-private def courtFiling (x : Exchange) (result : FormationResult) (f : ReportingFacts)
-    (denominator : Nat) : Except FormationReview Filing351 := do
-  let plan := match result with | .courtAttributeReductions r .. => r | other => other
-  if let .courtPlan route payments (.pendingOrdinary355Control _ _ issue posting _ _) := plan then
-    let known ← courtStatements x (.courtPlan route payments posting)
-      {f with completeAttachmentsOn := []} denominator
-    return {toStatementSet351 := withoutCorporateStatement known, actualReview := some issue}
-  return {toStatementSet351 := ← courtStatements x plan f denominator}
 
 def closingParticipants304 (sellers : List Nat) (rows : List (Nat × StockSellerResult)) :=
   rows.filter fun row => sellers.contains row.1

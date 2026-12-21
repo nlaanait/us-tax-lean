@@ -325,7 +325,9 @@ def allocationRetryBudget (x : Exchange) : Nat :=
     let lots := f.owners.flatMap (·.lots)
     3 * (lots.filter (·.debtFinancedBefore.isSome)).length +
       (lots.filter (·.partialGRASale.isSome)).length
-  let mergerSites := x.assetPlan.elim 0 fun m => (m.shareholders.map (fun h => h.blocks.length)).sum
+  let mergerSites := x.assetPlan.elim 0 fun m =>
+    (m.shareholders.map (fun h => h.blocks.length)).sum +
+    if m.failedAcquisitiveLiquidation.isSome then 2 * m.shareholders.length else 0
   let earnoutSites := earnoutAllocations x.parties
   -- A documented shared-collateral order can make each claim allocate
   -- once against each parcel in its single secured tier.
