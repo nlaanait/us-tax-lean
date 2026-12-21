@@ -188,6 +188,7 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.pendingPurchaseDateControl ..) => "pendingPurchaseDateControl"
   | .ok (.pendingJointNotePrice ..) => "pendingJointNotePrice"
   | .ok (.forwardTriangular ..) => "forwardTriangular"
+  | .ok (.reverseTriangular ..) => "reverseTriangular"
   | .ok (.separateForeignAsset ..) => "separateForeignAsset"
   | .ok (.shareSurrender ..) => "shareSurrender"
   | .ok (.abandonedProperty ..) => "abandonedProperty"
