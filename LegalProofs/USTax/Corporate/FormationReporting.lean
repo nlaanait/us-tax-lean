@@ -443,7 +443,18 @@ private def actualStatements (x : Exchange) (result : FormationResult) (f : Repo
 original property, cap table and financing of other lots are preserved. -/
 private def separatePurchase (x : Exchange) (purchase : FormationResult) : Option (Exchange × Transferor × Lot) := do
   let some a := x.relatedAcquisition
-    | if let .undeterminedLeg _ := purchase then untracedCashStockPurchase x else none
+    | if let .undeterminedLeg _ := purchase then
+        (untracedCashStockPurchase x).orElse fun () =>
+          match x.parties.filterMap (fun p => do
+            let stock ← mergerCashStockParcel p
+            if p.cash == stock.value then some (p, stock) else none) with
+          | [(seller, stock)] =>
+            some ({x with
+              parties := x.parties.filter (·.id != seller.id),
+              existingAssets := x.existingAssets ++ [⟨x.assetPlan.elim seller.id (·.acquirer), stock.exposure, stock.value⟩]},
+              seller, stock)
+          | _ => none
+      else none
   let p ← x.parties.find? (·.id == a.owner)
   let l ← p.lots.find? (·.id == a.lot)
   let allCash := p.lots.length == 1 && p.cash == l.value && p.stockValue + p.otherBoot +
@@ -728,7 +739,7 @@ private def purchaseFiling (x : Exchange) (purchase : FormationResult) (companio
       | .qualified qualified => mergerCompanionFiling actualSource posting qualified f units
       | _ => return {toStatementSet351 := ← actualStatements actualSource c f [] units}
     | .courtPlan .. | .courtAttributeReductions .. =>
-      courtFiling actualSource c f denominator
+      courtFiling rest c f denominator
     | _ => return {toStatementSet351 := ← actualStatements actualSource c f [] units}
   let base : Filing351 := match actual with
     | .ok report => report
@@ -1405,7 +1416,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
   | .courtAttributeReductions r _ _ | .courtPlan _ _ r | .qualifiedGainPending _ r
   | .principalUnderwriting r _ => awardFilings x f r
   | .propertyBarters _ _ r | .stockConduitRedemption _ r .. | .inKindRedemption _ _ _ r ..
-  | .directReorganization _ r | .pendingMarketDiscount _ _ r =>
+  | .directReorganization _ r | .typeBReorganization _ _ _ _ r | .pendingMarketDiscount _ _ r =>
     match r with | none => {} | some other => awardFilings x f other
   | .stockPurchaseWithFormation purchase formation =>
     AwardFilings.combine (awardFilings x f formation) (awardFilings x f purchase)
@@ -1553,7 +1564,7 @@ private def singleParcelContingentFiling (x : Exchange) (owner lot : Nat) : Bool
       !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.inKindRedemption.isNone &&
       x.stockConduitRedemption.isNone && x.assetPlan.isNone && x.priorShareSurrender.isNone &&
       x.soleOwnerContribution.isNone && x.soleOwnerFixedSenior.isNone && x.courtPayments.isNone &&
-      x.awardPropertySubscription.isNone && x.forwardTriangularMerger.isNone && x.reverseTriangularMerger.isNone && x.foreignAssetTransfer.isNone
+      x.awardPropertySubscription.isNone && x.forwardTriangularMerger.isNone && x.reverseTriangularMerger.isNone && x.typeBReorganization.isNone && x.foreignAssetTransfer.isNone
     | _ => false
   | _ => false
 
@@ -1759,6 +1770,11 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     formationFilingCore {x with forwardTriangularMerger := none} other f denominator snapshotToAssessmentScale
   | .reverseTriangular _ _ _ _ _ other =>
     formationFilingCore {x with reverseTriangularMerger := none} other f denominator snapshotToAssessmentScale
+  | .typeBReorganization _ _ _ _ none =>
+    if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
+    return {toStatementSet351 := emptyStatements}
+  | .typeBReorganization _ _ _ _ (some other) =>
+    formationFilingCore {x with typeBReorganization := none} other f denominator snapshotToAssessmentScale
   | .separateForeignAsset _ _ _ other none =>
     formationFilingCore {x with foreignAssetTransfer := none} other f denominator snapshotToAssessmentScale
   | .separateForeignAsset owner _ _ first (some second) =>

@@ -169,4 +169,34 @@ theorem assessLiquidation_proRataTwoIndividuals
     simp [assessLiquidation, hDistinct, hNe, h1, h2, Except.pure, pure, Except.bind, bind] <;>
     omega
 
+/-- Under §336(d)(1)(A)(i), a non-pro-rata liquidating distribution of
+depreciated property to a §267(b) related shareholder produces zero recognized
+corporate loss (`allowedLoss := some 0`), while the unrelated shareholder's
+loss remains allowable under §336(a). -/
+theorem assessLiquidation_nonProRataSection336d1
+    (s1 s2 : Nat) (hDistinct : s1 ≠ s2)
+    (s1Cash s1StockPurchase s1StockDist s1OldBasis : Nat)
+    (s2Cash s2StockPurchase s2StockDist s2OldBasis : Nat)
+    (hLoss1 : s1StockDist < s1StockPurchase)
+    (hLoss2 : s2StockDist < s2StockPurchase) :
+    assessLiquidation
+      { assets := [(0, s1Cash), (1, s1StockPurchase), (2, s2Cash), (3, s2StockPurchase)],
+        stock := [(s1, s1OldBasis), (s2, s2OldBasis)] }
+      [ { id := 0, recipient := s1, value := s1Cash },
+        { id := 1, recipient := s1, value := s1StockDist, allowedLoss := some 0 },
+        { id := 2, recipient := s2, value := s2Cash },
+        { id := 3, recipient := s2, value := s2StockDist,
+          allowedLoss := some (s2StockPurchase - s2StockDist) } ]
+      none
+    = .ok ⟨-((s2StockPurchase - s2StockDist : Nat) : Int),
+        [(s1, (s1Cash : Int) + s1StockDist - s1OldBasis),
+         (s2, (s2Cash : Int) + s2StockDist - s2OldBasis)],
+        [(s1, 0, s1Cash), (s1, 1, s1StockDist),
+         (s2, 2, s2Cash), (s2, 3, s2StockDist)]⟩ := by
+  have hNe : s2 ≠ s1 := Ne.symm hDistinct
+  simp [assessLiquidation, hDistinct, hNe,
+    show ¬ (s1StockPurchase ≤ s1StockDist) by omega,
+    show ¬ (s2StockPurchase ≤ s2StockDist) by omega,
+    Except.pure, pure, Except.bind, bind]
+
 end Legal.USTax.Corporate

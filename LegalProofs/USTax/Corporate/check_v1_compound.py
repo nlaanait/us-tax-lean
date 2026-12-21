@@ -1408,7 +1408,12 @@ def check_v1_compound(executable: Path) -> None:
             rejected = run(dict(with_boot,assetPlan=retained_cash))
             assert rejected["code"] == "mergerDistribution", rejected
             avoidance = run(dict(with_boot,parties=[dict(cash_target,avoidance=True),other]))
-            assert avoidance["code"] == "reorganization", avoidance
+            assert avoidance["status"] == "assetReorganization", avoidance
+            avoid_m = avoidance["merger"]
+            assert (avoid_m["reorganizationType"], avoid_m["targetExchangeGain"]) == ("A", 80), avoidance
+            assert avoid_m["acquiredAssets"] == [dict(lot=1,basis=120)], avoidance
+            assert avoid_m["shareholders"][0]["recognized"] == 10, avoidance
+            amounts(avoidance["companion"], 0)
 
         if route == "A" and parcels == 1:
             # The zero-value owner's pre-existing vote can be irrelevant,

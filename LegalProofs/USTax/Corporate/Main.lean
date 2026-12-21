@@ -135,7 +135,7 @@ deriving instance FromJson, ToJson for ConduitStockBlock, ConduitDividend, Condu
 deriving instance FromJson, ToJson for FounderOriginalContract, FounderContractAcquisitionOrder, ContractShareCertificate, FounderPriorUnpricedStock
 deriving instance FromJson, ToJson for SuccessiveStockDelivery
 deriving instance FromJson, ToJson for InstrumentKind, SecurityUse, ConversionTarget, InterestKind, Exposure, Position, ConcentrationAsset, ConcentrationPart, PortfolioProfile, ValuedAsset, EntityAssets, OwnershipFraction, SubsidiaryStake, SubsidiaryStructure, PlannedInvestmentCompany, InvestmentContract, HistoricalSecurity, NoncorporatePoolTreatment, NoncorporatePoolOpinion, NoncorporatePoolInterestTerms, InvestmentFacts, Lot, IssuedClass, AcquiredClaimCharacter, AcquiredClaimFinding, AcquiredClaimStockLedger, PurchasedClaimTaxableAllocation, PurchasedClaimSettlement, RedemptionRight, PreferredParty, PurchaseTerm, PurchaseEvent, PreferredTransition, ReplacementServiceRight, ServiceStockExchange, DatedPreferredRight, PreferredIssue, PriorLotLoss, Affiliation165, AbandonedUse, ZeroValueTitle, ZeroValueFact, IssuerDebtFacts, DistributedAsset, MergerBlock, MergerShareholder, AcquisitiveTransfer, MergerDivisiveDistributionFinding, LiquidatingLotHistoryKind, LiquidatingLotHistory, FailedAcquisitiveLiquidation, DirectAssetPlan, IssuerPurchaseRights, ContractPrice, OperatingPurchaseDebt, PooledZeroValuePrice, Transferor,
-  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, ReverseTriangularMerger, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
+  Integration, ShareDistribution, SubsidiaryServiceLot, FounderServiceRecipient, FounderExpenseTreatment, FounderBasisBlock, FounderServiceFacts, FounderTransferPurpose, FounderGiftHistory, FounderDebtTerms, FounderDebtAllocation, FounderRepurchase, NoteRetirement, ConvertibleCall, RatableMarketDiscount, FounderNote, FounderContractIdentification, FounderShareTransfer, PrincipalResale, CashUnderwriting, CourtSlice, CourtClaim, CourtCash, CourtCollateral, CourtReplacementSecurity, CourtPayment, CourtGConditions, ForwardTriangularMerger, ReverseTriangularMerger, TypeBBlock, TypeBShareholder, TypeBReorganization, SeparateForeignAssetTransfer, AwardPropertySubscription, BindingOldShareTaxFacts, BindingOldShareSale, NewShareSalePriceEvidence, BindingNewShareSale, CashDebtPurchase, CashNoncorporateInterestPurchase
 deriving instance FromJson, ToJson for SuccessiveIssue, SeparateContractClosings, Exchange
 private def withoutKey (key : String) : Json → Json
   | .obj fields => .obj (fields.erase key)
@@ -188,7 +188,7 @@ instance : ToJson TaxableAssetLossReview where
 
 deriving instance ToJson for CourtDeemedStockInitialBasis
 deriving instance ToJson for ReturningIPLiabilityAmounts
-deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtReplacementSecurityPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, FounderGiftBasisTrace, FounderGiftDraw, FounderOnwardGift, FounderGiftPool, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
+deriving instance ToJson for SubsidiaryServicePosting, FounderServicePosting, ContractStockBlock, CashSaleLoss, MergerBlockPosting, MergerPropertyPosting, MergerPendingBlock, MergerHolderPosting, MergerAssetBasis, TypeBBlockPosting, TypeBHolderPosting, TypeBPosting, LiabilityBasisRange, DistributedAssetPosting, CourtAssetPosting, CourtCollateralPosting, CourtReplacementSecurityPosting, CourtPaymentPosting, PrincipalResalePosting, BasisLot, FounderNotePosting, PartialFounderPayment, FounderGiftExclusion, FounderTransferPosting, FounderGiftBasisTrace, FounderGiftDraw, FounderOnwardGift, FounderGiftPool, ZeroValueClassBasisBounds, Settlement, TaxableSettlement
 
 deriving instance ToJson for RetainedBasis, SurrenderPosting, AbandonmentPosting, InKindObligationPosting, InKindDistributionPosting, ConduitDistributionPosting, ConduitDirectPosting, RedemptionOutcome
 deriving instance ToJson for StocklessReferralOwner
@@ -691,12 +691,14 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
     Json.mkObj [("status","taxableAcquisitiveLiquidation"),
       ("authority",authority),("liquidation",encoded)]
   | .directReorganization posting companion =>
+    let holdersJson := posting.shareholders.map fun h =>
+      if h.nonqualifiedPreferred.isNone then withoutKey "nonqualifiedPreferred" (toJson h) else toJson h
     let merger := Json.mkObj ([
       ("reorganizationType",toJson posting.reorganizationType),("target",toJson posting.target),
       ("acquirer",toJson posting.acquirer),("targetExchangeGain",toJson posting.targetExchangeGain),
       ("targetDistributionGain",toJson posting.targetDistributionGain),
       ("acquirerOwnShareGain",toJson posting.acquirerOwnShareGain),
-      ("acquiredAssets",toJson posting.acquiredAssets),("shareholders",toJson posting.shareholders)] ++
+      ("acquiredAssets",toJson posting.acquiredAssets),("shareholders",toJson holdersJson)] ++
       posting.targetDebtReview.toList.map (fun issue => ("targetDebtReview",reviewJson issue)) ++
       (if posting.acquiredBasisRanges.isEmpty then [] else
         [("acquiredBasisRanges",toJson posting.acquiredBasisRanges)]) ++
@@ -725,6 +727,16 @@ private def formationJson (x : Exchange) (result : FormationResult) : Json :=
         | some r => reviewJson r),
       ("targetExchangeGain",toJson (if issue.isNone then some (0 : Nat) else none)),
       ("companion",formationJson x companion)]
+  | .typeBReorganization target acquirer posting issue companion =>
+    Json.mkObj ([("status",toJson "typeBReorganization"),("target",toJson target),
+      ("acquirer",toJson acquirer),("directSection351Exchange",toJson false),
+      ("route",match issue with
+        | none => toJson "§368(a)(1)(B)"
+        | some r => reviewJson r)] ++
+      posting.toList.map (fun p => ("posting",toJson p)) ++
+      match companion with
+      | none => []
+      | some c => [("companion",formationJson x c)])
   | .separateForeignAsset owner recipient lot withoutCandidate withCandidate =>
     Json.mkObj ([("status",toJson "foreignAssetTransfer"),("foreignTransfer",Json.mkObj [
       ("status","outsideDomesticScope"),("authority","§367"),("owner",toJson owner),
