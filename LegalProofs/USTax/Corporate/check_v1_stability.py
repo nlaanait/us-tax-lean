@@ -17,6 +17,7 @@ UNORDERED = {
     "fixedOwners", "possibleOwners", "propertyLots", "bootPropertyLots", "noteFinancedLots", "contingentRightLots", "ordinaryOwners",
     "internationalLots", "priorBlocksAfter", "addedPeriods",
     "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "unpricedShareAllotments", "classes", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
+    "targetHolders", "blockPostings",
 }
 MONEY = {
     "recognized", "realized", "aggregateStockBasis", "corporateBasis", "basis", "section351b", "section357c", "total", "section357bDeemedMoney",
@@ -47,6 +48,7 @@ MONEY = {
     "stockBasisIncrease", "aggregateStockBasisIncrease", "basisIncrease", "finalBasis", "addedEquityValue",
     "openingBasis", "basisRecovered", "remainingUnincludedDiscount", "totalRecognized", "otherRecognizedGain", "stockBasis",
     "actualStockBasis", "deemedStockValue", "deemedStockBasis", "replacementSecurityBasis",
+    "bootValue", "acquirerStockValue", "acquiredTargetBasis", "acquirerCarryoverBasis",
 }
 MONEY_RATIOS = {"withoutPartialInvestmentValue", "interimPartialInvestmentValue"}
 # The typed projection is the fallback when a filing changes monetary units.
@@ -76,6 +78,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "graPartialSaleBounds", "recognitionYearIfPositive", "basisAdjustmentDateIfPositive",
     "describeInInitialAgreement", "basisAdjustmentDate", "stockBasisAllocationReview", "prior", "acquired",
     "commonPeriodStart", "periodReview", "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
+    "posting", "date", "acquirerSharesReceived", "acquirerStockClass", "stockAcquired", "assetAcquired", "acquirerControlVotesOwned", "acquirerControlVotesTotal",
 }
 
 

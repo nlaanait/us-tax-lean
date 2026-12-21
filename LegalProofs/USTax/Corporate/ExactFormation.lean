@@ -175,6 +175,11 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
             parentStockValue := k*m.parentStockValue, bootValue := m.bootValue.map (k * ·),
             targetGrossAssetValue := k*m.targetGrossAssetValue,
             targetLots := m.targetLots.map fun l => {l with value := k*l.value, basis := k*l.basis}}
+          typeBReorganization := x.typeBReorganization.map fun b => {b with
+            acquirerStockValue := k * b.acquirerStockValue,
+            bootValue := b.bootValue.map (k * ·),
+            shareholders := b.shareholders.map fun h => {h with
+              blocks := h.blocks.map fun blk => {blk with value := k * blk.value, basis := k * blk.basis}}}
           foreignAssetTransfer := x.foreignAssetTransfer.map fun f => {f with
             lot := {f.lot with value := k*f.lot.value, basis := k*f.lot.basis}}
           investment := investment x.investment

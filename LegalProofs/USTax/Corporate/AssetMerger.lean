@@ -32,6 +32,9 @@ structure MergerShareholder where
   blocks : List MergerBlock
   dividendEffect : Option Bool := none
   ratableEP : Option Nat := none
+  /-- FMV of acquirer nonqualified preferred stock (§351(g)) received for
+  non-NQP target stock, treated as §356(e) boot under §354(a)(2)(C)(i). -/
+  nonqualifiedPreferred : Option Nat := none
   deriving Repr, BEq
 
 /-- Direct acquisitive C/D exchange (no divisive distribution or triangular
@@ -115,6 +118,14 @@ structure FailedAcquisitiveLiquidation where
   parentLiquidation : Option ParentLiquidation := none
   allIndividualShareholders : Option Bool := none
   soldLotHistories : Option (List LiquidatingLotHistoryEntry) := none
+  /-- Shareholder IDs that are §267(b) related persons to the liquidating
+  corporation, governing §336(d)(1)(A)(i) loss disallowance on non-pro-rata
+  liquidating distributions. -/
+  relatedPartyShareholders : Option (List Nat) := none
+  /-- Shareholder IDs whose surrendered target stock consists solely of
+  §1504(a)(4) nonvoting limited/preferred stock excluded from §1504(a)(2)
+  vote/value testing in a corporate-parent liquidation. -/
+  section1504a4PreferredShareholders : Option (List Nat) := none
   deriving Repr, BEq
 
 structure FailedAcquisitiveBlockPosting where
@@ -232,6 +243,7 @@ structure MergerHolderPosting where
   recognized : Option Nat
   dividend : Option Nat
   exchangeGain : Option Nat
+  nonqualifiedPreferred : Option Nat := none
   deriving Repr, BEq
 
 structure MergerAssetBasis where
@@ -366,7 +378,8 @@ def MergerShareholder.post (h : MergerShareholder) (target acquirer : Nat) (asse
   let property := (fromAcquirer.map fun a =>
     (⟨a.lot,acquirer,a.value,(a.value : Int)-a.basis,0⟩ : MergerPropertyPosting)) ++
     h.targetProperty.map fun a => ⟨a.lot,target,a.value,0,a.value-a.basis⟩
-  let boot := h.cash + (property.map (·.shareholderBasis)).sum
+  let nqp := h.nonqualifiedPreferred.getD 0
+  let boot := h.cash + nqp + (property.map (·.shareholderBasis)).sum
   let value := (h.blocks.map (·.value)).sum
   let assigned := (h.blocks.filterMap (·.specifiedBoot)).sum
   let unassigned := ((h.blocks.filter (·.specifiedBoot.isNone)).map (·.value)).sum
@@ -389,7 +402,7 @@ def MergerShareholder.post (h : MergerShareholder) (target acquirer : Nat) (asse
     else none
   let gain := if cashOnly then none else some ((rows.map fun (_,r) => r.recognized).sum)
   let div := gain.bind fun g => mergerDividend g h.dividendEffect h.ratableEP
-  return ⟨h.owner,h.sharesReceived,h.cash,value-boot,known,property,pending,gain,div,do return (← gain)-(← div)⟩
+  return ⟨h.owner,h.sharesReceived,h.cash,value-boot,known,property,pending,gain,div,do return (← gain)-(← div),if nqp > 0 then some nqp else none⟩
 
 def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
   {m with
@@ -405,6 +418,7 @@ def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
             acquisitionValue := e.history.acquisitionValue.map (k * ·)}}}
     shareholders := m.shareholders.map fun h => {h with
     cash := k*h.cash, ratableEP := h.ratableEP.map (k*·)
+    nonqualifiedPreferred := h.nonqualifiedPreferred.map (k * ·)
     targetProperty := h.targetProperty.map fun a => {a with value := k*a.value, basis := k*a.basis}
     blocks := h.blocks.map fun b => {b with value := k*b.value, basis := k*b.basis, specifiedBoot := b.specifiedBoot.map (k*·)}}}
 

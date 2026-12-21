@@ -12257,6 +12257,103 @@ def check_court_plan(executable: Path) -> None:
                                                 claim=dict(adjustedIssuePrice=25, holderBasis=15, security=False, title11Discharge=True))],
                             relatedAcquisition=dict(c304_acq, additionalTargetLots=[11], separateCashPrice=30)))
     assert (w22_sold_gap["kind"], w22_sold_gap["code"]) == ("gap", "partialBankruptcy"), w22_sold_gap
+
+    # Wave 23 Closure 4A: Type G + G-target §355 (distributor355 == target) + disjoint companion founderTransfers + cashUnderwritings + reporting.
+    g4a_debtor = dict(first, id=0, lots=[dict(first["lots"][0], id=0, value=410, basis=200)],
+                      stockValue=410, issuedClasses=[dict(stockClass=0, shares=410, value=410)])
+    g4a_c1 = dict(first, id=3, lots=[dict(first["lots"][0], id=10, value=40, basis=16)],
+                  stockValue=30, issuedClasses=[dict(stockClass=0, shares=30, value=30)])
+    g4a_c2 = dict(first, id=5, lots=[dict(first["lots"][0], id=11, value=25, basis=10)],
+                  stockValue=35, issuedClasses=[dict(stockClass=0, shares=35, value=35)])
+    g4a_pay = dict(payment(0, 1, 10, 4, creditor=2),
+                   claim=dict(adjustedIssuePrice=15, holderBasis=10, security=True, title11Discharge=True))
+    g4a_plan = dict(target=0, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+                    courtGCompanionGroup=True,
+                    shareholders=[dict(owner=4, sharesReceived=400, cash=0, acquirerLots=[],
+                                       targetProperty=[], blocks=[dict(block=1, value=400, basis=100)])])
+    g4a_uw = [dict(purchaser=6, underwriter=7, cashLot=99, cash=25, stockClass=0, shares=25, agent=True, transitory=False)]
+    g4a_case = dict(base, reorganizationPlan=True, parties=[g4a_debtor, g4a_c1, g4a_c2],
+                    holdings=[holding(2, 10), holding(4, 400), holding(3, 30), holding(5, 35), holding(6, 25)],
+                    bankruptcyStockForDebt=True, bankruptcyStockUsed=10,
+                    courtG=g355_cond, courtPayments=[g4a_pay], assetPlan=g4a_plan,
+                    distributor355=0,
+                    qualified355ControlTable=[holding(0, 400), holding(2, 10), holding(3, 30), holding(5, 35), holding(6, 25)],
+                    founderTransfers=[dict(payer=3, recipient=5, shares=10, purpose="gift")],
+                    cashUnderwritings=g4a_uw,
+                    reporting=court_report((3, 5, 6)))
+    g4a_out = run(g4a_case, mode=("--v1",))
+    assert g4a_out["status"] == "courtPlan" and g4a_out["typeG"] is True, g4a_out
+    g4a_rem = g4a_out["remainingExchange"]
+    assert g4a_rem["status"] == "assetReorganization" and g4a_rem["merger"]["reorganizationType"] == "G", g4a_rem
+    assert g4a_rem["companion"]["status"] == "qualified", g4a_rem
+    assert [(r["owner"], r["aggregateStockBasis"]) for r in g4a_rem["companion"]["postings"]] == [(3, 12), (5, 14), (6, 25)], g4a_rem
+    assert g4a_out["reporting"].get("actualReview") is None, g4a_out["reporting"]
+    assert g4a_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=90, adjustedBasis=51), g4a_out["reporting"]
+    assert {s["subject"]["name"] for s in g4a_out["reporting"]["transferorStatements"]} == {"3", "5", "6"}, g4a_out["reporting"]
+    for bad_ft in (
+        dict(payer=0, recipient=5, shares=10, purpose="gift"),
+        dict(payer=6, recipient=5, shares=10, purpose="gift"),
+        dict(payer=4, recipient=5, shares=10, purpose="gift"),
+    ):
+        assert run(dict(g4a_case, reporting=None, founderTransfers=[bad_ft]))["code"] == "partialBankruptcy"
+
+    # Wave 23 Closure 4B: Ordinary court plan + cashUnderwritings where purchaser is an existing disjoint clean companion party + reporting.
+    c4b_debtor = dict(first, id=0, stockValue=80, cash=0,
+                      issuedClasses=[dict(stockClass=0, shares=80, value=80)],
+                      lots=[dict(first["lots"][0], id=0, value=80, basis=40)])
+    c4b_comp = dict(second, id=1, stockValue=10, cash=0,
+                    issuedClasses=[dict(stockClass=0, shares=10, value=10)],
+                    lots=[dict(first["lots"][0], id=1, value=10, basis=4)])
+    c4b_uw = [dict(purchaser=1, underwriter=7, cashLot=99, cash=10, stockClass=0, shares=10, agent=True, transitory=False)]
+    c4b_case = dict(base, reorganizationPlan=False, parties=[c4b_debtor, c4b_comp],
+                    holdings=[holding(0, 60), holding(1, 20), holding(2, 20)],
+                    bankruptcyStockForDebt=True, bankruptcyStockUsed=20,
+                    courtPayments=[payment(0, 1, 20, 10, creditor=2)],
+                    cashUnderwritings=c4b_uw,
+                    reporting=court_report((0, 1)))
+    c4b_out = run(c4b_case, mode=("--v1",))
+    assert c4b_out["status"] == "courtPlan" and c4b_out["typeG"] is False, c4b_out
+    assert c4b_out["remainingExchange"]["status"] == "qualified", c4b_out
+    assert [(r["owner"], r["aggregateStockBasis"]) for r in c4b_out["remainingExchange"]["postings"]] == [(0, 30), (1, 14)], c4b_out
+    assert c4b_out["reporting"].get("actualReview") is None, c4b_out["reporting"]
+    assert c4b_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=80, adjustedBasis=44), c4b_out["reporting"]
+    assert {s["subject"]["name"] for s in c4b_out["reporting"]["transferorStatements"]} == {"0", "1"}, c4b_out["reporting"]
+    assert run(dict(c4b_case, reporting=None, holdings=[holding(0, 60), holding(1, 21), holding(2, 20)]))["code"] == "partialBankruptcy"
+    assert run(dict(c4b_case, reporting=None, holdings=[holding(0, 70), holding(1, 10), holding(2, 20)],
+                    cashUnderwritings=[dict(c4b_uw[0], purchaser=0)]))["code"] == "partialBankruptcy"
+
+    # Wave 23 Closure 4C: Ordinary and Type G court plans + untraced cash stock parcel (relatedAcquisition omitted) + §1.351-3 reporting.
+    for is_g, retain in ((False, True), (False, False), (True, True), (True, False)):
+        used = 20 if retain else 100
+        basis_used = 8 if retain else 40
+        c4c_pay = dict(payment(0, 1, used, basis_used, creditor=2),
+                       claim=dict(adjustedIssuePrice=used + 5, holderBasis=used - 5, security=is_g, title11Discharge=True))
+        if retain:
+            c4c_hs = [holding(2, 20), holding(4, 80)] if is_g else [holding(0, 80), holding(2, 20)]
+        else:
+            c4c_hs = [holding(2, 100)]
+        c4c_case = dict(base, reorganizationPlan=is_g, parties=[first, c304_seller],
+                        holdings=c4c_hs, bankruptcyStockForDebt=True, bankruptcyStockUsed=used,
+                        courtG=dict(g355_cond) if is_g else None,
+                        courtPayments=[c4c_pay],
+                        assetPlan=c304_plan if (is_g and retain) else None,
+                        reporting=court_report((0,) if (not is_g and retain) else ()))
+        c4c_out = run(c4c_case, mode=("--v1",))
+        assert c4c_out["status"] == "stockPurchaseWithFormation", c4c_out
+        assert c4c_out["stockPurchase"]["code"] == "stockPurchaseOwnership", c4c_out
+        c4c_f = c4c_out["formation"]
+        assert c4c_f["status"] == "courtPlan" and c4c_f["typeG"] is is_g, c4c_f
+        assert c4c_out["reporting"].get("actualReview") is None, c4c_out["reporting"]
+        assert c4c_out["reporting"]["deemedReview"]["code"] == "stockPurchaseOwnership", c4c_out["reporting"]
+        if not is_g and retain:
+            assert c4c_f["remainingExchange"]["status"] == "qualified", c4c_f
+            assert c4c_f["remainingExchange"]["postings"][0]["aggregateStockBasis"] == 32, c4c_f
+            assert c4c_out["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=80, adjustedBasis=32), c4c_out["reporting"]
+            assert {s["subject"]["name"] for s in c4c_out["reporting"]["transferorStatements"]} == {"0"}, c4c_out["reporting"]
+        else:
+            expected_rem = "assetReorganization" if (is_g and retain) else "otherTreatment"
+            assert c4c_f["remainingExchange"]["status"] == expected_rem, c4c_f
+            assert c4c_out["reporting"]["corporationStatement"] is None and c4c_out["reporting"]["transferorStatements"] == [], c4c_out
     print("Court-plan partial, complete and zero payments, two debtors, type G priority, exact fractions and inconsistent evidence passed")
 
 
@@ -18454,6 +18551,234 @@ def check_direct_merger(executable: Path) -> None:
                       relatedAcquisition=dict(ms_acq, additionalTargetLots=[11], separateCashPrice=30),
                       assetPlan=mb_note_plan)
     assert (mb_sold_gap["kind"], mb_sold_gap["code"]) == ("gap", "reorganization"), mb_sold_gap
+
+    # Wave 23: Type B (§368(a)(1)(B)) standalone, creeping, companion §351 + reporting, and all 4 diagnostics.
+    tb_date = 20250530
+    tb_before = [dict(owner=2, stockClass=0, shares=80, votesPerShare=1),
+                 dict(owner=3, stockClass=0, shares=20, votesPerShare=1)]
+    tb_after = [dict(owner=9, stockClass=0, shares=100, votesPerShare=1)]
+    tb_holders = [
+        dict(owner=2, acquirerSharesReceived=80, acquirerStockClass=0, blocks=[
+            dict(block=1, stockClass=0, shares=50, votesPerShare=1, value=100, basis=40, acquired=20210101, tackable=True),
+            dict(block=2, stockClass=0, shares=30, votesPerShare=1, value=60, basis=90, acquired=20220315, tackable=False),
+        ]),
+        dict(owner=3, acquirerSharesReceived=20, acquirerStockClass=0, blocks=[
+            dict(block=3, stockClass=0, shares=20, votesPerShare=1, value=40, basis=15, acquired=20230701, tackable=True),
+        ]),
+    ]
+    tb_base = dict(target=1, acquirer=9, date=tb_date,
+                   targetHoldingsBefore=tb_before, targetHoldingsAfter=tb_after,
+                   shareholders=tb_holders, acquirerSharesIssued=100, acquirerVotesPerShare=1,
+                   acquirerStockValue=200, bootValue=None,
+                   domesticParties=True, solelyVotingPlanRequirements=True, independentlyNegotiated=None)
+    tb_standalone_tx = dict(base, parties=[], holdings=[], cashUnderwritings=[], typeBReorganization=tb_base)
+    for mode in ((), ("--v1",)):
+        tb_res = cli_json([executable, *mode], input=json.dumps(tb_standalone_tx), text=True)
+        assert tb_res["status"] == "typeBReorganization", tb_res
+        assert tb_res["target"] == 1 and tb_res["acquirer"] == 9 and tb_res["directSection351Exchange"] is False, tb_res
+        assert tb_res["route"] == "§368(a)(1)(B)" and "companion" not in tb_res, tb_res
+        tb_post = tb_res["posting"]
+        assert tb_post["target"] == 1 and tb_post["acquirer"] == 9 and tb_post["date"] == tb_date and tb_post["bootValue"] == 0, tb_post
+        assert tb_post["acquiredTargetBasis"] == 145, tb_post
+        assert (tb_post["acquirerControlVotesOwned"], tb_post["acquirerControlVotesTotal"]) == (100, 100), tb_post
+        th2, th3 = tb_post["targetHolders"]
+        assert (th2["owner"], th2["acquirerSharesReceived"], th2["acquirerStockClass"],
+                th2["acquirerStockValue"], th2["recognized"], th2["aggregateStockBasis"]) == (2, 80, 0, 160, 0, 130), th2
+        assert th2["blockPostings"] == [
+            dict(block=1, realized=60, recognized=0, acquirerStockValue=100, replacementBasis=40,
+                 acquirerCarryoverBasis=40, stockAcquired=20210101, assetAcquired=20210101),
+            dict(block=2, realized=-30, recognized=0, acquirerStockValue=60, replacementBasis=90,
+                 acquirerCarryoverBasis=90, stockAcquired=tb_date, assetAcquired=20220315),
+        ], th2
+        assert (th3["owner"], th3["acquirerSharesReceived"], th3["acquirerStockClass"],
+                th3["acquirerStockValue"], th3["recognized"], th3["aggregateStockBasis"]) == (3, 20, 0, 40, 0, 15), th3
+        assert th3["blockPostings"] == [
+            dict(block=3, realized=25, recognized=0, acquirerStockValue=40, replacementBasis=15,
+                 acquirerCarryoverBasis=15, stockAcquired=20230701, assetAcquired=20230701),
+        ], th3
+
+    # Creeping Type B: 30% prior + 50% new = 80% control.
+    tb_creep = dict(
+        tb_base,
+        targetHoldingsBefore=[dict(owner=9, stockClass=0, shares=30, votesPerShare=1),
+                              dict(owner=2, stockClass=0, shares=50, votesPerShare=1),
+                              dict(owner=3, stockClass=0, shares=20, votesPerShare=1)],
+        targetHoldingsAfter=[dict(owner=9, stockClass=0, shares=80, votesPerShare=1),
+                             dict(owner=3, stockClass=0, shares=20, votesPerShare=1)],
+        shareholders=[dict(owner=2, acquirerSharesReceived=50, acquirerStockClass=0, blocks=[
+            dict(block=1, stockClass=0, shares=50, votesPerShare=1, value=100, basis=35, acquired=20210101, tackable=True)])],
+        acquirerSharesIssued=50, acquirerStockValue=100)
+    tb_creep_res = cli_json([executable], input=json.dumps(
+        dict(base, parties=[], holdings=[], cashUnderwritings=[], typeBReorganization=tb_creep)), text=True)
+    assert tb_creep_res["status"] == "typeBReorganization" and tb_creep_res["route"] == "§368(a)(1)(B)", tb_creep_res
+    assert (tb_creep_res["posting"]["acquiredTargetBasis"],
+            tb_creep_res["posting"]["acquirerControlVotesOwned"],
+            tb_creep_res["posting"]["acquirerControlVotesTotal"]) == (35, 80, 100), tb_creep_res
+
+    # Earlier Type B closing + independent later §351 companion + §1.351-3 reporting.
+    tb_comp_party = dict(rtm_contrib, id=0, cash=0, stockValue=100,
+                         lots=[dict(lot, id=0, value=100, basis=40)],
+                         issuedClasses=[dict(stockClass=0, shares=80, value=100)])
+    tb_rep = dict(acquirer=dict(name="Acq", ownReturn=99),
+                  transferors=[dict(owner=0, taxpayer=dict(name="Comp", ownReturn=1))],
+                  classes=[dict(stockClass=0, valuePerShare=1, venue="neither")],
+                  rulings=[], completeAttachmentsOn=[], grandfatheredAgreement=False)
+    for shares in (80, 79):
+        tb_comp_tx = dict(base, parties=[dict(tb_comp_party, issuedClasses=[dict(stockClass=0, shares=shares, value=100)])], holdings=table([(0, shares), (9, 100 - shares)]),
+                          typeBReorganization=dict(tb_base, independentlyNegotiated=True),
+                          reporting=tb_rep if shares == 80 else None)
+        tb_comp_res = cli_json([executable, "--v1"], input=json.dumps(tb_comp_tx), text=True)
+        assert tb_comp_res["status"] == "typeBReorganization" and tb_comp_res["route"] == "§368(a)(1)(B)", tb_comp_res
+        assert tb_comp_res["posting"]["acquiredTargetBasis"] == 145, tb_comp_res
+        tb_comp = tb_comp_res["companion"]
+        assert tb_comp["status"] == ("qualified" if shares == 80 else "taxable"), tb_comp
+        if shares == 80:
+            assert tb_comp["postings"][0]["aggregateStockBasis"] == 40, tb_comp
+            assert tb_comp_res["reporting"].get("actualReview") is None, tb_comp_res["reporting"]
+            assert tb_comp_res["reporting"]["corporationStatement"]["property"]["other"] == dict(marketValue=100, adjustedBasis=40), tb_comp_res["reporting"]
+            assert {s["subject"]["name"] for s in tb_comp_res["reporting"]["transferorStatements"]} == {"Comp"}, tb_comp_res["reporting"]
+        else:
+            assert tb_comp["postings"][0]["assetResults"] == [dict(lot=0, recognized=60, corporateBasis=100)], tb_comp
+
+    # Type B diagnostic witnesses: typeBTrace, typeBExchangeIntegration, typeBRequirements, typeBRouteUnavailable.
+    tb_bad_trace = cli_json([executable], input=json.dumps(dict(
+        tb_standalone_tx, typeBReorganization=dict(tb_base, targetHoldingsAfter=[dict(owner=9, stockClass=0, shares=99, votesPerShare=1)]))), text=True)
+    assert (tb_bad_trace["kind"], tb_bad_trace["code"]) == ("invalid", "typeBTrace"), tb_bad_trace
+
+    tb_bad_int = cli_json([executable], input=json.dumps(dict(
+        base, parties=[tb_comp_party], holdings=table([(0, 80), (9, 20)]),
+        typeBReorganization=dict(tb_base, independentlyNegotiated=None))), text=True)
+    assert (tb_bad_int["kind"], tb_bad_int["code"]) == ("missing", "typeBExchangeIntegration"), tb_bad_int
+
+    tb_missing_req = cli_json([executable], input=json.dumps(dict(
+        tb_standalone_tx, typeBReorganization=dict(tb_base, domesticParties=None))), text=True)
+    assert tb_missing_req["status"] == "typeBReorganization", tb_missing_req
+    assert tb_missing_req["route"]["code"] == "typeBRequirements" and "posting" not in tb_missing_req, tb_missing_req
+
+    for unavail_b in (
+        dict(tb_base, acquirerStockValue=190, bootValue=10),
+        dict(tb_creep,
+             targetHoldingsBefore=[dict(owner=9, stockClass=0, shares=29, votesPerShare=1),
+                                   dict(owner=2, stockClass=0, shares=50, votesPerShare=1),
+                                   dict(owner=3, stockClass=0, shares=21, votesPerShare=1)],
+             targetHoldingsAfter=[dict(owner=9, stockClass=0, shares=79, votesPerShare=1),
+                                  dict(owner=3, stockClass=0, shares=21, votesPerShare=1)]),
+    ):
+        tb_unavail = cli_json([executable], input=json.dumps(
+            dict(tb_standalone_tx, typeBReorganization=unavail_b)), text=True)
+        assert tb_unavail["status"] == "typeBReorganization", tb_unavail
+        assert tb_unavail["route"]["code"] == "typeBRouteUnavailable" and "posting" not in tb_unavail, tb_unavail
+
+    # Wave 23: Direct A/C/D nonqualifiedPreferred (§356(e)).
+    assert "nonqualifiedPreferred" not in ftd_res["merger"]["shareholders"][0], ftd_res["merger"]
+    nqp_t = dict(party(1, 130, 40, 70, 10), nonqualifiedPreferred=50)
+    nqp_h1 = dict(holder(2, 70, 10, [block(1, 100, 50)]), nonqualifiedPreferred=20)
+    nqp_h2 = dict(holder(3, 0, 0, [block(8, 30, 12)]), nonqualifiedPreferred=30)
+    nqp_a = run([nqp_t], [nqp_h1, nqp_h2], [(2, 70), (3, 30)])
+    assert nqp_a["status"] == "assetReorganization" and nqp_a["merger"]["reorganizationType"] == "A", nqp_a
+    nqp_s1, nqp_s2 = nqp_a["merger"]["shareholders"]
+    assert nqp_s1["recognized"] == 30 and nqp_s1["nonqualifiedPreferred"] == 20 and nqp_s1["blocks"][0]["replacementBasis"] == 50, nqp_s1
+    assert nqp_s2["recognized"] is None and nqp_s2["blocks"] == [] and nqp_s2["nonqualifiedPreferred"] == 30, nqp_s2
+    assert nqp_s2["pendingBlocks"] == [dict(block=8, stockValue=0, boot=30, surrenderedBasis=12, realized=18, recognized356=None)], nqp_s2
+
+    nqp_c_t = dict(party(1, 100, 40, 80, 10), nonqualifiedPreferred=10)
+    nqp_c_h = dict(holder(2, 1, 10, [block(5, 100, 35)]), nonqualifiedPreferred=10)
+    nqp_c = acquisition([nqp_c_t], [nqp_c_h], [(2, 1), (8, 99)], 49, 49)
+    assert nqp_c["merger"]["reorganizationType"] == "C", nqp_c
+    assert nqp_c["merger"]["shareholders"][0]["recognized"] == 20 and nqp_c["merger"]["shareholders"][0]["nonqualifiedPreferred"] == 10, nqp_c
+
+    nqp_cd_t = dict(party(1, 100, 40, 79, 10), nonqualifiedPreferred=11)
+    nqp_cd_h = dict(holder(2, 1, 10, [block(5, 100, 35)]), nonqualifiedPreferred=11)
+    assert acquisition([nqp_cd_t], [nqp_cd_h], [(2, 1), (8, 99)], 49, 49)["code"] == "reorganization"
+    nqp_d = acquisition([nqp_cd_t], [nqp_cd_h], [(2, 1), (8, 99)], 50, 49)
+    assert nqp_d["merger"]["reorganizationType"] == "D", nqp_d
+    assert nqp_d["merger"]["shareholders"][0]["recognized"] == 21 and nqp_d["merger"]["shareholders"][0]["nonqualifiedPreferred"] == 11, nqp_d
+
+    # Wave 23: Single-lot t.avoidance = True (§357(b)) across A, C, acquisitive D, divisive D, built-in loss lot, and multi-lot gap.
+    a_avoid = run([dict(a_ded, avoidance=True)], [a_holder], [(2, 60), (8, 40)], assetPlan=a_plan)
+    assert (a_avoid["merger"]["reorganizationType"], a_avoid["merger"]["targetExchangeGain"]) == ("A", 40), a_avoid
+    assert a_avoid["merger"]["acquiredAssets"] == [dict(lot=1, basis=80)], a_avoid
+
+    c_avoid = acquisition([dict(c_ded, avoidance=True)], [holder(2, 1, 0, [block(5, 50, 35)])], cap, 49, 49)
+    assert (c_avoid["merger"]["reorganizationType"], c_avoid["merger"]["targetExchangeGain"]) == ("C", 50), c_avoid
+    assert c_avoid["merger"]["acquiredAssets"] == [dict(lot=1, basis=90)], c_avoid
+
+    d_avoid = acquisition([dict(c_ded, avoidance=True)], [holder(2, 1, 0, [block(5, 50, 35)])], cap, 50, 49)
+    assert (d_avoid["merger"]["reorganizationType"], d_avoid["merger"]["targetExchangeGain"]) == ("D", 50), d_avoid
+    assert d_avoid["merger"]["acquiredAssets"] == [dict(lot=1, basis=90)], d_avoid
+
+    div_avoid_h = holder(2, 80, 0, [block(5, 50, 35)])
+    div_avoid_plan = dict(
+        target=1, acquirer=9, stockClass=0, statutoryMerger=False, commonRequirements=True,
+        shareholders=[div_avoid_h],
+        acquisitiveTransfer=dict(substantiallyAll=True, completeDistribution=True, votingStockFor368=True,
+                                 targetGroupAfter=dict(votes=dict(owned=80, outstanding=100), value=dict(owned=80, outstanding=100))),
+        targetPreDistributionHoldings=table([(1, 80), (8, 20)]),
+        targetDivisiveDistribution=div_finding)
+    div_avoid = run([dict(party(1, 100, 40, 50, 0), debt=30, deductibleDebt=20, avoidance=True)],
+                    [div_avoid_h], [(2, 80), (8, 20)], assetPlan=div_avoid_plan)
+    assert (div_avoid["merger"]["reorganizationType"], div_avoid["merger"]["targetExchangeGain"]) == ("D", 50), div_avoid
+    assert div_avoid["merger"]["acquiredAssets"] == [dict(lot=1, basis=90)], div_avoid
+
+    loss_avoid = run([dict(party(1, 100, 130, 70, 0), debt=30, avoidance=True)],
+                     [holder(2, 70, 0, [block(1, 70, 35)])], [(2, 70), (8, 30)])
+    assert (loss_avoid["merger"]["reorganizationType"], loss_avoid["merger"]["targetExchangeGain"]) == ("A", 0), loss_avoid
+    assert loss_avoid["merger"]["acquiredAssets"] == [dict(lot=1, basis=130)], loss_avoid
+
+    ml_avoid_t = dict(party(1, 100, 40, 70, 0), debt=30, avoidance=True,
+                      lots=[dict(lot, id=1, value=60, basis=25), dict(lot, id=2, value=40, basis=15)])
+    assert run([ml_avoid_t], [holder(2, 70, 0, [block(1, 70, 35)])], [(2, 70), (8, 30)])["code"] == "reorganization"
+    assert run([dict(a_ded, expenseSchedule=exp_sched_of(20, avoidance=True))], [a_holder],
+               [(2, 60), (8, 40)], assetPlan=a_plan)["code"] == "reorganization"
+    assert run([dict(a_ded, avoidance=True, expenseSchedule=exp_sched_of(20))], [a_holder],
+               [(2, 60), (8, 40)], assetPlan=a_plan)["code"] == "reorganization"
+
+    # Wave 23: assessFailedAcquisitive relatedPartyShareholders (§336(d)(1)) and §332 section1504a4PreferredShareholders.
+    npr_t = dict(party(1, 100, 40, 80, 10), debt=10)
+    npr_hs = [holder(2, 80, 0, [block(5, 56, 30)]), holder(3, 20, 10, [block(6, 24, 5)])]
+    npr_liq = dict(records, soleIndividualShareholder=None, allIndividualShareholders=True,
+                   stockValueAtDistribution=70, ownershipAfterSale=two_after)
+    assert acquisition([npr_t], npr_hs, two_cap, 49, 49, voting=False, liquidation=npr_liq)["code"] == "reorganization"
+    for bad_rel in ([], [3]):
+        assert acquisition([npr_t], npr_hs, two_cap, 49, 49, voting=False,
+                           liquidation=dict(npr_liq, relatedPartyShareholders=bad_rel))["code"] == "failedAcquisitiveLiquidation"
+    npr_rel = acquisition([npr_t], npr_hs, two_cap, 49, 49, voting=False,
+                          liquidation=dict(npr_liq, relatedPartyShareholders=[2]), reporting=two_rep)
+    assert npr_rel["status"] == "taxableAcquisitiveLiquidation", npr_rel
+    assert npr_rel["reporting"] == filed["reporting"], npr_rel
+    npr_l = npr_rel["liquidation"]
+    assert (npr_l["targetSaleRecognized"], npr_l["targetDistributionRecognized"],
+            npr_l["shareholderRecognized"], npr_l["shareholderStockBasis"]) == (60, -2, 45, 70), npr_l
+
+    s332_100_t = dict(party(1, 100, 40, 80, 10), debt=10)
+    s332_100_hs = [holder(2, 80, 0, [block(5, 90, 30)]), holder(3, 0, 10, [block(6, 10, 5)])]
+    s332_100_liq = dict(records, soleIndividualShareholder=None, allIndividualShareholders=True,
+                        stockValueAtDistribution=90, ownershipAfterSale=table([(1, 80), (8, 120)]),
+                        parentLiquidation=p100_parent, section1504a4PreferredShareholders=[3])
+    s332_100 = acquisition([s332_100_t], s332_100_hs, [(2, 80), (8, 120)], 49, 49, voting=False, liquidation=s332_100_liq)
+    assert s332_100["status"] == "taxableAcquisitiveLiquidation" and "332" in s332_100["authority"] and "337" in s332_100["authority"], s332_100
+    s332_100_l = s332_100["liquidation"]
+    assert (s332_100_l["section332Parent"], s332_100_l["targetSaleRecognized"], s332_100_l["targetDistributionRecognized"],
+            s332_100_l["shareholderRecognized"], s332_100_l["shareholderStockBasis"]) == (2, 60, 0, 5, 80), s332_100_l
+
+    s332_80_t = dict(party(1, 110, 40, 90, 10), debt=10)
+    s332_80_hs = [holder(2, 80, 0, [block(5, 80, 30)]),
+                  holder(3, 20, 0, [block(6, 20, 5)]),
+                  holder(4, 0, 10, [block(7, 10, 6)])]
+    s332_80_liq = dict(records, soleIndividualShareholder=None, allIndividualShareholders=True,
+                       stockValueAtDistribution=100, ownershipAfterSale=two_after,
+                       parentLiquidation=p80_parent, section1504a4PreferredShareholders=[4])
+    s332_80 = acquisition([s332_80_t], s332_80_hs, two_cap, 49, 49, voting=False, liquidation=s332_80_liq, reporting=two_rep)
+    assert s332_80["status"] == "taxableAcquisitiveLiquidation" and "332" in s332_80["authority"] and "337" in s332_80["authority"], s332_80
+    assert s332_80["reporting"] == filed["reporting"], s332_80
+    s332_80_l = s332_80["liquidation"]
+    assert (s332_80_l["section332Parent"], s332_80_l["targetSaleRecognized"], s332_80_l["targetDistributionRecognized"],
+            s332_80_l["shareholderRecognized"], s332_80_l["shareholderStockBasis"]) == (2, 70, 2, 19, 92), s332_80_l
+    assert [(r["owner"], r["section332Parent"], r["recognized"], r["stockBasis"])
+            for r in s332_80_l["shareholderPostings"]] == [(2, True, 0, 72), (3, False, 15, 20), (4, False, 4, 0)], s332_80_l
+
+    assert acquisition([s332_100_t], s332_100_hs, [(2, 80), (8, 120)], 49, 49, voting=False,
+                       liquidation=dict(s332_100_liq, section1504a4PreferredShareholders=[2]))["code"] == "failedAcquisitiveLiquidation"
     print("Four §356 examples, combined §351 merger, shareholder boot and 54 direct C/D priority combinations passed")
 
 
