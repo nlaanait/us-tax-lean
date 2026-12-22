@@ -180,6 +180,29 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
             bootValue := b.bootValue.map (k * ·),
             shareholders := b.shareholders.map fun h => {h with
               blocks := h.blocks.map fun blk => {blk with value := k * blk.value, basis := k * blk.basis}}}
+          typeERecapitalization := x.typeERecapitalization.map fun e => {e with
+            holders := e.holders.map fun h => {h with
+              stockValue := k * h.stockValue,
+              newSecurityValue := h.newSecurityValue.map (k * ·),
+              newSecurityPrincipal := h.newSecurityPrincipal.map (k * ·),
+              cash := h.cash.map (k * ·),
+              nonqualifiedPreferred := h.nonqualifiedPreferred.map (k * ·),
+              ratableEP := h.ratableEP.map (k * ·),
+              blocks := h.blocks.map fun blk => {blk with
+                principalAmount := blk.principalAmount.map (k * ·),
+                value := k * blk.value, basis := k * blk.basis}}}
+          typeFReorganization := x.typeFReorganization.map fun f => {f with
+            acquirerStockValue := k * f.acquirerStockValue,
+            bootValue := f.bootValue.map (k * ·),
+            targetLots := f.targetLots.map fun l => {l with value := k * l.value, basis := k * l.basis},
+            shareholders := f.shareholders.map fun h => {h with
+              blocks := h.blocks.map fun blk => {blk with value := k * blk.value, basis := k * blk.basis}}}
+          triangularTypeCMerger := x.triangularTypeCMerger.map fun m => {m with
+            parentStockValue := k * m.parentStockValue,
+            bootValue := m.bootValue.map (k * ·),
+            assumedLiabilities := m.assumedLiabilities.map (k * ·),
+            targetGrossAssetValue := k * m.targetGrossAssetValue,
+            targetLots := m.targetLots.map fun l => {l with value := k * l.value, basis := k * l.basis}}
           foreignAssetTransfer := x.foreignAssetTransfer.map fun f => {f with
             lot := {f.lot with value := k*f.lot.value, basis := k*f.lot.basis}}
           investment := investment x.investment
@@ -189,7 +212,10 @@ def scaleExchange (k : Nat) (x : Exchange) : Exchange :=
           courtPayments := x.courtPayments.map fun ps => ps.map fun p => {p with
             replacementSecurity := p.replacementSecurity.map fun n => {n with
               oldStatedPrincipal := k*n.oldStatedPrincipal, newStatedPrincipal := k*n.newStatedPrincipal,
-              surrenderedFairValue := k*n.surrenderedFairValue}
+              surrenderedFairValue := k*n.surrenderedFairValue,
+              deemedStockRecapitalization := n.deemedStockRecapitalization.map fun r => {r with
+                priorEligibleBlocks := r.priorEligibleBlocks.map fun bs => bs.map fun b =>
+                  {b with value := k * b.value, basis := k * b.basis}}}
             debtorCollateral := p.debtorCollateral.map fun rows => rows.map fun c => {c with value := k*c.value, basis := k*c.basis}
             commonWarrantAssets := p.commonWarrantAssets.map fun rows => rows.map fun s => {s with value := k*s.value, basis := k*s.basis}
             assets := p.assets.map fun s => {s with value := k*s.value, basis := k*s.basis}
@@ -308,7 +334,7 @@ def allocationRetryBudget (x : Exchange) : Nat :=
   let reconstruction := 2 * rows * (x.parties.length + x.cashUnderwritings.length)
   let payments := x.courtPayments.getD []
   let courtSites := 2 * payments.length + (payments.filter (·.commonWarrantAssets.isSome)).length +
-    (payments.filter (·.replacementSecurity.isSome)).length
+    (payments.filter (·.replacementSecurity.isSome)).length + (payments.filterMap (fun p => p.replacementSecurity.bind (·.deemedStockRecapitalization))).foldl (fun n r => n + 2 + (r.priorEligibleBlocks.getD []).length) 0
   let redemptionSites := x.relatedAcquisition.elim 0 fun a => match a.redemptionSchedule.orElse (fun _ => a.issuerSaleSchedule) with
     | some (.identified bs) => 2 * bs.length
     | some .uniformIssue => 2
@@ -335,7 +361,7 @@ def allocationRetryBudget (x : Exchange) : Nat :=
     3 * (lots.filter (·.debtFinancedBefore.isSome)).length +
       (lots.filter (·.partialGRASale.isSome)).length
   let mergerSites := x.assetPlan.elim 0 fun m =>
-    (m.shareholders.map (fun h => h.blocks.length)).sum +
+    3 * (m.shareholders.map (fun h => h.blocks.length)).sum +
     if m.failedAcquisitiveLiquidation.isSome then 2 * m.shareholders.length else 0
   let earnoutSites := earnoutAllocations x.parties
   -- A documented shared-collateral order can make each claim allocate
@@ -345,9 +371,10 @@ def allocationRetryBudget (x : Exchange) : Nat :=
       y.ordinaryBasisRegister.elim 0 (fun r => (2 ^ ((r.securityHistory.getD []).filter (fun h => h.changes.any (·.principalBasisPurpose.isNone))).length) *
         ((6+r.securedBasisOrder.elim 0 (·.claims.length)) *
           (r.property.length + y.successorRegister.elim 0 (fun sr => sr.parcels.length)) + r.foreignCredits.length + 2))).sum
+  let typeESites := x.typeERecapitalization.elim 0 fun e => (e.holders.map fun h => 1 + h.blocks.length).sum
   contractSites + annualSites + priorSites + conditionalSites + earnoutSites + mergerSites +
     importationSites + royaltySites + receiptSites + expenseSites + noteSites + awardPriceSites + redemptionSites +
-    courtSites + partySites + successorSites + reconstruction + 8*x.cashUnderwritings.length + 3*x.founderTransfers.length
+    courtSites + partySites + successorSites + reconstruction + 8*x.cashUnderwritings.length + 3*x.founderTransfers.length + typeESites
 
 /-- Retry an indivisible posting in finer monetary units. -/
 def assessExact (x : Exchange) : Except FormationReview ExactFormation :=

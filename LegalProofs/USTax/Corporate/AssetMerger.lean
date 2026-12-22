@@ -35,6 +35,9 @@ structure MergerShareholder where
   /-- FMV of acquirer nonqualified preferred stock (§351(g)) received for
   non-NQP target stock, treated as §356(e) boot under §354(a)(2)(C)(i). -/
   nonqualifiedPreferred : Option Nat := none
+  /-- FMV of acquirer stock warrants (§354/§356 zero-principal-amount securities
+  under Treas. Reg. §1.354-1(e) and §1.356-3(b)) distributed to this shareholder. -/
+  acquirerWarrants : Option Nat := none
   deriving Repr, BEq
 
 /-- Direct acquisitive C/D exchange (no divisive distribution or triangular
@@ -211,6 +214,9 @@ structure MergerBlockPosting where
   boot : Nat
   recognized : Nat
   replacementBasis : Nat
+  warrantValue : Option Nat := none
+  stockBasis : Option Nat := none
+  warrantBasis : Option Nat := none
   deriving Repr, BEq
 
 structure MergerPropertyPosting where
@@ -230,6 +236,7 @@ structure MergerPendingBlock where
   realized : Int
   /-- Known §356 amount when only basis placement remains open. -/
   recognized356 : Option Nat
+  warrantValue : Option Nat := none
   deriving Repr, BEq
 
 structure MergerHolderPosting where
@@ -244,6 +251,7 @@ structure MergerHolderPosting where
   dividend : Option Nat
   exchangeGain : Option Nat
   nonqualifiedPreferred : Option Nat := none
+  acquirerWarrants : Option Nat := none
   deriving Repr, BEq
 
 structure MergerAssetBasis where
@@ -365,7 +373,7 @@ def mergerGap := review .gap "reorganization" "§351(f)" "determine the reorgani
 
 def MergerBlock.post (b : MergerBlock) (boot : Nat) : MergerBlockPosting :=
   let gain := bootGain b.value b.basis boot
-  ⟨b.block,(b.value : Int)-b.basis,b.value-boot,boot,gain,b.basis+gain-boot⟩
+  ⟨b.block,(b.value : Int)-b.basis,b.value-boot,boot,gain,b.basis+gain-boot,none,none,none⟩
 
 def mergerDividend (gain : Nat) (effect : Option Bool) (ep : Option Nat) : Option Nat :=
   if gain == 0 || ep == some 0 || effect == some false then some 0
@@ -379,30 +387,44 @@ def MergerShareholder.post (h : MergerShareholder) (target acquirer : Nat) (asse
     (⟨a.lot,acquirer,a.value,(a.value : Int)-a.basis,0⟩ : MergerPropertyPosting)) ++
     h.targetProperty.map fun a => ⟨a.lot,target,a.value,0,a.value-a.basis⟩
   let nqp := h.nonqualifiedPreferred.getD 0
+  let warrants := h.acquirerWarrants.getD 0
   let boot := h.cash + nqp + (property.map (·.shareholderBasis)).sum
   let value := (h.blocks.map (·.value)).sum
   let assigned := (h.blocks.filterMap (·.specifiedBoot)).sum
   let unassigned := ((h.blocks.filter (·.specifiedBoot.isNone)).map (·.value)).sum
   if !(h.blocks.map (·.block)).Nodup || h.blocks.isEmpty || h.blocks.any (fun b =>
-      b.value == 0 || b.specifiedBoot.any (· > b.value)) || assigned > boot || boot-assigned > unassigned then
+      b.value == 0 || b.specifiedBoot.any (· > b.value)) || assigned > boot || boot-assigned > unassigned ||
+      boot + warrants > value then
     throw (review .invalid "mergerBlockTerms" "Reg. §1.356-1(b)" "reconcile old-share values, individually identified blocks and assigned boot")
-  let cashOnly := boot == value
-  if cashOnly != (h.sharesReceived == 0) then
+  let stock := value - boot - warrants
+  let outside354 := stock == 0
+  if outside354 != (h.sharesReceived == 0) then
     throw (review .invalid "mergerHolderShares" "§354, §356" "shares received must match the stock consideration assigned to this holder")
   let rows ← h.blocks.mapM fun b => do
     let k ← match b.specifiedBoot with
       | some k => pure k
       | none => allocateAmount (boot-assigned) b.value unassigned
-    let r := b.post k
+    let blockNonboot := b.value - k
+    let w ← if warrants == 0 then pure 0 else allocateAmount warrants blockNonboot (value - boot)
+    let s := blockNonboot - w
+    let gain := bootGain b.value b.basis k
+    let totalBasis := b.basis + gain - k
+    let (sbOpt, wbOpt) ← if w > 0 && !outside354 then do
+        let sb ← allocateAmount totalBasis s blockNonboot
+        pure (some sb, some (totalBasis - sb))
+      else pure (none, none)
+    let r : MergerBlockPosting :=
+      ⟨b.block,(b.value : Int)-b.basis,s,k,gain,totalBasis,
+        if w > 0 then some w else none,sbOpt,wbOpt⟩
     return (b,r)
-  let unsettled := fun (r : MergerBlockPosting) => cashOnly || (r.stockValue == 0 && r.replacementBasis > 0)
+  let unsettled := fun (r : MergerBlockPosting) => outside354 || (r.stockValue == 0 && r.warrantValue.isNone && r.replacementBasis > 0)
   let known := rows.filterMap fun (_,r) => if unsettled r then none else some r
   let pending := rows.filterMap fun (b,r) => if unsettled r then
-    some (⟨r.block,r.stockValue,r.boot,b.basis,r.realized,if cashOnly then none else some r.recognized⟩ : MergerPendingBlock)
+    some (⟨r.block,r.stockValue,r.boot,b.basis,r.realized,if outside354 then none else some r.recognized,r.warrantValue⟩ : MergerPendingBlock)
     else none
-  let gain := if cashOnly then none else some ((rows.map fun (_,r) => r.recognized).sum)
+  let gain := if outside354 then none else some ((rows.map fun (_,r) => r.recognized).sum)
   let div := gain.bind fun g => mergerDividend g h.dividendEffect h.ratableEP
-  return ⟨h.owner,h.sharesReceived,h.cash,value-boot,known,property,pending,gain,div,do return (← gain)-(← div),if nqp > 0 then some nqp else none⟩
+  return ⟨h.owner,h.sharesReceived,h.cash,stock,known,property,pending,gain,div,do return (← gain)-(← div),if nqp > 0 then some nqp else none,if warrants > 0 then some warrants else none⟩
 
 def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
   {m with
@@ -419,6 +441,7 @@ def DirectAssetPlan.scale (m : DirectAssetPlan) (k : Nat) : DirectAssetPlan :=
     shareholders := m.shareholders.map fun h => {h with
     cash := k*h.cash, ratableEP := h.ratableEP.map (k*·)
     nonqualifiedPreferred := h.nonqualifiedPreferred.map (k * ·)
+    acquirerWarrants := h.acquirerWarrants.map (k * ·)
     targetProperty := h.targetProperty.map fun a => {a with value := k*a.value, basis := k*a.basis}
     blocks := h.blocks.map fun b => {b with value := k*b.value, basis := k*b.basis, specifiedBoot := b.specifiedBoot.map (k*·)}}}
 

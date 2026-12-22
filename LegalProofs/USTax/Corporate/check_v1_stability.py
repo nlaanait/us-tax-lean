@@ -17,7 +17,7 @@ UNORDERED = {
     "fixedOwners", "possibleOwners", "propertyLots", "bootPropertyLots", "noteFinancedLots", "contingentRightLots", "ordinaryOwners",
     "internationalLots", "priorBlocksAfter", "addedPeriods",
     "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "unpricedShareAllotments", "classes", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
-    "targetHolders", "blockPostings",
+    "targetHolders", "blockPostings", "priorEligibleBlocks", "priorBlockPostings",
 }
 MONEY = {
     "recognized", "realized", "aggregateStockBasis", "corporateBasis", "basis", "section351b", "section357c", "total", "section357bDeemedMoney",
@@ -49,6 +49,7 @@ MONEY = {
     "openingBasis", "basisRecovered", "remainingUnincludedDiscount", "totalRecognized", "otherRecognizedGain", "stockBasis",
     "actualStockBasis", "deemedStockValue", "deemedStockBasis", "replacementSecurityBasis",
     "bootValue", "acquirerStockValue", "acquiredTargetBasis", "acquirerCarryoverBasis",
+    "issuerGain", "totalBoot", "qualifyingSecurityValue", "excessPrincipalBoot", "aggregateReplacementBasis", "aggregateBootBasis", "qualifyingValue", "bootBasis", "exchangeGain", "assumedLiabilities", "parentStockValue", "acquirerWarrants", "warrantValue", "warrantBasis", "priorBasis", "addedDeemedBasis", "deemedTransferredValue", "deemedTransferredBasis", "recapitalizedToReceivedStockBasis", "finalReceivedStockBasis", "finalReplacementSecurityBasis", "totalFinalStockBasis",
 }
 MONEY_RATIOS = {"withoutPartialInvestmentValue", "interimPartialInvestmentValue"}
 # The typed projection is the fallback when a filing changes monetary units.
@@ -68,7 +69,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "obligor", "closing", "portfolioReview", "marketDiscountReview", "founderServices", "basisReview",
     "knownFounderTransfers", "merger", "reorganizationType", "acquirer", "blocks", "block",
     "pendingBlocks", "sharesReceived", "property", "sourceCorporation", "distributor", "distributorPosting", "ifOrdinaryFails", "ifOrdinaryPasses",
-    "corporateBootRealizedReview", "exchangeGain", "settlementReview", "transferor", "corporation", "issuerDebt", "security", "marketDiscount", "stockDeferralAuthority", "surrender",
+    "corporateBootRealizedReview", "settlementReview", "transferor", "corporation", "issuerDebt", "security", "marketDiscount", "stockDeferralAuthority", "surrender",
     "returnedBlock", "exchangedBlocks", "constructiveDividends", "review",
     "relatedContingentCollectionYears", "recordsNeeded", "taxableDisposition", "characterReview", "asOf",
     "purchasedArrearsRetirement", "partialPrincipalFor1276", "residualCapitalAsset",
@@ -79,6 +80,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "describeInInitialAgreement", "basisAdjustmentDate", "stockBasisAllocationReview", "prior", "acquired",
     "commonPeriodStart", "periodReview", "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
     "posting", "date", "acquirerSharesReceived", "acquirerStockClass", "stockAcquired", "assetAcquired", "acquirerControlVotesOwned", "acquirerControlVotesTotal",
+    "issuer", "taxYearCloses", "acquiringSubsidiary", "parentControlVotesOwned", "parentControlVotesTotal", "deemedStockRecapitalization", "noDeemedTransferToOtherParty", "reference", "receivedStockEconomicallyEligible", "finalDeemedStockBasis", "deemedTransferToOtherParty",
 }
 
 
