@@ -190,6 +190,9 @@ private def judgment (x : Exchange) := match form x with
   | .ok (.forwardTriangular ..) => "forwardTriangular"
   | .ok (.reverseTriangular ..) => "reverseTriangular"
   | .ok (.typeBReorganization ..) => "typeBReorganization"
+  | .ok (.typeERecapitalization ..) => "typeERecapitalization"
+  | .ok (.typeFReorganization ..) => "typeFReorganization"
+  | .ok (.triangularTypeC ..) => "triangularTypeC"
   | .ok (.separateForeignAsset ..) => "separateForeignAsset"
   | .ok (.shareSurrender ..) => "shareSurrender"
   | .ok (.abandonedProperty ..) => "abandonedProperty"
@@ -1936,7 +1939,7 @@ def mergerWithContributor : Exchange := {
   holdings := [⟨0,0,130,1⟩,⟨2,0,210,1⟩], reorganizationPlan := true,
   assetPlan := some {
     target := 1, acquirer := 3, stockClass := 0, statutoryMerger := some true, commonRequirements := some true,
-    shareholders := [⟨2,210,0,[],[],[⟨5,210,150,none⟩],some false,none,none⟩]}}
+    shareholders := [⟨2,210,0,[],[],[⟨5,210,150,none⟩],some false,none,none,none⟩]}}
 
 #guard match assessFormation mergerWithContributor with
   | .ok (.directReorganization r (some (.qualified [a]))) =>
@@ -1949,7 +1952,7 @@ private def acquisitiveLiabilityCase (merger : Bool) : Exchange :=
   let contributor := {founder 0 100 40 with issuedClasses := [⟨0,10,100⟩]}
   let plan : DirectAssetPlan := {
     target := 1, acquirer := 3, stockClass := 0, statutoryMerger := some true, commonRequirements := some true
-    shareholders := [⟨2,40,0,[],[],[⟨5,400,150,none⟩],some false,none,none⟩]}
+    shareholders := [⟨2,40,0,[],[],[⟨5,400,150,none⟩],some false,none,none,none⟩]}
   {caseOf [target,contributor] [⟨0,0,40,1⟩,⟨2,0,40,1⟩,⟨8,0,20,1⟩] with
     reorganizationPlan := merger
     assetPlan := if merger then some plan else none
@@ -3150,6 +3153,7 @@ private def barterUnderwritingTaxKey (x : Exchange) : Bool :=
     t1.owner == 1 && t2.owner == 2
   | _ => false
 
+set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1500000 in
 /-- An independent documented equipment barter composes cleanly with a Reg. §1.351-1(a)(3)
 qualified cash underwriting at both 80% and 79% control without affecting the barter posting. -/

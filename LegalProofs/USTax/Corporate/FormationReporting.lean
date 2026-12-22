@@ -617,7 +617,7 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
     -- cash fully distributed under §361(b) leave no recognized property
     -- amount. Use the original transfer information, before liquidation.
     let operating := fun exposure => match exposure with | Exposure.operating _ => true | _ => false
-    let ordinaryA := standaloneA && t.otherBoot == 0 &&
+    let ordinaryA := standaloneA && t.otherBoot == 0 && t.issuerPurchaseRights.all (·.value == 0) &&
       t.lots.all (fun l => operating l.exposure) && x.existingAssets.all (fun p => operating p.exposure) &&
       !x.investment.ricOrReit && x.investment.plannedCompany.isNone &&
       !x.investment.laterDiversification && x.investment.subsidiaryStructure.isNone && x.postLookThrough.isNone
@@ -635,7 +635,7 @@ private def mergerCompanionFiling (x : Exchange) (posting : MergerPosting)
         posting.targetExchangeGain != some 0 || !(controls owners issueHoldings || (!x.distributions.isEmpty && !qualified.isEmpty)) ||
         !issueHoldings.any (fun h => h.owner == posting.target && h.stockClass == plan.stockClass &&
           h.votesPerShare > 0) || t.stockValue == 0 ||
-        (!ordinaryA && t.cash + t.otherBoot != 0) ||
+        (!ordinaryA && (t.cash + t.otherBoot != 0 || t.issuerPurchaseRights.any (·.value > 0))) ||
         (t.lots.map (·.value)).sum ≤ t.debt ||
         (!ordinaryALoss && t.lots.any (fun l => l.basis > l.value)) then none else
     let netLoss := (t.lots.map (·.value)).sum < (t.lots.map (·.basis)).sum
@@ -1416,7 +1416,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
   | .courtAttributeReductions r _ _ | .courtPlan _ _ r | .qualifiedGainPending _ r
   | .principalUnderwriting r _ => awardFilings x f r
   | .propertyBarters _ _ r | .stockConduitRedemption _ r .. | .inKindRedemption _ _ _ r ..
-  | .directReorganization _ r | .typeBReorganization _ _ _ _ r | .pendingMarketDiscount _ _ r =>
+  | .directReorganization _ r | .typeBReorganization _ _ _ _ r | .typeERecapitalization _ _ _ r | .typeFReorganization _ _ _ _ r | .triangularTypeC _ _ _ _ _ r | .pendingMarketDiscount _ _ r =>
     match r with | none => {} | some other => awardFilings x f other
   | .stockPurchaseWithFormation purchase formation =>
     AwardFilings.combine (awardFilings x f formation) (awardFilings x f purchase)
@@ -1564,7 +1564,7 @@ private def singleParcelContingentFiling (x : Exchange) (owner lot : Nat) : Bool
       !x.bankruptcyStockForDebt && !x.reorganizationPlan && x.inKindRedemption.isNone &&
       x.stockConduitRedemption.isNone && x.assetPlan.isNone && x.priorShareSurrender.isNone &&
       x.soleOwnerContribution.isNone && x.soleOwnerFixedSenior.isNone && x.courtPayments.isNone &&
-      x.awardPropertySubscription.isNone && x.forwardTriangularMerger.isNone && x.reverseTriangularMerger.isNone && x.typeBReorganization.isNone && x.foreignAssetTransfer.isNone
+      x.awardPropertySubscription.isNone && x.forwardTriangularMerger.isNone && x.reverseTriangularMerger.isNone && x.typeBReorganization.isNone && x.typeERecapitalization.isNone && x.typeFReorganization.isNone && x.triangularTypeCMerger.isNone && x.foreignAssetTransfer.isNone
     | _ => false
   | _ => false
 
@@ -1770,11 +1770,20 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     formationFilingCore {x with forwardTriangularMerger := none} other f denominator snapshotToAssessmentScale
   | .reverseTriangular _ _ _ _ _ other =>
     formationFilingCore {x with reverseTriangularMerger := none} other f denominator snapshotToAssessmentScale
-  | .typeBReorganization _ _ _ _ none =>
+  | .typeBReorganization _ _ _ _ none
+  | .typeERecapitalization _ _ _ none
+  | .typeFReorganization _ _ _ _ none
+  | .triangularTypeC _ _ _ _ _ none =>
     if f.deemed304.isSome || f.simultaneous304Issue.isSome || f.saleClosings304.isSome then throw unexpectedIssue
     return {toStatementSet351 := emptyStatements}
   | .typeBReorganization _ _ _ _ (some other) =>
     formationFilingCore {x with typeBReorganization := none} other f denominator snapshotToAssessmentScale
+  | .typeERecapitalization _ _ _ (some other) =>
+    formationFilingCore {x with typeERecapitalization := none} other f denominator snapshotToAssessmentScale
+  | .typeFReorganization _ _ _ _ (some other) =>
+    formationFilingCore {x with typeFReorganization := none} other f denominator snapshotToAssessmentScale
+  | .triangularTypeC _ _ _ _ _ (some other) =>
+    formationFilingCore {x with triangularTypeCMerger := none} other f denominator snapshotToAssessmentScale
   | .separateForeignAsset _ _ _ other none =>
     formationFilingCore {x with foreignAssetTransfer := none} other f denominator snapshotToAssessmentScale
   | .separateForeignAsset owner _ _ first (some second) =>
