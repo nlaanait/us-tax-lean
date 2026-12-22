@@ -3,6 +3,7 @@ import Lean.Elab.Command
 import LegalProofs.USTax.Corporate.Main
 import LegalProofs.USTax.Corporate.FormationTests
 import LegalProofs.USTax.Corporate.ReorgCourtTests
+import LegalProofs.USTax.Corporate.ReorgCourtWave25Tests
 import LegalProofs.USTax.Corporate.LifecycleTests
 /-! Inspect the theorem declarations in the compiled corporate modules, including
 generated declarations. A downstream proof can depend on an axiom introduced by

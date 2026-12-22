@@ -129,6 +129,11 @@ structure FailedAcquisitiveLiquidation where
   §1504(a)(4) nonvoting limited/preferred stock excluded from §1504(a)(2)
   vote/value testing in a corporate-parent liquidation. -/
   section1504a4PreferredShareholders : Option (List Nat) := none
+  /-- Consolidated-group corporate distributees aggregated under Reg. §1.1502-34
+  and tested individually under §337(c) (mutually exclusive with `parentLiquidation`). -/
+  consolidatedMembers : Option (List ConsolidatedMemberLiquidation) := none
+  consolidatedVotesOutstanding : Option Nat := none
+  consolidatedValueOutstanding : Option Nat := none
   deriving Repr, BEq
 
 structure FailedAcquisitiveBlockPosting where
@@ -147,6 +152,8 @@ structure FailedAcquisitiveHolderPosting where
   recognized : Int
   stockBasis : Nat
   blocks : List FailedAcquisitiveBlockPosting
+  otherPropertyDistributed : Option Nat := none
+  otherPropertyBasis : Option Nat := none
   deriving Repr, BEq
 
 structure FailedAcquisitiveLotPosting where
@@ -181,6 +188,10 @@ structure FailedAcquisitivePosting where
   section332Parent : Option Nat := none
   shareholderPostings : List FailedAcquisitiveHolderPosting := []
   lotPostings : List FailedAcquisitiveLotPosting := []
+  section332Members : Option (List Nat) := none
+  deferredIntercompanyGain : Option Nat := none
+  targetDeductibleDebtDeduction : Option Nat := none
+  otherPropertyDistributed : Option Nat := none
   deriving Repr, BEq
 
 structure DirectAssetPlan where

@@ -1,6 +1,7 @@
 import LegalProofs.USTax.Corporate
 import LegalProofs.USTax.Corporate.FormationTests
 import LegalProofs.USTax.Corporate.ReorgCourtTests
+import LegalProofs.USTax.Corporate.ReorgCourtWave25Tests
 
 namespace Legal.USTax.Corporate.LifecycleTests
 open FormationTests

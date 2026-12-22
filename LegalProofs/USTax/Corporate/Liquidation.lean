@@ -199,4 +199,108 @@ theorem assessLiquidation_nonProRataSection336d1
     show ¬ (s2StockPurchase ≤ s2StockDist) by omega,
     Except.pure, pure, Except.bind, bind]
 
+/-- Consolidated-group corporate distributee participating in a Reg. §1.1502-34
+aggregated §332 complete liquidation. -/
+structure ConsolidatedMemberLiquidation where
+  member : Nat
+  votesOwned : Nat
+  valueOwned : Nat
+  continuousFromPlan : Bool
+  timelyCompleteCancellation : Bool
+  paymentForStock : Bool
+  deriving Repr, BEq
+
+structure ConsolidatedLiquidationResult where
+  corporateResult : Int
+  deferredIntercompanyGain : Nat
+  shareholderResult : List (Nat × Int)
+  received : List (Nat × Nat × Nat)
+  section332Members : List Nat
+  section337Distributee : Option Nat
+  deriving Repr
+
+/-- Complete liquidation with a consolidated corporate group under Reg. §1.1502-34
+and §337(c). Aggregated ≥80% group members receive §332(a) nonrecognition and
+§334(b)(1) carryover basis; at the target level, only a direct ≥80% distributee
+qualifies under §337(a), while gains to <80% consolidated members are deferred
+intercompany gains (Reg. §1.1502-13(j)) and losses are disallowed under §336(d)(3). -/
+def assessConsolidatedLiquidation (b : Books) (lots : List LiquidatingLot)
+    (votesOutstanding valueOutstanding : Nat)
+    (members : List ConsolidatedMemberLiquidation) :
+    Except LiquidationIssue ConsolidatedLiquidationResult := do
+  if !(lots.map (·.id)).Nodup || lots.length != b.assets.length then throw .lotCover
+  let totalVotes := (members.map (·.votesOwned)).sum
+  let totalValue := (members.map (·.valueOwned)).sum
+  if members.isEmpty || !(members.map (·.member)).Nodup ||
+      votesOutstanding == 0 || valueOutstanding == 0 ||
+      totalVotes > votesOutstanding || totalValue > valueOutstanding then
+    throw .parentOwnership
+  let groupQualifies :=
+    totalVotes * 5 ≥ 4 * votesOutstanding &&
+    totalValue * 5 ≥ 4 * valueOutstanding &&
+    members.all (fun m => m.continuousFromPlan && m.timelyCompleteCancellation && m.paymentForStock)
+  if groupQualifies then
+    if !members.all (fun m => lots.any (fun l => l.recipient == m.member && l.value > l.debt)) then
+      throw .parentPayment
+  let sec332Ids := if groupQualifies then members.map (·.member) else []
+  let sec337Direct := if groupQualifies then
+      (members.find? (fun m =>
+        m.votesOwned * 5 ≥ 4 * votesOutstanding && m.valueOwned * 5 ≥ 4 * valueOutstanding)).map (·.member)
+    else none
+  let mut result : Int := 0
+  let mut deferred : Nat := 0
+  let mut received := []
+  for l in lots do
+    let some (_, basis) := b.assets.find? (fun a => a.1 == l.id) | throw .unknownAsset
+    if !b.stock.any (fun s => s.1 == l.recipient) then throw .unknownShareholder
+    if l.debt > l.value then throw .overencumbered
+    let isSec332 := sec332Ids.contains l.recipient
+    let isSec337 := sec337Direct == some l.recipient
+    if !isSec337 then
+      if l.value ≥ basis then
+        let g := l.value - basis
+        result := result + g
+        if isSec332 then deferred := deferred + g
+      else if sec332Ids.isEmpty then
+        let some allowed := l.allowedLoss | throw .lossDetermination
+        if allowed > basis - l.value then throw .excessLoss
+        result := result - allowed
+    received := (l.recipient, l.id, if isSec332 then basis else l.value) :: received
+  let shareholders := b.stock.map fun (i, basis) =>
+    let proceeds : Nat := ((lots.filter (fun l => l.recipient == i)).map (fun l => l.value - l.debt)).sum
+    (i, if sec332Ids.contains i then 0 else (proceeds : Int) - basis)
+  return ⟨result, deferred, shareholders, received.reverse, sec332Ids, sec337Direct⟩
+
+/-- Under Reg. §1.1502-34 and §337(c), when two 50%-50% consolidated members
+receive liquidating distributions from a target with one appreciated lot (`b0 ≤ v0`)
+and one loss lot (`v1 < b1`), both members qualify for §332(a) nonrecognition and
+§334(b)(1) carryover basis, neither is a direct 80% §337(a) distributee, the gain
+is recognized and deferred as an intercompany gain, and the loss is disallowed under
+§336(d)(3). -/
+theorem assessConsolidatedLiquidation_twoMembers5050
+    (m1 m2 : Nat) (hDistinct : m1 ≠ m2)
+    (b0 v0 b1 v1 s1 s2 : Nat)
+    (hb0 : b0 ≤ v0) (hv0 : 0 < v0)
+    (hb1 : v1 < b1) (hv1 : 0 < v1) :
+    assessConsolidatedLiquidation
+      { assets := [(0, b0), (1, b1)], stock := [(m1, s1), (m2, s2)] }
+      [ { id := 0, recipient := m1, value := v0 },
+        { id := 1, recipient := m2, value := v1 } ]
+      100 100
+      [ { member := m1, votesOwned := 50, valueOwned := 50,
+          continuousFromPlan := true, timelyCompleteCancellation := true,
+          paymentForStock := true },
+        { member := m2, votesOwned := 50, valueOwned := 50,
+          continuousFromPlan := true, timelyCompleteCancellation := true,
+          paymentForStock := true } ]
+    = .ok ⟨(v0 : Int) - b0, v0 - b0,
+        [(m1, 0), (m2, 0)],
+        [(m1, 0, b0), (m2, 1, b1)],
+        [m1, m2],
+        none⟩ := by
+  simp [assessConsolidatedLiquidation, hDistinct, Ne.symm hDistinct,
+    hb0, hv0, hv1, show ¬ (b1 ≤ v1) by omega,
+    Except.pure, pure, Except.bind, bind]
+  omega
+
 end Legal.USTax.Corporate

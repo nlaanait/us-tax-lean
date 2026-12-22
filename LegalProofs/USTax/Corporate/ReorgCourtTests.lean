@@ -369,6 +369,14 @@ private def court304Case (typeG : Bool) (creditorId : Nat) : Exchange :=
     assetPlan := if typeG then some plan else none,
     relatedAcquisition := some acq }
 
+private def courtG355TwoLotExcessDebtCase : Exchange :=
+  let base := courtG355DebtBootDistCase 210
+  { base with
+    parties := match base.parties with
+      | debtor :: rest => { debtor with
+          lots := [asset 0 260 100, asset 1 200 100] } :: rest
+      | [] => [] }
+
 private def courtG355DebtBootDistKey (x : Exchange) : Bool :=
   match assessFormation x with
   | .ok (.courtPlan (some true) [c] (.directReorganization m (some (.qualified [q3])))) =>
@@ -417,7 +425,7 @@ gifts and disjoint cash underwritings; and disjoint §304 cash purchases compose
 ordinary and Type G court plans. -/
 theorem courtPlan_g355DebtBootDist_founderUW_related304_settled :
     courtG355DebtBootDistKey (courtG355DebtBootDistCase 50) = true ∧
-    courtPartialBankruptcyKey (courtG355DebtBootDistCase 210) = true ∧
+    courtPartialBankruptcyKey courtG355TwoLotExcessDebtCase = true ∧
     courtFounderUWKey (courtFounderUWCase 5) = true ∧
     courtPartialBankruptcyKey (courtFounderUWCase 1) = true ∧
     court304OrdinaryKey (court304Case false 2) = true ∧
@@ -1802,19 +1810,19 @@ private def reverseTriangularCase (companionShares : Nat)
 
 private def reverseTriangularQualKey (x : Exchange) : Bool :=
   match assessFormation x with
-  | .ok (.reverseTriangular 11 12 13 [10] none (.qualified [q])) =>
+  | .ok (.reverseTriangular 11 12 13 [10] none (.qualified [q]) none) =>
     q.owner == 0 && q.lots.map (·.recognized) == [0] && q.aggregateStockBasis == 40
   | _ => false
 
 private def reverseTriangularTaxKey (x : Exchange) : Bool :=
   match assessFormation x with
-  | .ok (.reverseTriangular 11 12 13 [10] none (.taxable _ [t])) =>
+  | .ok (.reverseTriangular 11 12 13 [10] none (.taxable _ [t]) none) =>
     t.owner == 0 && t.assetResults == [(0, 60, 100)] && t.stockCost == 100
   | _ => false
 
 private def reverseTriangularIssueKey (x : Exchange) (expectedCode : String) : Bool :=
   match assessFormation x with
-  | .ok (.reverseTriangular 11 12 13 [10] (some issue) (.qualified [q])) =>
+  | .ok (.reverseTriangular 11 12 13 [10] (some issue) (.qualified [q]) none) =>
     issue.code == expectedCode && q.owner == 0 && q.aggregateStockBasis == 40
   | _ => false
 
@@ -2025,7 +2033,8 @@ private def courtG355TargetAvoidanceCase : Exchange :=
   { base with
     parties := match base.parties with
       | debtor :: rest => { debtor with
-          lots := [asset 0 230 200]
+          lots := [asset 0 180 100, asset 1 100 100]
+          debt := 50
           deductibleDebt := 0
           expenseSchedule := none
           avoidance := true } :: rest
@@ -2609,8 +2618,8 @@ private def typeEStandaloneCase : Exchange :=
   let h1 : TypeEHolder := {
     owner := 1, stockValue := 100, dividendEffect := some false,
     blocks := [
-      ⟨10, false, none, 60, 25, 20200101, true⟩,
-      ⟨11, true, some 40, 40, 30, 20210202, false⟩
+      ⟨10, false, none, 60, 25, 20200101, true, none⟩,
+      ⟨11, true, some 40, 40, 30, 20210202, false, none⟩
     ] }
   let h2 : TypeEHolder := {
     owner := 2, stockValue := 25,
@@ -2618,8 +2627,8 @@ private def typeEStandaloneCase : Exchange :=
     cash := some 10, nonqualifiedPreferred := some 10,
     dividendEffect := some true, ratableEP := some 12,
     blocks := [
-      ⟨20, true, some 50, 80, 40, 20200303, true⟩,
-      ⟨21, true, some 50, 40, 35, 20210404, false⟩
+      ⟨20, true, some 50, 80, 40, 20200303, true, none⟩,
+      ⟨21, true, some 50, 40, 35, 20210404, false, none⟩
     ] }
   let e : TypeERecapitalization := {
     issuer := 10, date := 20250530, holders := [h1, h2],
@@ -2629,7 +2638,7 @@ private def typeEStandaloneCase : Exchange :=
 private def typeEBootOnlyCase : Exchange :=
   let h : TypeEHolder := {
     owner := 1, stockValue := 0, cash := some 20, nonqualifiedPreferred := some 10,
-    blocks := [⟨30, false, none, 30, 12, 20200101, true⟩] }
+    blocks := [⟨30, false, none, 30, 12, 20200101, true, none⟩] }
   let e : TypeERecapitalization := {
     issuer := 10, date := 20250530, holders := [h],
     domesticIssuer := some true, recapitalizationPlanRequirements := some true }
@@ -2640,7 +2649,7 @@ private def typeEWithCompanionCase (indep : Option Bool := some true) : Exchange
     id := 0, lots := [asset 0 100 40], stockValue := 100, issuedClasses := [⟨0, 80, 100⟩] }
   let h : TypeEHolder := {
     owner := 1, stockValue := 100,
-    blocks := [⟨10, false, none, 100, 35, 20210101, true⟩] }
+    blocks := [⟨10, false, none, 100, 35, 20210101, true, none⟩] }
   let e : TypeERecapitalization := {
     issuer := 10, date := 20250530, holders := [h],
     domesticIssuer := some true, recapitalizationPlanRequirements := some true,
@@ -2678,8 +2687,8 @@ private def typeEStandaloneKey (x : Exchange) : Bool :=
       s1.aggregateReplacementBasis == some 55 && s1.aggregateBootBasis == some 0 &&
       s1.pendingBlocks.isEmpty &&
       s1.blockPostings == [
-        ⟨10, 35, 60, 0, 0, 25, 0, 20200101⟩,
-        ⟨11, 10, 40, 0, 0, 30, 0, 20250530⟩
+        ⟨10, 35, 60, 0, 0, 25, 0, 20200101, none, none⟩,
+        ⟨11, 10, 40, 0, 0, 30, 0, 20250530, none, none⟩
       ] &&
       s2.owner == 2 && s2.stockValue == 25 && s2.qualifyingSecurityValue == 50 &&
       s2.excessPrincipalBoot == 25 && s2.cash == 10 && s2.nonqualifiedPreferred == some 10 &&
@@ -2687,8 +2696,8 @@ private def typeEStandaloneKey (x : Exchange) : Bool :=
       s2.exchangeGain == some 23 && s2.aggregateReplacementBasis == some 65 &&
       s2.aggregateBootBasis == some 45 && s2.pendingBlocks.isEmpty &&
       s2.blockPostings == [
-        ⟨20, 40, 50, 30, 30, 40, 30, 20200303⟩,
-        ⟨21, 5, 25, 15, 5, 25, 15, 20250530⟩
+        ⟨20, 40, 50, 30, 30, 40, 30, 20200303, none, none⟩,
+        ⟨21, 5, 25, 15, 5, 25, 15, 20250530, none, none⟩
       ]
     | _ => false
   | _ => false
@@ -2700,7 +2709,7 @@ private def typeEBootOnlyKey (x : Exchange) : Bool :=
     match p.shareholders with
     | [s] =>
       s.owner == 1 && s.recognized == none && s.blockPostings.isEmpty &&
-      s.pendingBlocks == [⟨30, 0, 30, 12, 18⟩]
+      s.pendingBlocks == [⟨30, 0, 30, 12, 18, none⟩]
     | _ => false
   | _ => false
 
@@ -2990,7 +2999,7 @@ private def courtDeemedBasisSettledKey (x : Exchange)
     m.reorganizationType == "G" && c.creditorRecognized == some 0 &&
     c.creditorStockBasis == some expectedFinal.finalReceivedStockBasis &&
     c.creditorBasisReview.isNone &&
-    c.initialDeemedStockBasis == some ⟨60, 10, 20, 20⟩ &&
+    c.initialDeemedStockBasis == some ⟨60, 10, 20, 20, none⟩ &&
     c.finalDeemedStockBasis == some expectedFinal &&
     c.replacementSecurity.any (·.basis == some expectedFinal.finalReplacementSecurityBasis)
   | _ => false
@@ -3000,7 +3009,7 @@ private def courtDeemedBasisPendingKey (x : Exchange) : Bool :=
   | .ok (.courtPlan (some true) [c] (.directReorganization m none)) =>
     m.reorganizationType == "G" && c.creditorRecognized == some 0 &&
     c.creditorStockBasis == none && c.finalDeemedStockBasis == none &&
-    c.initialDeemedStockBasis == some ⟨60, 10, 20, 20⟩ &&
+    c.initialDeemedStockBasis == some ⟨60, 10, 20, 20, none⟩ &&
     c.creditorBasisReview.any (·.code == "partialBankruptcy")
   | _ => false
 
@@ -3014,31 +3023,31 @@ throw `courtReplacementSecurity`. -/
 theorem courtPlan_finalDeemedStockBasis_settled :
     courtDeemedBasisSettledKey
       (courtDeemedBasisCase { noDeemedTransferToOtherParty := true })
-      ⟨false, 0, 0, 20, 80, 20, [], 80⟩ = true ∧
+      ⟨false, 0, 0, 20, 80, 20, [], 80, none⟩ = true ∧
     courtDeemedBasisSettledKey
       (courtDeemedBasisCase
         { noDeemedTransferToOtherParty := true,
           priorEligibleBlocks := some [⟨91, 1, 10, 10, 7⟩] }
         50 false [⟨2, 1, 10, 1⟩])
-      ⟨false, 0, 0, 15, 75, 20, [⟨91, 1, 10, 10, 7, 5, 12⟩], 87⟩ = true ∧
+      ⟨false, 0, 0, 15, 75, 20, [⟨91, 1, 10, 10, 7, 5, 12⟩], 87, none⟩ = true ∧
     courtDeemedBasisSettledKey
       (courtDeemedBasisCase
         { noDeemedTransferToOtherParty := true,
           priorEligibleBlocks := some [⟨91, 1, 10, 10, 7⟩, ⟨92, 2, 10, 10, 9⟩] }
         50 false [⟨2, 1, 10, 1⟩, ⟨2, 2, 10, 1⟩])
       ⟨false, 0, 0, 12, 72, 20,
-        [⟨91, 1, 10, 10, 7, 4, 11⟩, ⟨92, 2, 10, 10, 9, 4, 13⟩], 96⟩ = true ∧
+        [⟨91, 1, 10, 10, 7, 4, 11⟩, ⟨92, 2, 10, 10, 9, 4, 13⟩], 96, none⟩ = true ∧
     courtDeemedBasisSettledKey
       (courtDeemedBasisCase
         { noDeemedTransferToOtherParty := true,
           priorEligibleBlocks := some [⟨91, 1, 10, 10, 7⟩],
           receivedStockEconomicallyEligible := some false }
         50 false [⟨2, 1, 10, 1⟩])
-      ⟨false, 0, 0, 0, 60, 20, [⟨91, 1, 10, 10, 7, 20, 27⟩], 87⟩ = true ∧
+      ⟨false, 0, 0, 0, 60, 20, [⟨91, 1, 10, 10, 7, 20, 27⟩], 87, none⟩ = true ∧
     courtDeemedBasisSettledKey
       (courtDeemedBasisCase
         { noDeemedTransferToOtherParty := false, reference := some "gift-2025" })
-      ⟨true, 10, 20, 0, 60, 20, [], 60⟩ = true ∧
+      ⟨true, 10, 20, 0, 60, 20, [], 60, none⟩ = true ∧
     courtDeemedBasisPendingKey
       (courtDeemedBasisCase { noDeemedTransferToOtherParty := true } 50 true) = true ∧
     errorCodeKey
