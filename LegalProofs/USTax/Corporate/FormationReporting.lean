@@ -1412,7 +1412,7 @@ private def awardFilings (x : Exchange) (f : ReportingFacts) :
       match r with | .ordinarySale t => some t | _ => none)}
   | .shareSurrender _ _ _ r | .abandonedProperty _ r | .operatingAssetPurchase _ r
   | .stocklessOperatingTransfer _ _ r | .foreignBranchTransfer r _
-  | .forwardTriangular _ _ _ _ _ r | .reverseTriangular _ _ _ _ _ r | .pendingNoteSources r _ | .pendingDebtAllocation r _ _
+  | .forwardTriangular _ _ _ _ _ r _ | .reverseTriangular _ _ _ _ _ r _ | .pendingNoteSources r _ | .pendingDebtAllocation r _ _
   | .courtAttributeReductions r _ _ | .courtPlan _ _ r | .qualifiedGainPending _ r
   | .principalUnderwriting r _ => awardFilings x f r
   | .propertyBarters _ _ r | .stockConduitRedemption _ r .. | .inKindRedemption _ _ _ r ..
@@ -1766,9 +1766,9 @@ private def formationFilingCore (x : Exchange) (result : FormationResult) (f : R
     formationFilingCore x original f denominator snapshotToAssessmentScale
   | .awardAndPropertyIssue _ _ _ original _ =>
     formationFilingCore {x with awardPropertySubscription := none} original f denominator snapshotToAssessmentScale
-  | .forwardTriangular _ _ _ _ _ other =>
+  | .forwardTriangular _ _ _ _ _ other _ =>
     formationFilingCore {x with forwardTriangularMerger := none} other f denominator snapshotToAssessmentScale
-  | .reverseTriangular _ _ _ _ _ other =>
+  | .reverseTriangular _ _ _ _ _ other _ =>
     formationFilingCore {x with reverseTriangularMerger := none} other f denominator snapshotToAssessmentScale
   | .typeBReorganization _ _ _ _ none
   | .typeERecapitalization _ _ _ none

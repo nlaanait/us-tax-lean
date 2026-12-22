@@ -17,7 +17,7 @@ UNORDERED = {
     "fixedOwners", "possibleOwners", "propertyLots", "bootPropertyLots", "noteFinancedLots", "contingentRightLots", "ordinaryOwners",
     "internationalLots", "priorBlocksAfter", "addedPeriods",
     "claimRecordRequests", "issuedPropertyClasses", "stockClasses", "zeroValueClasses", "unpricedShareAllotments", "classes", "purchases", "barters", "claims", "securities", "bonds", "relatedContingentClosings", "relatedContingentCashComponents", "relatedSaleYearCash",
-    "targetHolders", "blockPostings", "priorEligibleBlocks", "priorBlockPostings",
+    "targetHolders", "blockPostings", "priorEligibleBlocks", "priorBlockPostings", "separateDistributions", "section332Members",
 }
 MONEY = {
     "recognized", "realized", "aggregateStockBasis", "corporateBasis", "basis", "section351b", "section357c", "total", "section357bDeemedMoney",
@@ -49,7 +49,7 @@ MONEY = {
     "openingBasis", "basisRecovered", "remainingUnincludedDiscount", "totalRecognized", "otherRecognizedGain", "stockBasis",
     "actualStockBasis", "deemedStockValue", "deemedStockBasis", "replacementSecurityBasis",
     "bootValue", "acquirerStockValue", "acquiredTargetBasis", "acquirerCarryoverBasis",
-    "issuerGain", "totalBoot", "qualifyingSecurityValue", "excessPrincipalBoot", "aggregateReplacementBasis", "aggregateBootBasis", "qualifyingValue", "bootBasis", "exchangeGain", "assumedLiabilities", "parentStockValue", "acquirerWarrants", "warrantValue", "warrantBasis", "priorBasis", "addedDeemedBasis", "deemedTransferredValue", "deemedTransferredBasis", "recapitalizedToReceivedStockBasis", "finalReceivedStockBasis", "finalReplacementSecurityBasis", "totalFinalStockBasis",
+    "issuerGain", "totalBoot", "qualifyingSecurityValue", "excessPrincipalBoot", "aggregateReplacementBasis", "aggregateBootBasis", "qualifyingValue", "bootBasis", "exchangeGain", "assumedLiabilities", "parentStockValue", "acquirerWarrants", "warrantValue", "warrantBasis", "priorBasis", "addedDeemedBasis", "deemedTransferredValue", "deemedTransferredBasis", "recapitalizedToReceivedStockBasis", "finalReceivedStockBasis", "finalReplacementSecurityBasis", "totalFinalStockBasis", "parentBasisAfter", "parentBasisInAcquirerAfter", "parentBasisInSubsidiaryAfter", "deferredIntercompanyGain", "targetDeductibleDebtDeduction", "otherPropertyDistributed", "otherPropertyBasis", "totalSeparateDistribution", "accruedInterestIncome", "accruedInterestBasis", "nonqualifiedPreferredNonrecognition", "initialWarrantBasis", "finalWarrantBasis",
 }
 MONEY_RATIOS = {"withoutPartialInvestmentValue", "interimPartialInvestmentValue"}
 # The typed projection is the fallback when a filing changes monetary units.
@@ -80,7 +80,7 @@ FIELDS = UNORDERED | MONEY | MONEY_RATIOS | {
     "describeInInitialAgreement", "basisAdjustmentDate", "stockBasisAllocationReview", "prior", "acquired",
     "commonPeriodStart", "periodReview", "contingentSaleReviews", "liabilityByLot", "zeroValueClassBasisReview", "zeroValueClassBasisBounds",
     "posting", "date", "acquirerSharesReceived", "acquirerStockClass", "stockAcquired", "assetAcquired", "acquirerControlVotesOwned", "acquirerControlVotesTotal",
-    "issuer", "taxYearCloses", "acquiringSubsidiary", "parentControlVotesOwned", "parentControlVotesTotal", "deemedStockRecapitalization", "noDeemedTransferToOtherParty", "reference", "receivedStockEconomicallyEligible", "finalDeemedStockBasis", "deemedTransferToOtherParty",
+    "issuer", "taxYearCloses", "acquiringSubsidiary", "parentControlVotesOwned", "parentControlVotesTotal", "deemedStockRecapitalization", "noDeemedTransferToOtherParty", "reference", "receivedStockEconomicallyEligible", "finalDeemedStockBasis", "deemedTransferToOtherParty", "parentSharesReceived", "section332Parent", "nominalFacilitatingShare",
 }
 
 
