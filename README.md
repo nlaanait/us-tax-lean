@@ -32,4 +32,6 @@ python3 LegalProofs/USTax/Corporate/check_cli.py .lake/build/bin/corp351
 
 ## License & Upstream Attribution
 
-Dedicated to the public domain under **CC0 1.0 Universal** ([`LICENSE.md`](LICENSE.md)). Extracted from [`lexifina/global-law`](https://github.com/lexifina/global-law) (`b0b1acddd6f`).
+Licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`; see [`LICENSE`](LICENSE)).
+
+The `TaxCode/` library, `LegalProofs/Basic.lean`, `LegalProofs/Calendar.lean`, and the foundational `LegalProofs/USTax/` modules (outside `LegalProofs/USTax/Corporate/`) were extracted from [`lexifina/global-law`](https://github.com/lexifina/global-law) at commit `b0b1acddd6f`, which is dedicated to the public domain under CC0 1.0 Universal.

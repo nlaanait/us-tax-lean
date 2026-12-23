@@ -33,7 +33,7 @@ Extracting `LegalProofs/USTax` and its minimal internal dependencies (`TaxCode`,
 | **Unchanged Lean namespaces** (`LegalProofs.USTax.*`, `TaxCode.*`) | Allows `global-law` to consume this package directly without rewriting any `import` paths. |
 | **Distinct Lake package name** (`name = "us_tax_lean"` in `lakefile.toml`) | Prevents a package-name collision if `global-law`'s `LegalProofs` package mounts `us-tax-lean` as a Lake path dependency (`[[lean_lib]]` names remain `LegalProofs` and `TaxCode`). |
 | **Zero external Lake dependencies** (`lake-manifest.json` has `"packages": []`, pinned `leanprover/lean4:v4.35.0`) | Eliminates version conflicts and keeps builds reproducible offline and in CI. |
-| **CC0 1.0 Universal license** (`LICENSE.md`) | Matches `lexifina/global-law/LICENSE.md` cleanly. |
+| **MIT + NO CLAUDE License (`MITNC-1.0`)** (`LICENSE`) | Permissive MIT-style terms (`LicenseRef-MITNC-1.0`) for `us-tax-lean`; upstream files extracted from `lexifina/global-law` (`b0b1acddd6f`) retain their CC0 1.0 Universal attribution (any future upstream contribution to `lexifina/global-law` would be contributed under its CC0 1.0 terms). |
 
 ### Proposed `global-law` Refactoring Pattern
 
