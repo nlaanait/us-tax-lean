@@ -1,5 +1,7 @@
 # `us-tax-lean`
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Lean 4 formalization and executable verification suite for US federal tax law—focused on completing the formalization of **IRC § 351 (corporate formations and related provisions)** before contributing it back to [`lexifina/global-law`](https://github.com/lexifina/global-law) under a proposed jurisdiction-submodule architecture.
 
 See [**Design Document (`docs/DESIGN.md`)**](docs/DESIGN.md) for our project objective, standalone extraction rationale, and upstream `global-law` submodule refactoring proposal, and [**§ 351 Implementation & Completeness Plan (`docs/351-lean-complete-implementation-plan.md`)**](docs/351-lean-complete-implementation-plan.md) for the clause-by-clause statutory inventory and release checklist.
